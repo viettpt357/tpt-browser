@@ -318,232 +318,15 @@ impl ShieldEngine {
             return "/* Velo Shield paused for this site */".to_string();
         }
 
-        let domains_json =
-            serde_json::to_string(&self.domains).unwrap_or_else(|_| "[]".to_string());
-        let patterns_json =
-            serde_json::to_string(&self.patterns).unwrap_or_else(|_| "[]".to_string());
-
-        format!(
-            r#"(function() {{
-    const rawPost = (window.chrome && window.chrome.webview && typeof window.chrome.webview.postMessage === 'function')
-        ? window.chrome.webview.postMessage.bind(window.chrome.webview)
-        : (window.ipc && typeof window.ipc.postMessage === 'function'
-            ? window.ipc.postMessage.bind(window.ipc)
-            : null);
-
+        // Network/request and popup blocking run natively via WebView2 WebResourceRequested and
+        // navigation/new-window handlers. Avoid overriding any native JS browser APIs so page
+        // prototypes remain 100% genuine and fingerprint-integrity checks pass.
+        r#"(function() {
     const host = ((window.location && window.location.hostname) || '').toLowerCase();
     const isAuthHost = /^(accounts|myaccount|ogs)\.(google|youtube)\.com$/i.test(host) || host.endsWith('.accounts.google.com');
     if (isAuthHost) return;
 
-    const maskedFns = new WeakMap();
-    const origToString = Function.prototype.toString;
-    const markNative = (fn, name) => {{
-        if (typeof fn === 'function') {{
-            maskedFns.set(fn, `function ${{name || fn.name || ''}}() {{ [native code] }}`);
-        }}
-        return fn;
-    }};
-    try {{
-        const customToString = markNative(function toString() {{
-            if (typeof this === 'function' && maskedFns.has(this)) {{
-                return maskedFns.get(this);
-            }}
-            return origToString.apply(this, arguments);
-        }}, 'toString');
-        Object.defineProperty(Function.prototype, 'toString', {{
-            value: customToString,
-            configurable: true,
-            writable: true,
-            enumerable: false
-        }});
-    }} catch (_) {{}}
-
-    const BLOCKED_DOMAINS = {domains_json};
-    const BLOCKED_PATTERNS = {patterns_json};
-
-    function notifyBlocked(blockedUrl) {{
-        try {{
-            if (typeof rawPost === 'function') {{
-                rawPost(JSON.stringify({{
-                    kind: 'ad_blocked',
-                    url: String(blockedUrl || '').slice(0, 512)
-                }}));
-            }}
-        }} catch (_) {{}}
-    }}
-
-    function hostMatches(host, domain) {{
-        if (!host) return false;
-        const h = host.toLowerCase();
-        return h === domain || (h.length > domain.length && h.endsWith('.' + domain));
-    }}
-
-    function shouldBlockUrl(rawUrl) {{
-        if (!rawUrl || typeof rawUrl !== 'string') return false;
-        const trimmed = rawUrl.trim();
-        if (!trimmed || trimmed.startsWith('data:') || trimmed.startsWith('blob:') || trimmed.startsWith('velo:')) {{
-            return false;
-        }}
-        try {{
-            const parsed = new URL(trimmed, window.location.href);
-            const host = (parsed.hostname || '').toLowerCase();
-            for (let i = 0; i < BLOCKED_DOMAINS.length; i++) {{
-                if (hostMatches(host, BLOCKED_DOMAINS[i])) return true;
-            }}
-            const full = parsed.href.toLowerCase();
-            for (let i = 0; i < BLOCKED_PATTERNS.length; i++) {{
-                if (full.includes(BLOCKED_PATTERNS[i])) return true;
-            }}
-        }} catch (_) {{}}
-        return false;
-    }}
-
-    // 1. Intercept window.fetch
-    if (typeof window.fetch === 'function') {{
-        const origFetch = window.fetch.bind(window);
-        window.fetch = markNative(function fetch(input, init) {{
-            try {{
-                const url = typeof input === 'string' ? input : (input && input.url ? input.url : '');
-                if (shouldBlockUrl(url)) {{
-                    notifyBlocked(url);
-                    return Promise.resolve(new Response('', {{ status: 204, statusText: 'Blocked by Velo Shield' }}));
-                }}
-            }} catch (_) {{}}
-            return origFetch(input, init);
-        }}, 'fetch');
-    }}
-
-    // 2. Intercept XMLHttpRequest.prototype.open & send
-    if (typeof XMLHttpRequest !== 'undefined') {{
-        const blockedXhrs = new WeakSet();
-        const origOpen = XMLHttpRequest.prototype.open;
-        const origSend = XMLHttpRequest.prototype.send;
-        XMLHttpRequest.prototype.open = markNative(function open(method, url) {{
-            try {{
-                if (shouldBlockUrl(String(url || ''))) {{
-                    blockedXhrs.add(this);
-                    notifyBlocked(url);
-                }} else {{
-                    blockedXhrs.delete(this);
-                }}
-            }} catch (_) {{}}
-            return origOpen.apply(this, arguments);
-        }}, 'open');
-        XMLHttpRequest.prototype.send = markNative(function send() {{
-            if (blockedXhrs.has(this)) {{
-                try {{ this.abort(); }} catch (_) {{}}
-                return;
-            }}
-            return origSend.apply(this, arguments);
-        }}, 'send');
-    }}
-
-    // 3. Intercept navigator.sendBeacon
-    if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {{
-        const origBeacon = navigator.sendBeacon.bind(navigator);
-        navigator.sendBeacon = markNative(function sendBeacon(url, data) {{
-            if (shouldBlockUrl(String(url || ''))) {{
-                notifyBlocked(url);
-                return true;
-            }}
-            return origBeacon(url, data);
-        }}, 'sendBeacon');
-    }}
-
-    // 4. Intercept <script src>, <img src>, <iframe src> via setAttribute and DOM insertion
-    const origSetAttr = Element.prototype.setAttribute;
-    Element.prototype.setAttribute = markNative(function setAttribute(name, value) {{
-        try {{
-            if (name && name.toLowerCase() === 'src') {{
-                const tag = (this.tagName || '').toUpperCase();
-                if ((tag === 'SCRIPT' || tag === 'IFRAME' || tag === 'IMG') && shouldBlockUrl(String(value || ''))) {{
-                    notifyBlocked(value);
-                    return;
-                }}
-            }}
-        }} catch (_) {{}}
-        return origSetAttr.apply(this, arguments);
-    }}, 'setAttribute');
-
-    function sanitizeNode(node) {{
-        try {{
-            if (!node || !node.tagName) return false;
-            const tag = node.tagName.toUpperCase();
-            if (tag === 'SCRIPT' || tag === 'IFRAME' || tag === 'IMG') {{
-                const src = node.src || (node.getAttribute && node.getAttribute('src')) || '';
-                if (shouldBlockUrl(src)) {{
-                    notifyBlocked(src);
-                    return true;
-                }}
-            }}
-        }} catch (_) {{}}
-        return false;
-    }}
-
-    const origAppendChild = Node.prototype.appendChild;
-    Node.prototype.appendChild = markNative(function appendChild(child) {{
-        if (sanitizeNode(child)) {{
-            return child;
-        }}
-        return origAppendChild.apply(this, arguments);
-    }}, 'appendChild');
-
-    const origInsertBefore = Node.prototype.insertBefore;
-    Node.prototype.insertBefore = markNative(function insertBefore(newNode, referenceNode) {{
-        if (sanitizeNode(newNode)) {{
-            return newNode;
-        }}
-        return origInsertBefore.apply(this, arguments);
-    }}, 'insertBefore');
-
-    // 4b. Anti-adblock bait & popup defusal
-    try {{
-        window.canRunAds = true;
-        window.isAdBlockActive = false;
-        window.adblock = false;
-        if (!window.adsbygoogle) {{
-            window.adsbygoogle = {{ loaded: true, push: function() {{}} }};
-        }}
-        if (typeof window.open === 'function') {{
-            const origOpen = window.open.bind(window);
-            window.open = markNative(function open(url) {{
-                if (url && shouldBlockUrl(String(url))) {{
-                    notifyBlocked(url);
-                    return null;
-                }}
-                return origOpen.apply(window, arguments);
-            }}, 'open');
-        }}
-    }} catch (_) {{}}
-
-    // 4c. YouTube ad-slot JSON pruning (strips adPlacements / playerAds / adSlots)
-    if (host === 'youtube.com' || host.endsWith('.youtube.com')) {{
-        const pruneYtAds = (obj) => {{
-            try {{
-                if (obj && typeof obj === 'object') {{
-                    if ('adPlacements' in obj) delete obj.adPlacements;
-                    if ('playerAds' in obj) delete obj.playerAds;
-                    if ('adSlots' in obj) delete obj.adSlots;
-                    if ('adBreakHeartbeatParams' in obj) delete obj.adBreakHeartbeatParams;
-                }}
-            }} catch (_) {{}}
-            return obj;
-        }};
-        try {{
-            const origParse = JSON.parse;
-            JSON.parse = markNative(function parse() {{
-                return pruneYtAds(origParse.apply(this, arguments));
-            }}, 'parse');
-            if (typeof Response !== 'undefined' && Response.prototype && typeof Response.prototype.json === 'function') {{
-                const origRespJson = Response.prototype.json;
-                Response.prototype.json = markNative(function json() {{
-                    return origRespJson.apply(this, arguments).then(pruneYtAds);
-                }}, 'json');
-            }}
-        }} catch (_) {{}}
-    }}
-
-    // 5. Cosmetic Filtering CSS + Throttled DOM MutationObserver
+    // Cosmetic Filtering CSS + Throttled DOM MutationObserver
     const COSMETIC_SELECTORS = [
         '.adsbygoogle',
         'ins.adsbygoogle',
@@ -583,61 +366,61 @@ impl ShieldEngine {
         '#player-ads'
     ];
 
-    function injectCosmeticCss() {{
-        try {{
+    function injectCosmeticCss() {
+        try {
             const root = document.head || document.documentElement;
             if (!root || document.getElementById('__velo_cosmetic_style')) return;
             const style = document.createElement('style');
             style.id = '__velo_cosmetic_style';
-            style.textContent = COSMETIC_SELECTORS.join(', ') + ' {{ display: none !important; visibility: hidden !important; height: 0 !important; min-height: 0 !important; pointer-events: none !important; }}';
+            style.textContent = COSMETIC_SELECTORS.join(', ') + ' { display: none !important; visibility: hidden !important; height: 0 !important; min-height: 0 !important; pointer-events: none !important; }';
             root.appendChild(style);
-        }} catch (_) {{}}
-    }}
+        } catch (_) {}
+    }
 
-    function sweepAdNodes() {{
-        try {{
+    function sweepAdNodes() {
+        try {
             injectCosmeticCss();
             // Auto-skip & fast-forward video ads if present
             const adPlayer = document.querySelector('.html5-video-player.ad-showing video');
-            if (adPlayer && Number.isFinite(adPlayer.duration) && adPlayer.duration > 0) {{
+            if (adPlayer && Number.isFinite(adPlayer.duration) && adPlayer.duration > 0) {
                 adPlayer.muted = true;
-                if (adPlayer.currentTime < adPlayer.duration - 0.1) {{
+                if (adPlayer.currentTime < adPlayer.duration - 0.1) {
                     adPlayer.currentTime = adPlayer.duration;
-                }}
-            }}
+                }
+            }
             const skipBtn = document.querySelector('.ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-skip-ad-button, .yt-spec-button-shape-next--ad-skip');
-            if (skipBtn && typeof skipBtn.click === 'function') {{
+            if (skipBtn && typeof skipBtn.click === 'function') {
                 skipBtn.click();
-            }}
-        }} catch (_) {{}}
-    }}
+            }
+        } catch (_) {}
+    }
 
-    if (document.readyState === 'loading') {{
-        document.addEventListener('DOMContentLoaded', sweepAdNodes, {{ once: true }});
-    }} else {{
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', sweepAdNodes, { once: true });
+    } else {
         sweepAdNodes();
-    }}
+    }
 
     let sweepScheduled = false;
-    const observer = new MutationObserver(() => {{
+    const observer = new MutationObserver(() => {
         if (sweepScheduled) return;
         sweepScheduled = true;
-        setTimeout(() => {{
+        setTimeout(() => {
             sweepScheduled = false;
             sweepAdNodes();
-        }}, 120);
-    }});
-    const startObserver = () => {{
-        if (document.documentElement) {{
+        }, 120);
+    });
+    const startObserver = () => {
+        if (document.documentElement) {
             injectCosmeticCss();
-            observer.observe(document.documentElement, {{ childList: true, subtree: true }});
-        }} else {{
+            observer.observe(document.documentElement, { childList: true, subtree: true });
+        } else {
             setTimeout(startObserver, 25);
-        }}
-    }};
+        }
+    };
     startObserver();
-}})();"#,
-        )
+})();"#
+        .to_string()
     }
 }
 
@@ -777,18 +560,35 @@ mod tests {
     }
 
     #[test]
-    fn test_build_shield_script_contains_network_hooks_and_cosmetic_css() {
+    fn test_build_shield_script_uses_cosmetic_css_without_rewriting_native_apis() {
         let engine = ShieldEngine::new();
         let script = engine.build_shield_script(true);
-        assert!(script.contains("window.fetch"));
-        assert!(script.contains("XMLHttpRequest.prototype.open"));
-        assert!(script.contains("navigator.sendBeacon"));
+
+        for forbidden in [
+            "Function.prototype.toString",
+            "window.fetch",
+            "XMLHttpRequest.prototype",
+            "navigator.sendBeacon",
+            "Element.prototype.setAttribute",
+            "Node.prototype.appendChild",
+            "Node.prototype.insertBefore",
+            "window.open",
+            "JSON.parse",
+            "Response.prototype.json",
+            "canRunAds",
+            "isAdBlockActive",
+        ] {
+            assert!(
+                !script.contains(forbidden),
+                "shield script must not rewrite native API or inject bait ({forbidden})"
+            );
+        }
+
         assert!(script.contains(".adsbygoogle"));
         assert!(script.contains("div-gpt-ad"));
-        assert!(script.contains("ad_blocked"));
 
         let disabled_script = engine.build_shield_script(false);
-        assert!(!disabled_script.contains("XMLHttpRequest.prototype.open"));
+        assert!(!disabled_script.contains("COSMETIC_SELECTORS"));
     }
 
     #[test]

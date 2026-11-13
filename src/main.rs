@@ -33,7 +33,7 @@ use tpt_browser::url_cleaner::{
 use wry::WebViewBuilderExtWindows;
 
 const DARK_BG: (u8, u8, u8, u8) = (24, 25, 28, 255);
-const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disable-blink-features=AutomationControlled --enable-features=CalculateNativeWinOcclusion,IntensiveWakeUpThrottling,QuickIntensiveTimerThrottlingAfterLoading --enable-gpu-rasterization --enable-zero-copy --ignore-gpu-blocklist";
+const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disable-blink-features=AutomationControlled --force-webrtc-ip-handling-policy=disable_non_proxied_udp --enable-features=CalculateNativeWinOcclusion,IntensiveWakeUpThrottling,QuickIntensiveTimerThrottlingAfterLoading --enable-gpu-rasterization --enable-zero-copy --ignore-gpu-blocklist";
 
 pub fn parse_chromium_version(browser_version_json: &str) -> (String, String) {
     if let Ok(val) = serde_json::from_str::<serde_json::Value>(browser_version_json) {
