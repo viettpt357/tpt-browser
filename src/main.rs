@@ -1,0 +1,2006 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, RwLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use serde::Deserialize;
+use tao::dpi::{LogicalSize, PhysicalSize};
+use tao::event::{Event, WindowEvent};
+use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
+use tao::window::{Fullscreen, Window, WindowBuilder};
+use wry::dpi::{LogicalPosition, LogicalSize as WryLogicalSize, Position, Size};
+use wry::{Rect, WebContext, WebView, WebViewBuilder};
+
+use tpt_browser::adblock::ShieldEngine;
+use tpt_browser::privacy::FingerprintGuard;
+use tpt_browser::storage::{BrowserState, HistoryAutoDelete};
+use tpt_browser::tab_manager::{TabStateMachine, IDLE_HIBERNATE_DURATION};
+use tpt_browser::ui::{
+    build_chrome_sync_payload, build_ui_sync_payload, CHROME_COMPACT_HEIGHT, CHROME_HEIGHT,
+    CHROME_HTML, HISTORY_HTML, NEWTAB_HTML,
+};
+use tpt_browser::url_cleaner::{
+    clean_tracking_url, extract_host, is_http_or_https, is_internal_url,
+    is_privileged_internal_url, is_safe_navigation_url, resolve_input, HISTORY_URL, NEWTAB_URL,
+};
+
+#[cfg(target_os = "windows")]
+use wry::WebViewBuilderExtWindows;
+
+const DARK_BG: (u8, u8, u8, u8) = (24, 25, 28, 255);
+const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disable-blink-features=AutomationControlled --enable-features=CalculateNativeWinOcclusion,IntensiveWakeUpThrottling,QuickIntensiveTimerThrottlingAfterLoading --enable-gpu-rasterization --enable-zero-copy --ignore-gpu-blocklist";
+
+pub fn parse_chromium_version(browser_version_json: &str) -> (String, String) {
+    if let Ok(val) = serde_json::from_str::<serde_json::Value>(browser_version_json) {
+        if let Some(product) = val.get("product").and_then(|v| v.as_str()) {
+            let ver_part = product.split('/').nth(1).unwrap_or(product).trim();
+            let major = ver_part.split('.').next().unwrap_or("").trim();
+            if !major.is_empty()
+                && major.chars().all(|c| c.is_ascii_digit())
+                && ver_part.contains('.')
+                && ver_part.chars().all(|c| c.is_ascii_digit() || c == '.')
+            {
+                return (major.to_string(), ver_part.to_string());
+            }
+        }
+    }
+    ("134".to_string(), "134.0.6998.89".to_string())
+}
+
+#[cfg(target_os = "windows")]
+fn ensure_parent_clip_children(window: &Window) {
+    use tao::platform::windows::WindowExtWindows;
+    const GWL_STYLE: i32 = -16;
+    const WS_CLIPCHILDREN: isize = 0x0200_0000;
+    const WS_CLIPSIBLINGS: isize = 0x0400_0000;
+    const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
+    const DWMWA_BORDER_COLOR: u32 = 34;
+    const DWMWA_COLOR_NONE: u32 = 0xFFFF_FFFE;
+    extern "system" {
+        fn GetWindowLongPtrW(hwnd: isize, index: i32) -> isize;
+        fn SetWindowLongPtrW(hwnd: isize, index: i32, new_long: isize) -> isize;
+    }
+    #[link(name = "dwmapi")]
+    extern "system" {
+        fn DwmSetWindowAttribute(
+            hwnd: isize,
+            dw_attribute: u32,
+            pv_attribute: *const std::ffi::c_void,
+            cb_attribute: u32,
+        ) -> i32;
+    }
+    let hwnd = window.hwnd();
+    unsafe {
+        let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+        let target = style | WS_CLIPCHILDREN | WS_CLIPSIBLINGS;
+        if style != target {
+            SetWindowLongPtrW(hwnd, GWL_STYLE, target);
+        }
+        let dark_mode: i32 = 1;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            (&dark_mode as *const i32).cast(),
+            std::mem::size_of::<i32>() as u32,
+        );
+        let border_none: u32 = DWMWA_COLOR_NONE;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_BORDER_COLOR,
+            (&border_none as *const u32).cast(),
+            std::mem::size_of::<u32>() as u32,
+        );
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn ensure_parent_clip_children(_window: &Window) {}
+
+#[cfg(target_os = "windows")]
+fn install_maximized_border_fix(window: &Window) {
+    use tao::platform::windows::WindowExtWindows;
+
+    #[repr(C)]
+    #[derive(Copy, Clone, Default)]
+    struct WinRect {
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+    }
+    #[repr(C)]
+    struct NccalcsizeParams {
+        rgrc: [WinRect; 3],
+        lppos: *mut std::ffi::c_void,
+    }
+    #[repr(C)]
+    struct MonitorInfo {
+        cb_size: u32,
+        rc_monitor: WinRect,
+        rc_work: WinRect,
+        dw_flags: u32,
+    }
+    #[repr(C)]
+    struct AppBarData {
+        cb_size: u32,
+        hwnd: isize,
+        u_callback_message: u32,
+        u_edge: u32,
+        rc: WinRect,
+        l_param: isize,
+    }
+
+    const WM_NCCALCSIZE: u32 = 0x0083;
+    const MONITOR_DEFAULTTONEAREST: u32 = 2;
+    const ABM_GETAUTOHIDEBAR: u32 = 0x0000_0007;
+    const ABE_LEFT: u32 = 0;
+    const ABE_TOP: u32 = 1;
+    const ABE_RIGHT: u32 = 2;
+    const ABE_BOTTOM: u32 = 3;
+    const SWP_NOSIZE: u32 = 0x0001;
+    const SWP_NOMOVE: u32 = 0x0002;
+    const SWP_NOZORDER: u32 = 0x0004;
+    const SWP_NOACTIVATE: u32 = 0x0010;
+    const SWP_FRAMECHANGED: u32 = 0x0020;
+
+    extern "system" {
+        fn IsZoomed(hwnd: isize) -> i32;
+        fn MonitorFromRect(lprc: *const WinRect, dw_flags: u32) -> isize;
+        fn GetMonitorInfoW(hmonitor: isize, lpmi: *mut MonitorInfo) -> i32;
+        fn SetWindowPos(
+            hwnd: isize,
+            hwnd_insert_after: isize,
+            x: i32,
+            y: i32,
+            cx: i32,
+            cy: i32,
+            flags: u32,
+        ) -> i32;
+    }
+    #[link(name = "shell32")]
+    extern "system" {
+        fn SHAppBarMessage(dw_message: u32, p_data: *mut AppBarData) -> usize;
+    }
+    #[link(name = "comctl32")]
+    extern "system" {
+        fn SetWindowSubclass(
+            hwnd: isize,
+            pfn_subclass: unsafe extern "system" fn(
+                isize,
+                u32,
+                usize,
+                isize,
+                usize,
+                usize,
+            ) -> isize,
+            uid_subclass: usize,
+            dw_ref_data: usize,
+        ) -> i32;
+        fn DefSubclassProc(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> isize;
+    }
+
+    unsafe extern "system" fn subclass_proc(
+        hwnd: isize,
+        msg: u32,
+        wparam: usize,
+        lparam: isize,
+        _uid_subclass: usize,
+        _dw_ref_data: usize,
+    ) -> isize {
+        if msg == WM_NCCALCSIZE && wparam != 0 && IsZoomed(hwnd) != 0 {
+            let params = &mut *(lparam as *mut NccalcsizeParams);
+            let hmon = MonitorFromRect(&params.rgrc[0], MONITOR_DEFAULTTONEAREST);
+            let mut mi = MonitorInfo {
+                cb_size: std::mem::size_of::<MonitorInfo>() as u32,
+                rc_monitor: WinRect::default(),
+                rc_work: WinRect::default(),
+                dw_flags: 0,
+            };
+            if GetMonitorInfoW(hmon, &mut mi) != 0 {
+                let mut rect = mi.rc_work;
+                let has_autohide = |edge: u32| -> bool {
+                    let mut abd = AppBarData {
+                        cb_size: std::mem::size_of::<AppBarData>() as u32,
+                        hwnd: 0,
+                        u_callback_message: 0,
+                        u_edge: edge,
+                        rc: WinRect::default(),
+                        l_param: 0,
+                    };
+                    SHAppBarMessage(ABM_GETAUTOHIDEBAR, &mut abd) != 0
+                };
+                if has_autohide(ABE_BOTTOM) {
+                    rect.bottom -= 1;
+                }
+                if has_autohide(ABE_LEFT) {
+                    rect.left += 1;
+                }
+                if has_autohide(ABE_TOP) {
+                    rect.top += 1;
+                }
+                if has_autohide(ABE_RIGHT) {
+                    rect.right -= 1;
+                }
+                params.rgrc[0] = rect;
+                return 0;
+            }
+        }
+        DefSubclassProc(hwnd, msg, wparam, lparam)
+    }
+
+    let hwnd = window.hwnd();
+    unsafe {
+        SetWindowSubclass(hwnd, subclass_proc, 1, 0);
+        SetWindowPos(
+            hwnd,
+            0,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+        );
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn install_maximized_border_fix(_window: &Window) {}
+
+#[cfg(target_os = "windows")]
+fn is_non_default_desktop() -> bool {
+    const UOI_NAME: i32 = 2;
+    extern "system" {
+        fn GetCurrentThreadId() -> u32;
+        fn GetThreadDesktop(thread_id: u32) -> isize;
+        fn GetUserObjectInformationW(
+            obj: isize,
+            index: i32,
+            info: *mut u16,
+            len: u32,
+            needed: *mut u32,
+        ) -> i32;
+    }
+    unsafe {
+        let desk = GetThreadDesktop(GetCurrentThreadId());
+        if desk == 0 {
+            return false;
+        }
+        let mut buf = [0u16; 128];
+        let mut needed = 0u32;
+        let ok = GetUserObjectInformationW(
+            desk,
+            UOI_NAME,
+            buf.as_mut_ptr(),
+            (buf.len() * 2) as u32,
+            &mut needed,
+        );
+        if ok == 0 {
+            return false;
+        }
+        let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        let name = String::from_utf16_lossy(&buf[..len]);
+        !name.eq_ignore_ascii_case("Default")
+    }
+}
+
+
+
+#[cfg(target_os = "windows")]
+fn apply_core_security_settings(
+    core: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2,
+    zoom_enabled: bool,
+) -> Option<webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Settings> {
+    let settings = unsafe { core.Settings() }.ok()?;
+    let _ = unsafe { settings.SetAreHostObjectsAllowed(false) };
+    let _ = unsafe { settings.SetIsStatusBarEnabled(false) };
+    let _ = unsafe { settings.SetIsZoomControlEnabled(zoom_enabled) };
+    Some(settings)
+}
+
+#[cfg(target_os = "windows")]
+fn harden_chrome_webview(wv: &WebView) {
+    use wry::WebViewExtWindows;
+
+    if let Ok(core) = unsafe { wv.controller().CoreWebView2() } {
+        let _ = apply_core_security_settings(&core, false);
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn harden_chrome_webview(_wv: &WebView) {}
+
+#[cfg(target_os = "windows")]
+fn configure_webview_client_hints(wv: &WebView) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Settings2;
+    use webview2_com::CallDevToolsProtocolMethodCompletedHandler;
+    use windows_core::{Interface, HSTRING};
+    use wry::WebViewExtWindows;
+
+    let Ok(core) = (unsafe { wv.controller().CoreWebView2() }) else {
+        return;
+    };
+
+    let version_json = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
+    let version_json_out = std::rc::Rc::clone(&version_json);
+    let core_ver = core.clone();
+    let _ = CallDevToolsProtocolMethodCompletedHandler::wait_for_async_operation(
+        Box::new(move |handler| unsafe {
+            core_ver
+                .CallDevToolsProtocolMethod(
+                    &HSTRING::from("Browser.getVersion"),
+                    &HSTRING::from("{}"),
+                    &handler,
+                )
+                .map_err(Into::into)
+        }),
+        Box::new(move |e, json| {
+            *version_json_out.borrow_mut() = json;
+            e
+        }),
+    );
+
+    let (major, full_ver) = parse_chromium_version(&version_json.borrow());
+    let ua = format!(
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{major}.0.0.0 Safari/537.36"
+    );
+
+    if let Some(settings) = apply_core_security_settings(&core, true) {
+        if let Ok(settings2) = settings.cast::<ICoreWebView2Settings2>() {
+            let _ = unsafe { settings2.SetUserAgent(&HSTRING::from(ua.as_str())) };
+        }
+    }
+
+    let cdp_params = serde_json::json!({
+        "userAgent": ua,
+        "platform": "Win32",
+        "userAgentMetadata": {
+            "brands": [
+                {"brand": "Chromium", "version": major},
+                {"brand": "Not-A.Brand", "version": "99"},
+                {"brand": "Google Chrome", "version": major}
+            ],
+            "fullVersionList": [
+                {"brand": "Chromium", "version": full_ver},
+                {"brand": "Not-A.Brand", "version": "99.0.0.0"},
+                {"brand": "Google Chrome", "version": full_ver}
+            ],
+            "fullVersion": full_ver,
+            "platform": "Windows",
+            "platformVersion": "15.0.0",
+            "architecture": "x86",
+            "model": "",
+            "mobile": false,
+            "bitness": "64",
+            "wow64": false
+        }
+    })
+    .to_string();
+
+    for method in [
+        "Network.enable",
+        "Emulation.setUserAgentOverride",
+        "Network.setUserAgentOverride",
+    ] {
+        let core_clone = core.clone();
+        let method_hs = HSTRING::from(method);
+        let params_hs = HSTRING::from(if method == "Network.enable" {
+            "{}"
+        } else {
+            cdp_params.as_str()
+        });
+        let _ = CallDevToolsProtocolMethodCompletedHandler::wait_for_async_operation(
+            Box::new(move |handler| unsafe {
+                core_clone
+                    .CallDevToolsProtocolMethod(&method_hs, &params_hs, &handler)
+                    .map_err(Into::into)
+            }),
+            Box::new(|e, _| e),
+        );
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn configure_webview_client_hints(_wv: &WebView) {}
+
+#[cfg(target_os = "windows")]
+fn install_native_adblocker(
+    wv: &WebView,
+    tab_id: u64,
+    shield: Arc<ShieldEngine>,
+    state: Arc<RwLock<BrowserState>>,
+    proxy: EventLoopProxy<UserEvent>,
+) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2_2, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+    };
+    use webview2_com::{take_pwstr, WebResourceRequestedEventHandler};
+    use windows_core::{Interface, HSTRING, PWSTR};
+    use wry::WebViewExtWindows;
+
+    let Ok(core) = (unsafe { wv.controller().CoreWebView2() }) else {
+        return;
+    };
+    let Ok(core2) = core.cast::<ICoreWebView2_2>() else {
+        return;
+    };
+    let Ok(env) = (unsafe { core2.Environment() }) else {
+        return;
+    };
+
+    if unsafe {
+        core.AddWebResourceRequestedFilter(
+            &HSTRING::from("*"),
+            COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+        )
+    }
+    .is_err()
+    {
+        return;
+    }
+
+    let mut token = Default::default();
+    let handler = WebResourceRequestedEventHandler::create(Box::new(move |sender, args| {
+        let Some(args) = args else {
+            return Ok(());
+        };
+        let Ok(req) = (unsafe { args.Request() }) else {
+            return Ok(());
+        };
+        let mut uri_ptr = PWSTR::null();
+        if unsafe { req.Uri(&mut uri_ptr) }.is_err() {
+            return Ok(());
+        }
+        let uri = take_pwstr(uri_ptr);
+        if !is_http_or_https(&uri) {
+            return Ok(());
+        }
+
+        let tab_host = sender.and_then(|wv_core| {
+            let mut src_ptr = PWSTR::null();
+            if unsafe { wv_core.Source(&mut src_ptr) }.is_ok() {
+                let src = take_pwstr(src_ptr);
+                extract_host(&src)
+            } else {
+                None
+            }
+        });
+
+        if let Some(ref host) = tab_host {
+            if matches!(
+                host.as_str(),
+                "accounts.google.com"
+                    | "myaccount.google.com"
+                    | "ogs.google.com"
+                    | "accounts.youtube.com"
+            ) {
+                return Ok(());
+            }
+        }
+
+        let disabled_hosts = state
+            .read()
+            .map(|s| s.disabled_shield_hosts.clone())
+            .unwrap_or_default();
+
+        if shield.should_block_url(&uri, tab_host.as_deref(), &disabled_hosts) {
+            if let Ok(resp) = unsafe {
+                env.CreateWebResourceResponse(
+                    None,
+                    204,
+                    &HSTRING::from("Blocked"),
+                    &HSTRING::from("Access-Control-Allow-Origin: *\r\n"),
+                )
+            } {
+                let _ = unsafe { args.SetResponse(&resp) };
+            }
+            let _ = proxy.send_event(UserEvent::AdBlocked { tab_id });
+        }
+        Ok(())
+    }));
+    let _ = unsafe { core.add_WebResourceRequested(&handler, &mut token) };
+}
+
+#[cfg(not(target_os = "windows"))]
+fn install_native_adblocker(
+    _wv: &WebView,
+    _tab_id: u64,
+    _shield: Arc<ShieldEngine>,
+    _state: Arc<RwLock<BrowserState>>,
+    _proxy: EventLoopProxy<UserEvent>,
+) {
+}
+
+fn match_browser_shortcut(vk: u32, ctrl: bool, alt: bool, shift: bool) -> Option<&'static str> {
+    if ctrl && !alt {
+        match vk {
+            0x54 => Some("new_tab"),         // T
+            0x57 => Some("close_tab"),       // W
+            0x4C => Some("focus_address"),   // L
+            0x52 => Some("reload"),          // R
+            0x44 => Some("toggle_bookmark"), // D
+            0x48 => Some("open_history"),    // H
+            0x09 => Some(if shift { "prev_tab" } else { "next_tab" }), // Tab
+            0x31 | 0x61 if !shift => Some("tab_1"),
+            0x32 | 0x62 if !shift => Some("tab_2"),
+            0x33 | 0x63 if !shift => Some("tab_3"),
+            0x34 | 0x64 if !shift => Some("tab_4"),
+            0x35 | 0x65 if !shift => Some("tab_5"),
+            0x36 | 0x66 if !shift => Some("tab_6"),
+            0x37 | 0x67 if !shift => Some("tab_7"),
+            0x38 | 0x68 if !shift => Some("tab_8"),
+            0x39 | 0x69 if !shift => Some("tab_9"),
+            _ => None,
+        }
+    } else if alt && !ctrl {
+        match vk {
+            0x53 => Some("sleep_background"), // S
+            0x25 => Some("back"),             // Left
+            0x27 => Some("forward"),          // Right
+            _ => None,
+        }
+    } else {
+        match vk {
+            0x74 => Some("reload"),            // F5
+            0x7A => Some("toggle_fullscreen"), // F11
+            _ => None,
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn install_native_shortcuts(wv: &WebView, proxy: EventLoopProxy<UserEvent>) {
+    use webview2_com::AcceleratorKeyPressedEventHandler;
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN,
+    };
+    use wry::WebViewExtWindows;
+
+    extern "system" {
+        fn GetKeyState(n_virt_key: i32) -> i16;
+    }
+    const VK_SHIFT: i32 = 0x10;
+    const VK_CONTROL: i32 = 0x11;
+    const VK_MENU: i32 = 0x12;
+
+    let mut token = Default::default();
+    let handler = AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
+        let Some(args) = args else {
+            return Ok(());
+        };
+        let mut kind = Default::default();
+        if unsafe { args.KeyEventKind(&mut kind) }.is_err() {
+            return Ok(());
+        }
+        if kind != COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN
+            && kind != COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN
+        {
+            return Ok(());
+        }
+        let mut vk = 0u32;
+        if unsafe { args.VirtualKey(&mut vk) }.is_err() {
+            return Ok(());
+        }
+        let (ctrl, alt, shift) = unsafe {
+            (
+                GetKeyState(VK_CONTROL) < 0,
+                GetKeyState(VK_MENU) < 0,
+                GetKeyState(VK_SHIFT) < 0,
+            )
+        };
+        if let Some(action) = match_browser_shortcut(vk, ctrl, alt, shift) {
+            let _ = unsafe { args.SetHandled(true) };
+            let _ = proxy.send_event(UserEvent::Shortcut {
+                action: action.to_string(),
+            });
+        }
+        Ok(())
+    }));
+    let _ = unsafe { wv.controller().add_AcceleratorKeyPressed(&handler, &mut token) };
+}
+
+#[cfg(not(target_os = "windows"))]
+fn install_native_shortcuts(_wv: &WebView, _proxy: EventLoopProxy<UserEvent>) {}
+
+#[derive(Debug, Clone)]
+enum UserEvent {
+    IpcMessage {
+        source_tab_id: Option<u64>,
+        raw: String,
+    },
+    TitleChanged {
+        tab_id: u64,
+        title: String,
+    },
+    TabUrlChanged {
+        tab_id: u64,
+        url: String,
+    },
+    NavigateCleaned {
+        tab_id: u64,
+        clean_url: String,
+    },
+    OpenPopupInNewTab {
+        url: String,
+    },
+    AdBlocked {
+        tab_id: u64,
+    },
+    Shortcut {
+        action: String,
+    },
+    AutoHibernateTick,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum IpcCommand {
+    ChromeReady,
+    NewtabReady,
+    Navigate {
+        input: String,
+    },
+    NewTab,
+    SelectTab {
+        id: u64,
+    },
+    CloseTab {
+        id: u64,
+    },
+    SleepTab {
+        id: u64,
+    },
+    SleepBackground,
+    TogglePin {
+        id: u64,
+    },
+    MoveTab {
+        id: u64,
+        to_index: usize,
+    },
+    ToggleShield,
+    ToggleBookmark,
+    OpenHistory,
+    ClearHistory,
+    DeleteHistoryItem {
+        url: String,
+    },
+    SetHistoryAutoDelete {
+        policy: HistoryAutoDelete,
+    },
+    Back,
+    Forward,
+    Reload,
+    WindowMinimize,
+    WindowMaximize,
+    WindowClose,
+    DragWindow,
+    OpenBackgroundTab {
+        url: String,
+    },
+    SetFullscreen {
+        fullscreen: bool,
+    },
+    Shortcut {
+        action: String,
+    },
+    AdBlocked {
+        #[serde(default)]
+        url: String,
+    },
+    PageMeta {
+        #[serde(default)]
+        title: String,
+        #[serde(default)]
+        url: String,
+    },
+}
+
+pub fn parse_ipc_command(raw: &str) -> Option<IpcCommand> {
+    if raw.len() > 16_384 {
+        return None;
+    }
+    serde_json::from_str::<IpcCommand>(raw.trim()).ok()
+}
+
+pub fn is_ipc_command_allowed(
+    cmd: &IpcCommand,
+    source_tab_id: Option<u64>,
+    is_source_internal_tab: bool,
+) -> bool {
+    match source_tab_id {
+        // Trusted top chrome bar WebView can execute all UI commands
+        None => true,
+        // Internal velo://newtab WebView can navigate, hibernate background tabs, manage history, and use shortcuts
+        Some(_) if is_source_internal_tab => matches!(
+            cmd,
+            IpcCommand::NewtabReady
+                | IpcCommand::Navigate { .. }
+                | IpcCommand::SleepBackground
+                | IpcCommand::ClearHistory
+                | IpcCommand::DeleteHistoryItem { .. }
+                | IpcCommand::SetHistoryAutoDelete { .. }
+                | IpcCommand::Shortcut { .. }
+                | IpcCommand::PageMeta { .. }
+        ),
+        // External web content WebViews are strictly sandboxed to telemetry/meta/background-link/fullscreen
+        Some(_) => matches!(
+            cmd,
+            IpcCommand::AdBlocked { .. }
+                | IpcCommand::PageMeta { .. }
+                | IpcCommand::OpenBackgroundTab { .. }
+                | IpcCommand::SetFullscreen { .. }
+        ),
+    }
+}
+
+fn sanitize_tab_title(title: &str) -> String {
+    title
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(160)
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+/// Validates and sanitizes `page_meta` IPC reports from content WebViews so an untrusted
+/// site cannot spoof cross-origin URLs in the address bar or poison browsing history.
+pub fn validate_page_meta_update(
+    current_tab_url: &str,
+    reported_url: &str,
+    reported_title: &str,
+) -> (Option<String>, Option<String>) {
+    if is_internal_url(current_tab_url) {
+        return (None, None);
+    }
+    let clean_title = sanitize_tab_title(reported_title);
+    let title_opt = if clean_title.is_empty() {
+        None
+    } else {
+        Some(clean_title)
+    };
+    let current_host = extract_host(current_tab_url);
+    let url_opt = if is_http_or_https(reported_url) {
+        let cleaned = clean_tracking_url(reported_url);
+        if current_host.is_some() && extract_host(&cleaned) == current_host {
+            Some(cleaned)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    (title_opt, url_opt)
+}
+
+pub fn generate_session_seed() -> u64 {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0x9E37_79B9_7F4A_7C15);
+    let pid = std::process::id() as u64;
+    nanos ^ (pid.rotate_left(17)) ^ 0xA5A5_5A5A_F0F0_0F0F
+}
+
+pub fn should_block_navigation(
+    shield: &ShieldEngine,
+    nav_url: &str,
+    tab_host: Option<&str>,
+    disabled_hosts: &std::collections::HashSet<String>,
+) -> bool {
+    let target_host = extract_host(nav_url);
+    if ShieldEngine::is_host_disabled(tab_host, disabled_hosts)
+        || ShieldEngine::is_host_disabled(target_host.as_deref(), disabled_hosts)
+    {
+        return false;
+    }
+    shield.should_block_url(nav_url, tab_host, disabled_hosts)
+}
+
+pub fn should_reuse_existing_webview(
+    old_url: &str,
+    new_url: &str,
+    old_shield: bool,
+    new_shield: bool,
+    has_webview: bool,
+) -> bool {
+    has_webview
+        && !is_internal_url(old_url)
+        && !is_internal_url(new_url)
+        && old_shield == new_shield
+}
+
+/// Real client-area size of the parent window in physical pixels.
+/// `tao::Window::inner_size()` subtracts the 1px "undecorated shadow" inset, which left an
+/// uncovered strip on the right/bottom edges; children must cover the full client rect.
+#[cfg(target_os = "windows")]
+fn client_size_px(window: &Window) -> (i32, i32) {
+    use tao::platform::windows::WindowExtWindows;
+    #[repr(C)]
+    struct WinRect {
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+    }
+    extern "system" {
+        fn GetClientRect(hwnd: isize, rect: *mut WinRect) -> i32;
+    }
+    let mut rc = WinRect { left: 0, top: 0, right: 0, bottom: 0 };
+    if unsafe { GetClientRect(window.hwnd() as isize, &mut rc) } != 0 {
+        ((rc.right - rc.left).max(0), (rc.bottom - rc.top).max(0))
+    } else {
+        let s: PhysicalSize<u32> = window.inner_size();
+        (s.width as i32, s.height as i32)
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn client_size_px(window: &Window) -> (i32, i32) {
+    let s: PhysicalSize<u32> = window.inner_size();
+    (s.width as i32, s.height as i32)
+}
+
+fn chrome_height_px(window: &Window, show_bookmarks_bar: bool) -> i32 {
+    let logical_h = if show_bookmarks_bar {
+        CHROME_HEIGHT
+    } else {
+        CHROME_COMPACT_HEIGHT
+    };
+    (logical_h * window.scale_factor()).round() as i32
+}
+
+fn physical_rect(x: i32, y: i32, w: i32, h: i32) -> Rect {
+    Rect {
+        position: Position::Physical(wry::dpi::PhysicalPosition::new(x, y)),
+        size: Size::Physical(wry::dpi::PhysicalSize::new(w.max(1) as u32, h.max(1) as u32)),
+    }
+}
+
+fn compute_chrome_rect(window: &Window, show_bookmarks_bar: bool) -> Rect {
+    let (w, _) = client_size_px(window);
+    physical_rect(0, 0, w, chrome_height_px(window, show_bookmarks_bar))
+}
+
+fn compute_content_rect(window: &Window, is_fullscreen: bool, show_bookmarks_bar: bool) -> Rect {
+    let (w, h) = client_size_px(window);
+    let top = if is_fullscreen {
+        0
+    } else {
+        chrome_height_px(window, show_bookmarks_bar)
+    };
+    physical_rect(0, top, w, h - top)
+}
+
+struct BrowserController {
+    window: Window,
+    proxy: EventLoopProxy<UserEvent>,
+    web_context: WebContext,
+    chrome_webview: WebView,
+    content_webviews: HashMap<u64, WebView>,
+    tabs: TabStateMachine,
+    state: Arc<RwLock<BrowserState>>,
+    shield: Arc<ShieldEngine>,
+    session_seed: u64,
+    is_fullscreen: bool,
+}
+
+impl BrowserController {
+    fn new(window: Window, proxy: EventLoopProxy<UserEvent>) -> Result<Self, wry::Error> {
+        window.set_background_color(Some(DARK_BG));
+        ensure_parent_clip_children(&window);
+        install_maximized_border_fix(&window);
+
+        let profile_dir = if is_non_default_desktop() {
+            BrowserState::app_data_dir().join("profile_sandbox")
+        } else {
+            BrowserState::profile_dir()
+        };
+        let _ = std::fs::create_dir_all(&profile_dir);
+        let mut web_context = WebContext::new(Some(profile_dir));
+
+        let chrome_rect = compute_chrome_rect(&window, true);
+        let chrome_proxy = proxy.clone();
+        let chrome_webview = WebViewBuilder::with_web_context(&mut web_context)
+            .with_bounds(chrome_rect)
+            .with_background_color(DARK_BG)
+            .with_additional_browser_args(BROWSER_ARGS)
+            .with_html(CHROME_HTML)
+            .with_ipc_handler(move |req| {
+                let _ = chrome_proxy.send_event(UserEvent::IpcMessage {
+                    source_tab_id: None,
+                    raw: req.body().clone(),
+                });
+            })
+            .build_as_child(&window)?;
+        harden_chrome_webview(&chrome_webview);
+        install_native_shortcuts(&chrome_webview, proxy.clone());
+
+        let loaded_state = BrowserState::load();
+        let state = Arc::new(RwLock::new(loaded_state));
+        let shield = Arc::new(ShieldEngine::new());
+        let tabs = TabStateMachine::new();
+        let session_seed = generate_session_seed();
+
+        let mut controller = Self {
+            window,
+            proxy,
+            web_context,
+            chrome_webview,
+            content_webviews: HashMap::new(),
+            tabs,
+            state,
+            shield,
+            session_seed,
+            is_fullscreen: false,
+        };
+
+        let initial_tab_id = controller.tabs.active_tab_id();
+        if let Some(first_arg) = std::env::args().nth(1) {
+            if !first_arg.trim().is_empty() && !first_arg.starts_with('-') {
+                let resolved = resolve_input(&first_arg);
+                controller
+                    .tabs
+                    .update_tab_meta(initial_tab_id, None, Some(resolved));
+            }
+        }
+        controller.spawn_or_rebuild_tab_webview(initial_tab_id);
+        controller.sync_ui();
+        controller.window.set_visible(true);
+        controller.window.set_maximized(true);
+        controller.update_visibility_and_bounds();
+        ensure_parent_clip_children(&controller.window);
+        controller.window.set_focus();
+
+        Ok(controller)
+    }
+
+    fn spawn_or_rebuild_tab_webview(&mut self, tab_id: u64) {
+        // Drop any previous WebView for this tab before creating a new one
+        self.content_webviews.remove(&tab_id);
+
+        let Some(tab_info) = self.tabs.get_tab(tab_id).cloned() else {
+            return;
+        };
+
+        let shield_enabled = self
+            .state
+            .read()
+            .map(|s| s.is_shield_enabled_for_url(&tab_info.url))
+            .unwrap_or(true);
+
+        let init_script = format!(
+            "{}\n{}",
+            self.shield.build_shield_script(shield_enabled),
+            FingerprintGuard::build_init_script(self.session_seed)
+        );
+
+        let ipc_proxy = self.proxy.clone();
+        let title_proxy = self.proxy.clone();
+        let nav_proxy = self.proxy.clone();
+        let popup_proxy = self.proxy.clone();
+
+        let nav_shield = Arc::clone(&self.shield);
+        let popup_shield = Arc::clone(&self.shield);
+        let nav_state = Arc::clone(&self.state);
+        let popup_state = Arc::clone(&self.state);
+
+        let initial_host = extract_host(&tab_info.url);
+        let popup_host = initial_host.clone();
+
+        let is_internal_tab = is_internal_url(&tab_info.url);
+        let allow_initial_data = Arc::new(AtomicBool::new(is_internal_tab));
+
+        let is_active = self.tabs.active_tab_id() == tab_id;
+        let rect = compute_content_rect(&self.window, self.is_fullscreen, self.show_bookmarks_bar());
+
+        let mut builder = WebViewBuilder::with_web_context(&mut self.web_context)
+            .with_bounds(rect)
+            .with_background_color(DARK_BG)
+            .with_additional_browser_args(BROWSER_ARGS)
+            .with_visible(is_active)
+            .with_ipc_handler(move |req| {
+                let _ = ipc_proxy.send_event(UserEvent::IpcMessage {
+                    source_tab_id: Some(tab_id),
+                    raw: req.body().clone(),
+                });
+            })
+            .with_document_title_changed_handler(move |title| {
+                let _ = title_proxy.send_event(UserEvent::TitleChanged { tab_id, title });
+            })
+            .with_navigation_handler(move |nav_url| {
+                let trimmed_nav = nav_url.trim();
+                if trimmed_nav.len() >= 7 && trimmed_nav[..7].eq_ignore_ascii_case("velo://") {
+                    return false;
+                }
+                if trimmed_nav.starts_with("blob:") || trimmed_nav.eq_ignore_ascii_case("about:blank")
+                {
+                    return true;
+                }
+                if trimmed_nav.starts_with("data:text/html")
+                    && allow_initial_data.swap(false, Ordering::SeqCst)
+                {
+                    return true;
+                }
+
+                if !is_safe_navigation_url(&nav_url) {
+                    return false;
+                }
+
+                let disabled_hosts = nav_state
+                    .read()
+                    .map(|s| s.disabled_shield_hosts.clone())
+                    .unwrap_or_default();
+
+                if should_block_navigation(
+                    &nav_shield,
+                    &nav_url,
+                    initial_host.as_deref(),
+                    &disabled_hosts,
+                ) {
+                    let _ = nav_proxy.send_event(UserEvent::AdBlocked { tab_id });
+                    return false;
+                }
+
+                let cleaned = clean_tracking_url(&nav_url);
+                if cleaned != nav_url {
+                    let _ = nav_proxy.send_event(UserEvent::NavigateCleaned {
+                        tab_id,
+                        clean_url: cleaned,
+                    });
+                    return false;
+                }
+
+                let _ = nav_proxy.send_event(UserEvent::TabUrlChanged {
+                    tab_id,
+                    url: nav_url,
+                });
+                true
+            })
+            .with_new_window_req_handler(move |popup_url| {
+                if !is_http_or_https(&popup_url) {
+                    return false;
+                }
+
+                let disabled_hosts = popup_state
+                    .read()
+                    .map(|s| s.disabled_shield_hosts.clone())
+                    .unwrap_or_default();
+
+                if popup_shield.should_block_url(&popup_url, popup_host.as_deref(), &disabled_hosts)
+                {
+                    let _ = popup_proxy.send_event(UserEvent::AdBlocked { tab_id });
+                    return false;
+                }
+
+                let cleaned = clean_tracking_url(&popup_url);
+                if is_http_or_https(&cleaned) {
+                    let _ = popup_proxy.send_event(UserEvent::OpenPopupInNewTab { url: cleaned });
+                }
+                false
+            });
+
+        if tab_info.url.eq_ignore_ascii_case(HISTORY_URL) {
+            builder = builder.with_html(HISTORY_HTML);
+        } else if is_internal_tab {
+            builder = builder.with_html(NEWTAB_HTML);
+        } else {
+            builder = builder
+                .with_initialization_script_for_main_only(&init_script, false)
+                .with_url(&tab_info.url);
+        }
+
+        if let Ok(wv) = builder.build_as_child(&self.window) {
+            configure_webview_client_hints(&wv);
+            install_native_shortcuts(&wv, self.proxy.clone());
+            if !is_internal_tab {
+                install_native_adblocker(
+                    &wv,
+                    tab_id,
+                    Arc::clone(&self.shield),
+                    Arc::clone(&self.state),
+                    self.proxy.clone(),
+                );
+            }
+            self.content_webviews.insert(tab_id, wv);
+        }
+    }
+
+    fn show_bookmarks_bar(&self) -> bool {
+        self.tabs
+            .active_tab()
+            .map(|t| t.url.eq_ignore_ascii_case(NEWTAB_URL))
+            .unwrap_or(false)
+    }
+
+    fn update_visibility_and_bounds(&self) {
+        if self.window.is_minimized() {
+            let _ = self.chrome_webview.set_visible(false);
+            for wv in self.content_webviews.values() {
+                let _ = wv.set_visible(false);
+            }
+            return;
+        }
+        ensure_parent_clip_children(&self.window);
+        let show_bookmarks = self.show_bookmarks_bar();
+        let _ = self.chrome_webview.set_visible(!self.is_fullscreen);
+        if self.is_fullscreen {
+            // Move chrome off-screen when in fullscreen to ensure no mouse input blocking at top edge
+            let off_screen_rect = Rect {
+                position: Position::Logical(LogicalPosition::new(-1000.0, -1000.0)),
+                size: Size::Logical(WryLogicalSize::new(1.0, 1.0)),
+            };
+            let _ = self.chrome_webview.set_bounds(off_screen_rect);
+        } else {
+            let _ = self
+                .chrome_webview
+                .set_bounds(compute_chrome_rect(&self.window, show_bookmarks));
+        }
+        let content_rect =
+            compute_content_rect(&self.window, self.is_fullscreen, show_bookmarks);
+        let active_id = self.tabs.active_tab_id();
+
+        if let Some(active_wv) = self.content_webviews.get(&active_id) {
+            let _ = active_wv.set_bounds(content_rect);
+            let _ = active_wv.set_visible(true);
+            if self.is_fullscreen {
+                let _ = active_wv.focus();
+            }
+        }
+        for (&tab_id, wv) in &self.content_webviews {
+            if tab_id != active_id {
+                let _ = wv.set_visible(false);
+            }
+        }
+    }
+
+    fn set_fullscreen(&mut self, fullscreen: bool) {
+        if self.is_fullscreen == fullscreen {
+            return;
+        }
+        self.is_fullscreen = fullscreen;
+        if fullscreen {
+            self.window
+                .set_fullscreen(Some(Fullscreen::Borderless(None)));
+        } else {
+            self.window.set_fullscreen(None);
+        }
+        self.update_visibility_and_bounds();
+    }
+
+    fn navigate_tab(&mut self, tab_id: u64, raw_input: &str) {
+        let target_url = resolve_input(raw_input);
+        let old_url = self
+            .tabs
+            .get_tab(tab_id)
+            .map(|t| t.url.clone())
+            .unwrap_or_else(|| NEWTAB_URL.to_string());
+
+        let (old_shield, new_shield) = self
+            .state
+            .read()
+            .map(|s| {
+                (
+                    s.is_shield_enabled_for_url(&old_url),
+                    s.is_shield_enabled_for_url(&target_url),
+                )
+            })
+            .unwrap_or((true, true));
+
+        let has_wv = self.content_webviews.contains_key(&tab_id);
+        self.tabs
+            .update_tab_meta(tab_id, None, Some(target_url.clone()));
+
+        if should_reuse_existing_webview(&old_url, &target_url, old_shield, new_shield, has_wv) {
+            if let Some(wv) = self.content_webviews.get(&tab_id) {
+                configure_webview_client_hints(wv);
+                let _ = wv.load_url(&target_url);
+            }
+        } else {
+            self.spawn_or_rebuild_tab_webview(tab_id);
+        }
+        self.update_visibility_and_bounds();
+        self.sync_ui();
+    }
+
+    fn focus_active_content(&self) {
+        let active_id = self.tabs.active_tab_id();
+        if let Some(wv) = self.content_webviews.get(&active_id) {
+            let _ = wv.focus();
+        }
+    }
+
+    fn activate_tab(&mut self, tab_id: u64) {
+        let Some(outcome) = self.tabs.activate_tab(tab_id) else {
+            return;
+        };
+        if outcome.woke_from_hibernation || !self.content_webviews.contains_key(&tab_id) {
+            self.spawn_or_rebuild_tab_webview(tab_id);
+        }
+        self.update_visibility_and_bounds();
+        self.focus_active_content();
+        self.sync_ui();
+    }
+
+    fn close_tab(&mut self, tab_id: u64) {
+        self.content_webviews.remove(&tab_id);
+        let Some(outcome) = self.tabs.close_tab(tab_id) else {
+            return;
+        };
+        if outcome.created_replacement_tab
+            || outcome.woke_active_from_hibernation
+            || !self.content_webviews.contains_key(&outcome.new_active_id)
+        {
+            self.spawn_or_rebuild_tab_webview(outcome.new_active_id);
+        }
+        self.update_visibility_and_bounds();
+        self.focus_active_content();
+        self.sync_ui();
+    }
+
+    fn sleep_single_tab(&mut self, tab_id: u64) {
+        if self.tabs.hibernate_tab(tab_id) {
+            // Destroy the child WebView completely so its renderer RAM drops to 0 MB
+            self.content_webviews.remove(&tab_id);
+            self.sync_ui();
+        }
+    }
+
+    fn sleep_background_tabs(&mut self) {
+        let slept_ids = self.tabs.hibernate_background_tabs();
+        if !slept_ids.is_empty() {
+            for id in slept_ids {
+                self.content_webviews.remove(&id);
+            }
+            self.sync_ui();
+        }
+    }
+
+    fn check_idle_hibernation(&mut self) {
+        let mut changed = false;
+        let idle_ids = self
+            .tabs
+            .collect_idle_tabs_for_hibernation(Instant::now(), IDLE_HIBERNATE_DURATION);
+        if !idle_ids.is_empty() {
+            for id in idle_ids {
+                self.content_webviews.remove(&id);
+            }
+            changed = true;
+        }
+        if let Ok(mut st) = self.state.write() {
+            if st.prune_expired_history(BrowserState::now_unix()) {
+                let _ = st.save();
+                changed = true;
+            }
+        }
+        if changed {
+            self.sync_ui();
+        }
+    }
+
+    fn record_history_visit(&self, url: &str, title: &str) {
+        if !is_http_or_https(url) {
+            return;
+        }
+        if let Ok(mut st) = self.state.write() {
+            if st.record_history(url, title, BrowserState::now_unix()) {
+                let _ = st.save();
+            }
+        }
+    }
+
+    fn update_history_title_for_tab(&self, tab_id: u64, title: &str) {
+        let Some(url) = self.tabs.get_tab(tab_id).map(|t| t.url.clone()) else {
+            return;
+        };
+        if let Ok(mut st) = self.state.write() {
+            if st.update_history_title(&url, title) {
+                let _ = st.save();
+            }
+        }
+    }
+
+    fn open_history(&mut self) {
+        if let Some(existing_id) = self
+            .tabs
+            .tabs()
+            .iter()
+            .find(|t| t.url.eq_ignore_ascii_case(HISTORY_URL))
+            .map(|t| t.id)
+        {
+            self.activate_tab(existing_id);
+            return;
+        }
+        let active_id = self.tabs.active_tab_id();
+        let on_newtab = self
+            .tabs
+            .active_tab()
+            .map(|t| t.url.eq_ignore_ascii_case(NEWTAB_URL))
+            .unwrap_or(false);
+        if on_newtab {
+            self.navigate_tab(active_id, HISTORY_URL);
+        } else {
+            let new_id = self.tabs.new_tab(HISTORY_URL);
+            self.spawn_or_rebuild_tab_webview(new_id);
+            self.update_visibility_and_bounds();
+            self.focus_active_content();
+            self.sync_ui();
+        }
+    }
+
+    fn prepare_exit(&self) {
+        let tabs: Vec<_> = self.tabs.tabs().to_vec();
+        if let Ok(mut state) = self.state.write() {
+            state.save_tabs(&tabs);
+            if state.apply_exit_auto_delete(BrowserState::now_unix()) {
+                let _ = state.save();
+            }
+        }
+    }
+
+    fn toggle_shield_for_active_site(&mut self) {
+        let active_id = self.tabs.active_tab_id();
+        let Some(active_url) = self.tabs.active_tab().map(|t| t.url.clone()) else {
+            return;
+        };
+        let Some(host) = extract_host(&active_url) else {
+            return;
+        };
+
+        if let Ok(mut st) = self.state.write() {
+            st.toggle_shield_for_host(&host);
+            let _ = st.save();
+        }
+
+        self.spawn_or_rebuild_tab_webview(active_id);
+        self.update_visibility_and_bounds();
+        self.sync_ui();
+    }
+
+    fn toggle_bookmark_for_active_site(&mut self) {
+        let Some(tab) = self.tabs.active_tab().cloned() else {
+            return;
+        };
+        if is_internal_url(&tab.url) {
+            return;
+        }
+        if let Ok(mut st) = self.state.write() {
+            st.toggle_bookmark(&tab.title, &tab.url);
+            let _ = st.save();
+        }
+        self.sync_ui();
+    }
+
+    fn eval_on_active(&self, js: &str) {
+        let active_id = self.tabs.active_tab_id();
+        if let Some(wv) = self.content_webviews.get(&active_id) {
+            let _ = wv.evaluate_script(js);
+        }
+    }
+
+    fn handle_shortcut(&mut self, action: &str) {
+        match action {
+            "new_tab" => {
+                let new_id = self.tabs.new_tab(NEWTAB_URL);
+                self.spawn_or_rebuild_tab_webview(new_id);
+                self.update_visibility_and_bounds();
+                self.sync_ui();
+                let _ = self.chrome_webview.focus();
+                let _ = self
+                    .chrome_webview
+                    .evaluate_script("window.__veloFocusAddress && window.__veloFocusAddress();");
+            }
+            "close_tab" => {
+                let active_id = self.tabs.active_tab_id();
+                self.close_tab(active_id);
+            }
+            "next_tab" => {
+                if let Some(outcome) = self.tabs.cycle_tab(true) {
+                    if outcome.woke_from_hibernation
+                        || !self.content_webviews.contains_key(&outcome.tab_id)
+                    {
+                        self.spawn_or_rebuild_tab_webview(outcome.tab_id);
+                    }
+                    self.update_visibility_and_bounds();
+                    self.focus_active_content();
+                    self.sync_ui();
+                }
+            }
+            "prev_tab" => {
+                if let Some(outcome) = self.tabs.cycle_tab(false) {
+                    if outcome.woke_from_hibernation
+                        || !self.content_webviews.contains_key(&outcome.tab_id)
+                    {
+                        self.spawn_or_rebuild_tab_webview(outcome.tab_id);
+                    }
+                    self.update_visibility_and_bounds();
+                    self.focus_active_content();
+                    self.sync_ui();
+                }
+            }
+            "focus_address" => {
+                let _ = self.chrome_webview.focus();
+                let _ = self
+                    .chrome_webview
+                    .evaluate_script("window.__veloFocusAddress && window.__veloFocusAddress();");
+            }
+            "reload" => {
+                let active_id = self.tabs.active_tab_id();
+                if let Some(tab) = self.tabs.active_tab() {
+                    if is_internal_url(&tab.url) {
+                        self.sync_ui();
+                    } else {
+                        self.eval_on_active("window.location.reload();");
+                    }
+                } else {
+                    self.spawn_or_rebuild_tab_webview(active_id);
+                }
+            }
+            "toggle_bookmark" => self.toggle_bookmark_for_active_site(),
+            "open_history" => self.open_history(),
+            "sleep_background" => self.sleep_background_tabs(),
+            "toggle_fullscreen" => self.set_fullscreen(!self.is_fullscreen),
+            "exit_fullscreen" => self.set_fullscreen(false),
+            "back" => self.eval_on_active("window.history.back();"),
+            "forward" => self.eval_on_active("window.history.forward();"),
+            other => {
+                if let Some(num_str) = other.strip_prefix("tab_") {
+                    if let Ok(num) = num_str.parse::<usize>() {
+                        if let Some(outcome) = self.tabs.activate_tab_by_number(num) {
+                            if outcome.woke_from_hibernation
+                                || !self.content_webviews.contains_key(&outcome.tab_id)
+                            {
+                                self.spawn_or_rebuild_tab_webview(outcome.tab_id);
+                            }
+                            self.update_visibility_and_bounds();
+                            self.focus_active_content();
+                            self.sync_ui();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn handle_ipc(&mut self, source_tab_id: Option<u64>, raw: &str) {
+        let Some(cmd) = parse_ipc_command(raw) else {
+            return;
+        };
+
+        let is_source_internal = source_tab_id
+            .and_then(|id| self.tabs.get_tab(id))
+            .map(|t| is_privileged_internal_url(&t.url))
+            .unwrap_or(false);
+
+        if !is_ipc_command_allowed(&cmd, source_tab_id, is_source_internal) {
+            return;
+        }
+
+        match cmd {
+            IpcCommand::ChromeReady | IpcCommand::NewtabReady => {
+                self.sync_ui();
+            }
+            IpcCommand::Navigate { input } => {
+                let target_tab = source_tab_id.unwrap_or_else(|| self.tabs.active_tab_id());
+                self.navigate_tab(target_tab, &input);
+            }
+            IpcCommand::NewTab => self.handle_shortcut("new_tab"),
+            IpcCommand::SelectTab { id } => self.activate_tab(id),
+            IpcCommand::CloseTab { id } => self.close_tab(id),
+            IpcCommand::SleepTab { id } => self.sleep_single_tab(id),
+            IpcCommand::SleepBackground => self.sleep_background_tabs(),
+            IpcCommand::TogglePin { id } => {
+                self.tabs.toggle_pin(id);
+                self.sync_ui();
+            }
+            IpcCommand::MoveTab { id, to_index } => {
+                if self.tabs.move_tab(id, to_index) {
+                    self.sync_ui();
+                }
+            }
+            IpcCommand::ToggleShield => self.toggle_shield_for_active_site(),
+            IpcCommand::ToggleBookmark => self.toggle_bookmark_for_active_site(),
+            IpcCommand::OpenHistory => self.open_history(),
+            IpcCommand::ClearHistory => {
+                if let Ok(mut st) = self.state.write() {
+                    if st.clear_history() {
+                        let _ = st.save();
+                    }
+                }
+                self.sync_ui();
+            }
+            IpcCommand::DeleteHistoryItem { url } => {
+                if let Ok(mut st) = self.state.write() {
+                    if st.delete_history_entry(&url) {
+                        let _ = st.save();
+                    }
+                }
+                self.sync_ui();
+            }
+            IpcCommand::SetHistoryAutoDelete { policy } => {
+                if let Ok(mut st) = self.state.write() {
+                    st.set_history_auto_delete(policy, BrowserState::now_unix());
+                    let _ = st.save();
+                }
+                self.sync_ui();
+            }
+            IpcCommand::Back => self.handle_shortcut("back"),
+            IpcCommand::Forward => self.handle_shortcut("forward"),
+            IpcCommand::Reload => self.handle_shortcut("reload"),
+            IpcCommand::WindowMinimize => {
+                self.window.set_minimized(true);
+            }
+            IpcCommand::WindowMaximize => {
+                self.window.set_maximized(!self.window.is_maximized());
+            }
+            IpcCommand::WindowClose => {
+                self.prepare_exit();
+                std::process::exit(0);
+            }
+            IpcCommand::DragWindow => {
+                let _ = self.window.drag_window();
+            }
+            IpcCommand::OpenBackgroundTab { url } => {
+                if !is_http_or_https(&url) {
+                    return;
+                }
+                let tab_host = source_tab_id
+                    .and_then(|id| self.tabs.get_tab(id))
+                    .and_then(|t| extract_host(&t.url));
+                let disabled_hosts = self
+                    .state
+                    .read()
+                    .map(|s| s.disabled_shield_hosts.clone())
+                    .unwrap_or_default();
+                if self
+                    .shield
+                    .should_block_url(&url, tab_host.as_deref(), &disabled_hosts)
+                {
+                    let tid = source_tab_id.unwrap_or_else(|| self.tabs.active_tab_id());
+                    self.tabs.record_blocked(tid, 1);
+                    self.sync_ui();
+                    return;
+                }
+                let cleaned = clean_tracking_url(&url);
+                if is_http_or_https(&cleaned) {
+                    let new_id = self.tabs.new_background_tab(&cleaned);
+                    self.spawn_or_rebuild_tab_webview(new_id);
+                    self.update_visibility_and_bounds();
+                    self.sync_ui();
+                }
+            }
+            IpcCommand::SetFullscreen { fullscreen } => {
+                self.set_fullscreen(fullscreen);
+            }
+            IpcCommand::Shortcut { action } => self.handle_shortcut(&action),
+            IpcCommand::AdBlocked { .. } => {
+                let tab_id = source_tab_id.unwrap_or_else(|| self.tabs.active_tab_id());
+                self.tabs.record_blocked(tab_id, 1);
+                self.sync_ui();
+            }
+            IpcCommand::PageMeta { title, url } => {
+                if let Some(tab_id) = source_tab_id {
+                    let Some(current_tab_url) = self.tabs.get_tab(tab_id).map(|t| t.url.clone())
+                    else {
+                        return;
+                    };
+                    let (title_opt, url_opt) =
+                        validate_page_meta_update(&current_tab_url, &url, &title);
+                    if title_opt.is_none() && url_opt.is_none() {
+                        return;
+                    }
+                    let history_title = title_opt.clone().unwrap_or_default();
+                    let verified_url = url_opt.clone();
+                    self.tabs.update_tab_meta(tab_id, title_opt, url_opt);
+                    if let Some(clean_url) = verified_url {
+                        self.record_history_visit(&clean_url, &history_title);
+                    }
+                    self.sync_ui();
+                }
+            }
+        }
+    }
+
+    fn escape_script_json(raw_json: &str) -> String {
+        raw_json
+            .replace("</", "<\\/")
+            .replace('\u{2028}', "\\u2028")
+            .replace('\u{2029}', "\\u2029")
+    }
+
+    fn sync_ui(&self) {
+        let Ok(state_guard) = self.state.read() else {
+            return;
+        };
+        let chrome_payload = build_chrome_sync_payload(&self.tabs, &state_guard);
+        let Ok(raw_chrome_json) = serde_json::to_string(&chrome_payload) else {
+            return;
+        };
+        let chrome_json = Self::escape_script_json(&raw_chrome_json);
+        let chrome_script =
+            format!("window.__veloUpdateChrome && window.__veloUpdateChrome({chrome_json});");
+        let _ = self.chrome_webview.evaluate_script(&chrome_script);
+
+        // Also update any active internal page (New Tab / History) with history & bookmarks
+        let active_id = self.tabs.active_tab_id();
+        if let Some(active_tab) = self.tabs.active_tab() {
+            if is_internal_url(&active_tab.url) {
+                if let Some(wv) = self.content_webviews.get(&active_id) {
+                    let internal_payload = build_ui_sync_payload(&self.tabs, &state_guard);
+                    if let Ok(raw_nt_json) = serde_json::to_string(&internal_payload) {
+                        let nt_json = Self::escape_script_json(&raw_nt_json);
+                        let nt_script = format!(
+                            "window.__veloUpdateNewTab && window.__veloUpdateNewTab({nt_json});"
+                        );
+                        let _ = wv.evaluate_script(&nt_script);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn main() {
+    let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
+    let proxy = event_loop.create_proxy();
+
+    // Load saved tabs before creating the window
+    let saved_tabs = {
+        let state = BrowserState::load();
+        state.load_tabs()
+    };
+
+    let icon_image = {
+        use tao::window::Icon;
+        let img = image::load_from_memory(include_bytes!("ui/icon.png"))
+            .ok()
+            .map(|i| i.to_rgba8());
+        if let Some(rgba) = img {
+            let (w, h) = rgba.dimensions();
+            Icon::from_rgba(rgba.into_raw(), w, h).ok()
+        } else {
+            None
+        }
+    };
+
+    #[allow(unused_mut)]
+    let mut win_builder = WindowBuilder::new()
+        .with_title("TPT Browser")
+        .with_window_icon(icon_image)
+        .with_decorations(false)
+        .with_maximized(true)
+        .with_visible(false)
+        .with_inner_size(LogicalSize::new(1280.0, 820.0))
+        .with_min_inner_size(LogicalSize::new(640.0, 420.0));
+
+    let window = win_builder
+        .build(&event_loop)
+        .expect("Failed to create TPT Browser window");
+
+    let mut controller =
+        BrowserController::new(window, proxy.clone()).expect("Failed to initialize WebView2");
+
+    // Restore saved tabs if any exist
+    for tab_url in &saved_tabs {
+        let new_id = controller.tabs.new_tab(tab_url);
+        controller.spawn_or_rebuild_tab_webview(new_id);
+    }
+    // If we restored tabs, activate the first one and remove the default new tab
+    if !saved_tabs.is_empty() {
+        if let Some(first_tab) = controller.tabs.tabs().first() {
+            controller.activate_tab(first_tab.id);
+        }
+        // Close the initial default tab if it's a new tab
+        controller.close_tab(1);
+    }
+    controller.sync_ui();
+
+    // Spawn 15-second background timer for zero-RAM auto-hibernation of idle tabs
+    let timer_proxy = proxy.clone();
+    std::thread::spawn(move || loop {
+        std::thread::sleep(Duration::from_secs(15));
+        if timer_proxy
+            .send_event(UserEvent::AutoHibernateTick)
+            .is_err()
+        {
+            break;
+        }
+    });
+
+    event_loop.run(move |event, _, control_flow| {
+        *control_flow = ControlFlow::Wait;
+
+        match event {
+            Event::WindowEvent {
+                event: WindowEvent::CloseRequested,
+                ..
+            } => {
+                controller.prepare_exit();
+                *control_flow = ControlFlow::Exit;
+            }
+            Event::WindowEvent {
+                event: WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. },
+                ..
+            } => {
+                controller.update_visibility_and_bounds();
+            }
+            Event::UserEvent(user_event) => match user_event {
+                UserEvent::IpcMessage {
+                    source_tab_id,
+                    raw,
+                } => {
+                    controller.handle_ipc(source_tab_id, &raw);
+                }
+                UserEvent::TitleChanged { tab_id, title } => {
+                    controller.update_history_title_for_tab(tab_id, &title);
+                    controller
+                        .tabs
+                        .update_tab_meta(tab_id, Some(title), None);
+                    controller.sync_ui();
+                }
+                UserEvent::TabUrlChanged { tab_id, url } => {
+                    let current_title = controller
+                        .tabs
+                        .get_tab(tab_id)
+                        .map(|t| t.title.clone())
+                        .unwrap_or_default();
+                    controller.record_history_visit(&url, &current_title);
+                    controller.tabs.update_tab_meta(tab_id, None, Some(url));
+                    controller.update_visibility_and_bounds();
+                    controller.sync_ui();
+                }
+                UserEvent::NavigateCleaned { tab_id, clean_url } => {
+                    controller
+                        .tabs
+                        .update_tab_meta(tab_id, None, Some(clean_url.clone()));
+                    if let Some(wv) = controller.content_webviews.get(&tab_id) {
+                        let _ = wv.load_url(&clean_url);
+                    }
+                    controller.update_visibility_and_bounds();
+                    controller.sync_ui();
+                }
+                UserEvent::OpenPopupInNewTab { url } => {
+                    let new_id = controller.tabs.new_background_tab(&url);
+                    controller.spawn_or_rebuild_tab_webview(new_id);
+                    controller.update_visibility_and_bounds();
+                    controller.sync_ui();
+                }
+                UserEvent::AdBlocked { tab_id } => {
+                    controller.tabs.record_blocked(tab_id, 1);
+                    controller.sync_ui();
+                }
+                UserEvent::Shortcut { action } => {
+                    controller.handle_shortcut(&action);
+                }
+                UserEvent::AutoHibernateTick => {
+                    controller.check_idle_hibernation();
+                }
+            },
+            _ => {}
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_ipc_commands_from_chrome_and_content_webviews() {
+        assert_eq!(
+            parse_ipc_command(r#"{"kind":"navigate","input":"github.com"}"#),
+            Some(IpcCommand::Navigate {
+                input: "github.com".to_string()
+            })
+        );
+        assert_eq!(
+            parse_ipc_command(r#"{"kind":"sleep_tab","id":3}"#),
+            Some(IpcCommand::SleepTab { id: 3 })
+        );
+        assert_eq!(
+            parse_ipc_command(r#"{"kind":"sleep_background"}"#),
+            Some(IpcCommand::SleepBackground)
+        );
+        assert_eq!(
+            parse_ipc_command(r#"{"kind":"shortcut","action":"new_tab"}"#),
+            Some(IpcCommand::Shortcut {
+                action: "new_tab".to_string()
+            })
+        );
+        assert_eq!(
+            parse_ipc_command(r#"{"kind":"ad_blocked","url":"https://doubleclick.net/ad.js"}"#),
+            Some(IpcCommand::AdBlocked {
+                url: "https://doubleclick.net/ad.js".to_string()
+            })
+        );
+        assert!(parse_ipc_command("invalid json").is_none());
+    }
+
+    #[test]
+    fn test_generate_session_seed_is_non_zero() {
+        assert_ne!(generate_session_seed(), 0);
+    }
+
+    #[test]
+    fn test_navigation_blocking_respects_tab_host_shield_exemption() {
+        let shield = ShieldEngine::new();
+        let mut disabled = std::collections::HashSet::new();
+        disabled.insert("example.com".to_string());
+
+        // When user disables Shield on example.com, 3rd-party ad frame navigations inside example.com must not be blocked
+        assert!(!should_block_navigation(
+            &shield,
+            "https://securepubads.g.doubleclick.net/tag/js/gpt.js",
+            Some("example.com"),
+            &disabled
+        ));
+    }
+
+    #[test]
+    fn test_reuse_existing_webview_for_web_to_web_navigation_with_same_shield_state() {
+        assert!(should_reuse_existing_webview(
+            "https://github.com/",
+            "https://docs.rs/",
+            true,
+            true,
+            true
+        ));
+        assert!(!should_reuse_existing_webview(
+            "velo://newtab",
+            "https://docs.rs/",
+            true,
+            true,
+            true
+        ));
+        assert!(!should_reuse_existing_webview(
+            "https://github.com/",
+            "https://example.com/",
+            true,
+            false,
+            true
+        ));
+    }
+
+    #[test]
+    fn test_parse_chromium_version_extracts_exact_engine_version() {
+        let json = r#"{"protocolVersion":"1.3","product":"Edg/157.0.4341.42","userAgent":"..."}"#;
+        assert_eq!(
+            parse_chromium_version(json),
+            ("157".to_string(), "157.0.4341.42".to_string())
+        );
+        assert_eq!(
+            parse_chromium_version("{}"),
+            ("134".to_string(), "134.0.6998.89".to_string())
+        );
+    }
+
+    #[test]
+    fn test_ipc_privilege_separation_blocks_untrusted_content_commands() {
+        // Trusted Chrome UI WebView (source_tab_id = None) can run privileged commands
+        assert!(is_ipc_command_allowed(
+            &IpcCommand::WindowClose,
+            None,
+            false
+        ));
+        assert!(is_ipc_command_allowed(
+            &IpcCommand::ToggleShield,
+            None,
+            false
+        ));
+
+        // Untrusted external content tab (source_tab_id = Some(1), internal = false) CANNOT run privileged commands
+        assert!(!is_ipc_command_allowed(
+            &IpcCommand::WindowClose,
+            Some(1),
+            false
+        ));
+        assert!(!is_ipc_command_allowed(
+            &IpcCommand::ToggleShield,
+            Some(1),
+            false
+        ));
+        assert!(!is_ipc_command_allowed(
+            &IpcCommand::CloseTab { id: 1 },
+            Some(1),
+            false
+        ));
+        assert!(!is_ipc_command_allowed(
+            &IpcCommand::Navigate {
+                input: "https://evil.com".to_string()
+            },
+            Some(1),
+            false
+        ));
+
+        // Internal New Tab page CAN navigate and manage history
+        assert!(is_ipc_command_allowed(
+            &IpcCommand::Navigate {
+                input: "rust".to_string()
+            },
+            Some(1),
+            true
+        ));
+        assert!(is_ipc_command_allowed(&IpcCommand::ClearHistory, Some(1), true));
+        assert!(!is_ipc_command_allowed(&IpcCommand::ClearHistory, Some(1), false));
+        assert_eq!(
+            parse_ipc_command(r#"{"kind":"set_history_auto_delete","policy":"after24_hours"}"#),
+            Some(IpcCommand::SetHistoryAutoDelete {
+                policy: HistoryAutoDelete::After24Hours
+            })
+        );
+    }
+
+    #[test]
+    fn test_match_browser_shortcut_covers_ctrl_w_and_ctrl_numbers() {
+        assert_eq!(match_browser_shortcut(0x57, true, false, false), Some("close_tab"));
+        assert_eq!(match_browser_shortcut(0x54, true, false, false), Some("new_tab"));
+        assert_eq!(match_browser_shortcut(0x48, true, false, false), Some("open_history"));
+        assert_eq!(match_browser_shortcut(0x31, true, false, false), Some("tab_1"));
+        assert_eq!(match_browser_shortcut(0x39, true, false, false), Some("tab_9"));
+        assert_eq!(match_browser_shortcut(0x61, true, false, false), Some("tab_1"));
+        assert_eq!(match_browser_shortcut(0x09, true, false, false), Some("next_tab"));
+        assert_eq!(match_browser_shortcut(0x09, true, false, true), Some("prev_tab"));
+        assert_eq!(match_browser_shortcut(0x7A, false, false, false), Some("toggle_fullscreen"));
+    }
+
+    #[test]
+    fn test_browser_args_enable_graphics_acceleration() {
+        assert!(BROWSER_ARGS.contains("--enable-gpu-rasterization"));
+        assert!(BROWSER_ARGS.contains("--enable-zero-copy"));
+        assert!(BROWSER_ARGS.contains("--ignore-gpu-blocklist"));
+        assert!(!BROWSER_ARGS.contains("--disable-gpu"));
+    }
+
+    #[test]
+    fn test_untrusted_content_cannot_forge_shortcuts_or_spoof_cross_origin_page_meta() {
+        assert!(!is_ipc_command_allowed(
+            &IpcCommand::Shortcut {
+                action: "toggle_bookmark".to_string()
+            },
+            Some(1),
+            false
+        ));
+        assert!(is_ipc_command_allowed(
+            &IpcCommand::Shortcut {
+                action: "new_tab".to_string()
+            },
+            Some(1),
+            true
+        ));
+
+        // Cross-origin URL spoofing from evil.com claiming bank.com is rejected
+        assert_eq!(
+            validate_page_meta_update(
+                "https://evil.com/phish",
+                "https://bank.com/login",
+                "Fake Bank\r\n"
+            ),
+            (Some("Fake Bank".to_string()), None)
+        );
+
+        // Internal pages ignore PageMeta completely
+        assert_eq!(
+            validate_page_meta_update(
+                "velo://newtab",
+                "https://bank.com/login",
+                "Spoof"
+            ),
+            (None, None)
+        );
+
+        // Same-origin SPA navigation updates clean URL and title
+        assert_eq!(
+            validate_page_meta_update(
+                "https://github.com/rust-lang",
+                "https://github.com/rust-lang/rust?utm_source=feed",
+                "rust-lang/rust"
+            ),
+            (
+                Some("rust-lang/rust".to_string()),
+                Some("https://github.com/rust-lang/rust".to_string())
+            )
+        );
+    }
+}

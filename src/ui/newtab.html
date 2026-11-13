@@ -1,0 +1,388 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>New Tab — TPT Browser</title>
+<style>
+  :root {
+    --bg: #0b0f17;
+    --card: #131a27;
+    --border: #233047;
+    --text: #e5ecf6;
+    --muted: #8a99b5;
+    --accent: #38bdf8;
+    --indigo: #818cf8;
+  }
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
+  }
+  body {
+    min-height: 100vh;
+    background: radial-gradient(circle at top, #152238 0%, var(--bg) 65%);
+    color: var(--text);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 64px 24px;
+  }
+  .hero {
+    text-align: center;
+    margin-bottom: 28px;
+  }
+  .logo {
+    font-size: 38px;
+    font-weight: 800;
+    letter-spacing: -0.5px;
+    background: linear-gradient(90deg, #38bdf8, #818cf8);
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+  }
+  .subtitle {
+    color: var(--muted);
+    font-size: 13px;
+    margin-top: 6px;
+  }
+  .search-box {
+    width: 100%;
+    max-width: 600px;
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 12px 16px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+    margin-bottom: 32px;
+  }
+  .search-box:focus-within {
+    border-color: var(--accent);
+  }
+  .search-box input {
+    flex: 1;
+    background: transparent;
+    border: none;
+    outline: none;
+    color: var(--text);
+    font-size: 15px;
+  }
+  .sleep-action {
+    margin-bottom: 32px;
+  }
+  .sleep-btn {
+    background: rgba(129, 140, 248, 0.14);
+    border: 1px solid rgba(129, 140, 248, 0.4);
+    color: #c7d2fe;
+    padding: 9px 18px;
+    border-radius: 8px;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .sleep-btn:hover {
+    background: rgba(129, 140, 248, 0.25);
+  }
+  .bookmarks-grid {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    justify-content: center;
+    max-width: 680px;
+  }
+  .bm-card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    color: var(--text);
+    padding: 10px 16px;
+    border-radius: 8px;
+    font-size: 13px;
+    cursor: pointer;
+    text-decoration: none;
+  }
+  .bm-card:hover {
+    border-color: var(--accent);
+  }
+  .history-section {
+    width: 100%;
+    max-width: 680px;
+    margin-top: 32px;
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 16px;
+  }
+  .history-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin-bottom: 12px;
+  }
+  .history-title {
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--text);
+  }
+  .history-controls {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .history-filter,
+  .history-select {
+    background: #0e1420;
+    border: 1px solid var(--border);
+    color: var(--text);
+    border-radius: 6px;
+    padding: 5px 9px;
+    font-size: 12px;
+    outline: none;
+  }
+  .history-filter:focus,
+  .history-select:focus {
+    border-color: var(--accent);
+  }
+  .history-clear-btn {
+    background: rgba(239, 68, 68, 0.14);
+    border: 1px solid rgba(239, 68, 68, 0.35);
+    color: #fca5a5;
+    border-radius: 6px;
+    padding: 5px 10px;
+    font-size: 12px;
+    cursor: pointer;
+  }
+  .history-clear-btn:hover {
+    background: rgba(239, 68, 68, 0.25);
+  }
+  .history-list {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    max-height: 280px;
+    overflow-y: auto;
+  }
+  .history-item {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 7px 10px;
+    border-radius: 7px;
+    cursor: pointer;
+    transition: background 0.12s ease;
+  }
+  .history-item:hover {
+    background: rgba(255, 255, 255, 0.06);
+  }
+  .history-item-main {
+    flex: 1;
+    min-width: 0;
+  }
+  .history-item-title {
+    font-size: 13px;
+    color: var(--text);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .history-item-url {
+    font-size: 11px;
+    color: var(--muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .history-item-time {
+    font-size: 11px;
+    color: var(--muted);
+    flex-shrink: 0;
+  }
+  .history-item-del {
+    background: transparent;
+    border: none;
+    color: var(--muted);
+    font-size: 14px;
+    cursor: pointer;
+    padding: 2px 6px;
+    border-radius: 4px;
+    flex-shrink: 0;
+  }
+  .history-item-del:hover {
+    background: rgba(239, 68, 68, 0.2);
+    color: #fca5a5;
+  }
+  .history-empty {
+    font-size: 12px;
+    color: var(--muted);
+    text-align: center;
+    padding: 16px 0;
+  }
+</style>
+</head>
+<body>
+  <div class="hero">
+    <div class="logo">TPT Browser</div>
+    <div class="subtitle">Ultra-Low RAM • Native Ad & Tracker Shield • FingerprintGuard Active</div>
+  </div>
+
+  <div class="search-box">
+    <span>🔍</span>
+    <input id="nt-search" type="text" placeholder="Search Google or enter a web address..." autofocus />
+  </div>
+
+  <div class="sleep-action">
+    <button class="sleep-btn" id="nt-sleep-btn">💤 Hibernate Background Tabs (Alt+S)</button>
+  </div>
+
+  <div class="bookmarks-grid" id="nt-bookmarks"></div>
+
+  <div class="history-section" id="history-section">
+    <div class="history-header">
+      <div class="history-title">🕒 Browsing History</div>
+      <div class="history-controls">
+        <input class="history-filter" id="history-filter" type="text" placeholder="Filter history..." />
+        <select class="history-select" id="history-autodelete" title="Auto-delete browsing history">
+          <option value="never">Auto-delete: Never</option>
+          <option value="on_exit">Auto-delete: On exit</option>
+          <option value="after24_hours">Auto-delete: 24 hours</option>
+          <option value="after7_days">Auto-delete: 7 days</option>
+          <option value="after30_days">Auto-delete: 30 days</option>
+        </select>
+        <button class="history-clear-btn" id="history-clear-btn" title="Clear all browsing history">Clear All</button>
+      </div>
+    </div>
+    <div class="history-list" id="nt-history"></div>
+  </div>
+
+<script>
+  function postIpc(payload) {
+    if (window.ipc && typeof window.ipc.postMessage === 'function') {
+      window.ipc.postMessage(JSON.stringify(payload));
+    }
+  }
+
+  const searchInput = document.getElementById('nt-search');
+  searchInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && searchInput.value.trim()) {
+      e.preventDefault();
+      postIpc({ kind: 'navigate', input: searchInput.value.trim() });
+    }
+  });
+
+  document.getElementById('nt-sleep-btn').addEventListener('click', () => {
+    postIpc({ kind: 'sleep_background' });
+  });
+
+  let latestHistory = [];
+
+  function formatRelativeTime(unixSec) {
+    if (!unixSec) return '';
+    const diff = Math.max(0, Math.floor(Date.now() / 1000) - unixSec);
+    if (diff < 60) return 'Just now';
+    if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
+    if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`;
+    return `${Math.floor(diff / 86400)}d ago`;
+  }
+
+  function renderHistory() {
+    const list = document.getElementById('nt-history');
+    const q = (document.getElementById('history-filter').value || '').trim().toLowerCase();
+    const filtered = q
+      ? latestHistory.filter((h) =>
+          (h.title || '').toLowerCase().includes(q) || (h.url || '').toLowerCase().includes(q))
+      : latestHistory;
+
+    list.innerHTML = '';
+    if (!filtered.length) {
+      const empty = document.createElement('div');
+      empty.className = 'history-empty';
+      empty.textContent = latestHistory.length ? 'No matching history entries.' : 'No browsing history yet.';
+      list.appendChild(empty);
+      return;
+    }
+
+    filtered.slice(0, 100).forEach((entry) => {
+      const row = document.createElement('div');
+      row.className = 'history-item';
+      row.addEventListener('click', () => postIpc({ kind: 'navigate', input: entry.url }));
+
+      const main = document.createElement('div');
+      main.className = 'history-item-main';
+      const titleEl = document.createElement('div');
+      titleEl.className = 'history-item-title';
+      titleEl.textContent = entry.title || entry.url;
+      const urlEl = document.createElement('div');
+      urlEl.className = 'history-item-url';
+      urlEl.textContent = entry.url;
+      main.appendChild(titleEl);
+      main.appendChild(urlEl);
+
+      const timeEl = document.createElement('span');
+      timeEl.className = 'history-item-time';
+      timeEl.textContent = formatRelativeTime(entry.visited_at_unix);
+
+      const delBtn = document.createElement('button');
+      delBtn.className = 'history-item-del';
+      delBtn.title = 'Delete from history';
+      delBtn.textContent = '×';
+      delBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        postIpc({ kind: 'delete_history_item', url: entry.url });
+      });
+
+      row.appendChild(main);
+      row.appendChild(timeEl);
+      row.appendChild(delBtn);
+      list.appendChild(row);
+    });
+  }
+
+  document.getElementById('history-filter').addEventListener('input', renderHistory);
+  document.getElementById('history-autodelete').addEventListener('change', (e) => {
+    postIpc({ kind: 'set_history_auto_delete', policy: e.target.value });
+  });
+  document.getElementById('history-clear-btn').addEventListener('click', () => {
+    postIpc({ kind: 'clear_history' });
+  });
+
+  window.__veloUpdateNewTab = function(state) {
+    if (!state) return;
+
+    const grid = document.getElementById('nt-bookmarks');
+    grid.innerHTML = '';
+    (state.bookmarks || []).forEach((bm) => {
+      const btn = document.createElement('button');
+      btn.className = 'bm-card';
+      btn.textContent = bm.title;
+      btn.addEventListener('click', () => postIpc({ kind: 'navigate', input: bm.url }));
+      grid.appendChild(btn);
+    });
+
+    latestHistory = state.history || [];
+    const autoDel = document.getElementById('history-autodelete');
+    if (autoDel && state.history_auto_delete) {
+      autoDel.value = state.history_auto_delete;
+    }
+    renderHistory();
+  };
+
+  window.addEventListener('DOMContentLoaded', () => {
+    postIpc({ kind: 'newtab_ready' });
+  });
+
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'F11') {
+      e.preventDefault();
+      postIpc({ kind: 'shortcut', action: 'toggle_fullscreen' });
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      postIpc({ kind: 'shortcut', action: 'exit_fullscreen' });
+    }
+  });
+</script>
+</body>
+</html>

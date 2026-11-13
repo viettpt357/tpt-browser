@@ -1,0 +1,799 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>TPT Browser</title>
+<style>
+  :root {
+    --bg-titlebar: #1a1b1e;
+    --bg-toolbar: #28292e;
+    --bg-bookmarks: #222327;
+    --bg-tab-hover: #25262b;
+    --bg-tab-active: #32343a;
+    --bg-input: #1b1c20;
+    --border: #383a40;
+    --divider: rgba(255, 255, 255, 0.14);
+    --text: #f2f3f5;
+    --text-dim: #b5bac1;
+    --accent: #38bdf8;
+    --shield-on: #10b981;
+    --shield-off: #f59e0b;
+    --sleep: #818cf8;
+  }
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    user-select: none;
+    font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
+  }
+  html, body {
+    width: 100%;
+    height: 96px;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    background: #18191c;
+    color: var(--text);
+    border: none;
+    display: block;
+  }
+  iframe, webview, embed, object {
+    border: none;
+    display: block;
+    margin: 0;
+    padding: 0;
+  }
+
+  body.app-unfocused *,
+  body.app-unfocused *::before,
+  body.app-unfocused *::after {
+    animation-play-state: paused !important;
+    transition: none !important;
+  }
+
+  /* Row 1: Merged Titlebar + Tab Strip (36px) */
+  .title-tab-bar {
+    display: flex;
+    align-items: stretch;
+    height: 36px;
+    width: 100%;
+    background: var(--bg-titlebar);
+    padding-left: 6px;
+    margin-top: 0;
+    border: none;
+  }
+  .tab-strip {
+    display: flex;
+    align-items: stretch;
+    height: 36px;
+    gap: 0;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
+    flex: 1;
+    min-width: 0;
+    border: none;
+  }
+  .tab-strip::-webkit-scrollbar {
+    display: none;
+  }
+
+  .tab-wrap {
+    display: flex;
+    align-items: stretch;
+    width: 196px;
+    min-width: 90px;
+    max-width: 196px;
+    flex: 0 1 196px;
+    height: 36px;
+    padding-top: 4px;
+    margin-top: 0;
+    cursor: default;
+    position: relative;
+  }
+  .tab-wrap.dragging {
+    z-index: 20;
+  }
+  .tab-wrap.dragging .tab {
+    background: var(--bg-tab-active);
+    color: var(--text);
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.55);
+  }
+  .tab-wrap.drag-shift {
+    transition: transform 0.12s ease;
+  }
+  .tab-divider {
+    width: 1px;
+    height: 15px;
+    background: var(--divider);
+    margin: 0 2px;
+    flex-shrink: 0;
+    pointer-events: none;
+    transition: opacity 0.12s ease;
+  }
+  .tab-divider.hidden {
+    opacity: 0;
+  }
+
+  .tab {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    flex: 1;
+    width: 100%;
+    min-width: 0;
+    height: 32px;
+    padding: 0 26px 0 9px;
+    border-radius: 8px 8px 0 0;
+    background: transparent;
+    color: var(--text-dim);
+    font-size: 12px;
+    cursor: default;
+    transition: background 0.12s ease, color 0.12s ease;
+    position: relative;
+    overflow: hidden;
+  }
+  .tab:hover {
+    background: var(--bg-tab-hover);
+    color: var(--text);
+  }
+  .tab.active {
+    background: var(--bg-tab-active);
+    color: var(--text);
+    font-weight: 500;
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+  }
+  .tab.hibernated {
+    opacity: 0.72;
+  }
+  .tab-favicon {
+    width: 14px;
+    height: 14px;
+    border-radius: 2px;
+    flex-shrink: 0;
+    object-fit: contain;
+  }
+  .tab-favicon-fallback {
+    width: 14px;
+    height: 14px;
+    border-radius: 3px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 11px;
+    flex-shrink: 0;
+  }
+  .tab-title {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    line-height: 1;
+  }
+  .tab-badge {
+    font-size: 10px;
+    line-height: 1;
+    flex-shrink: 0;
+  }
+  .tab-actions {
+    position: absolute;
+    right: 5px;
+    top: 50%;
+    transform: translateY(-50%);
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    padding-left: 4px;
+    border-radius: 5px;
+  }
+  .tab:hover .tab-actions {
+    background: var(--bg-tab-hover);
+  }
+  .tab.active .tab-actions {
+    background: var(--bg-tab-active);
+  }
+  .tab-btn {
+    background: transparent;
+    border: none;
+    color: var(--text-dim);
+    cursor: default;
+    font-size: 11px;
+    width: 18px;
+    height: 18px;
+    border-radius: 4px;
+    display: none;
+    align-items: center;
+    justify-content: center;
+    line-height: 1;
+  }
+  .tab:hover .tab-btn,
+  .tab.active .tab-btn.close-btn,
+  .tab-btn.pinned {
+    display: inline-flex;
+  }
+  .tab-btn:hover {
+    background: rgba(255, 255, 255, 0.14);
+    color: #fff;
+  }
+  .tab-btn.pinned {
+    color: var(--accent);
+  }
+  .tab-btn.close-btn {
+    font-size: 14px;
+  }
+
+  .new-tab-btn {
+    background: transparent;
+    border: none;
+    color: var(--text-dim);
+    font-size: 17px;
+    width: 28px;
+    height: 28px;
+    border-radius: 7px;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    margin-left: 2px;
+  }
+  .new-tab-btn:hover {
+    background: var(--bg-tab-hover);
+    color: var(--text);
+  }
+
+  .tab-drag-spacer {
+    flex: 1;
+    height: 36px;
+    min-width: 24px;
+  }
+  .window-controls {
+    display: flex;
+    align-items: center;
+    height: 36px;
+    flex-shrink: 0;
+  }
+  .win-btn {
+    width: 44px;
+    height: 36px;
+    background: transparent;
+    border: none;
+    color: var(--text-dim);
+    font-size: 12px;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    transition: background 0.1s ease, color 0.1s ease;
+  }
+  .win-btn:hover {
+    background: rgba(255, 255, 255, 0.1);
+    color: #fff;
+  }
+  .win-btn.close:hover {
+    background: #e81123;
+    color: #fff;
+  }
+
+  /* Row 2: Navigation & Privacy Toolbar (38px) */
+  .toolbar {
+    display: flex;
+    align-items: center;
+    height: 38px;
+    padding: 0 10px;
+    gap: 6px;
+    background: var(--bg-toolbar);
+  }
+  .toolbar.compact {
+    border-bottom: 1px solid #151619;
+  }
+  .icon-btn {
+    background: transparent;
+    border: 1px solid transparent;
+    color: var(--text-dim);
+    height: 28px;
+    min-width: 28px;
+    padding: 0 7px;
+    border-radius: 7px;
+    font-size: 13px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    transition: background 0.12s ease, color 0.12s ease;
+  }
+  .icon-btn:hover {
+    background: rgba(255, 255, 255, 0.08);
+    color: var(--text);
+  }
+  .address-wrap {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    background: var(--bg-input);
+    border: 1px solid transparent;
+    border-radius: 999px;
+    height: 28px;
+    padding: 0 12px;
+    transition: border-color 0.12s ease;
+  }
+  .address-wrap:focus-within {
+    border-color: var(--accent);
+  }
+  .address-icon {
+    color: var(--text-dim);
+    font-size: 12px;
+    flex-shrink: 0;
+  }
+  #address-input {
+    width: 100%;
+    background: transparent;
+    border: none;
+    outline: none;
+    color: var(--text);
+    font-size: 12.5px;
+    user-select: text;
+  }
+  .shield-btn {
+    font-weight: 600;
+    font-size: 11.5px;
+    border: 1px solid rgba(16, 185, 129, 0.35);
+    background: rgba(16, 185, 129, 0.12);
+    color: var(--shield-on);
+    border-radius: 999px;
+    padding: 0 10px;
+  }
+  .shield-btn.paused {
+    border-color: rgba(245, 158, 11, 0.35);
+    background: rgba(245, 158, 11, 0.12);
+    color: var(--shield-off);
+  }
+  .sleep-all-btn {
+    font-size: 11.5px;
+    border: 1px solid rgba(129, 140, 248, 0.35);
+    background: rgba(129, 140, 248, 0.12);
+    color: var(--sleep);
+    border-radius: 999px;
+    padding: 0 10px;
+  }
+  .star-btn.active {
+    color: #fbbf24;
+  }
+
+  /* Row 3: Compact Bookmarks Bar (22px) */
+  .bookmarks-bar {
+    display: flex;
+    align-items: center;
+    height: 22px;
+    padding: 0 10px;
+    gap: 6px;
+    background: var(--bg-bookmarks);
+    border-bottom: 1px solid #151619;
+    overflow-x: auto;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(255, 255, 255, 0.2) transparent;
+  }
+  .bookmarks-bar::-webkit-scrollbar { height: 6px; display: block; }
+  .bookmarks-bar::-webkit-scrollbar-track { background: rgba(0, 0, 0, 0.15); }
+  .bookmarks-bar::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.25); border-radius: 3px; }
+  .bookmarks-bar::-webkit-scrollbar-thumb:hover { background: rgba(255, 255, 255, 0.4); }
+  .bookmarks-bar.hidden {
+    display: none;
+  }
+  .bm-item {
+    background: transparent;
+    border: none;
+    color: var(--text-dim);
+    font-size: 11px;
+    padding: 2px 7px;
+    border-radius: 5px;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .bm-item:hover {
+    background: rgba(255, 255, 255, 0.08);
+    color: var(--text);
+  }
+</style>
+</head>
+<body>
+  <div class="title-tab-bar" id="title-tab-bar">
+    <div class="tab-strip" id="tab-strip"></div>
+    <div class="tab-drag-spacer" id="tab-drag-spacer"></div>
+    <div class="window-controls">
+      <button class="win-btn" id="btn-win-min" title="Minimize">&#x2500;</button>
+      <button class="win-btn" id="btn-win-max" title="Maximize / Restore">&#x25A1;</button>
+      <button class="win-btn close" id="btn-win-close" title="Close">&#x2715;</button>
+    </div>
+  </div>
+
+  <div class="toolbar">
+    <button class="icon-btn" id="btn-back" title="Back (Alt+Left)">&#x276E;</button>
+    <button class="icon-btn" id="btn-forward" title="Forward (Alt+Right)">&#x276F;</button>
+    <button class="icon-btn" id="btn-reload" title="Reload (Ctrl+R)">&#x21BB;</button>
+    <button class="icon-btn star-btn" id="btn-bookmark" title="Bookmark this site (Ctrl+D)">☆</button>
+
+    <div class="address-wrap">
+      <span class="address-icon">&#x2699;</span>
+      <input id="address-input" type="text" spellcheck="false" placeholder="Search Google or type a URL..." />
+    </div>
+
+    <button class="icon-btn shield-btn" id="btn-shield" title="Click to toggle TPT Shield for this site">
+      🛡️ <span id="shield-count">0</span>
+    </button>
+
+    <button class="icon-btn sleep-all-btn" id="btn-sleep-all" title="Hibernate all background tabs (Alt+S)">
+      💤 <span id="sleep-count">0</span>
+    </button>
+
+    <button class="icon-btn" id="btn-history" title="Browsing History (Ctrl+H)">🕒</button>
+  </div>
+
+  <div class="bookmarks-bar" id="bookmarks-bar"></div>
+
+<script>
+  function postIpc(payload) {
+    if (window.ipc && typeof window.ipc.postMessage === 'function') {
+      window.ipc.postMessage(JSON.stringify(payload));
+    }
+  }
+
+  function getFaviconUrl(rawUrl) {
+    if (!rawUrl || rawUrl.startsWith('velo://') || rawUrl === 'about:blank') return null;
+    try {
+      const parsed = new URL(rawUrl);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        return `https://www.google.com/s2/favicons?domain=${encodeURIComponent(parsed.hostname)}&sz=32`;
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  const addressInput = document.getElementById('address-input');
+  let addressFocused = false;
+
+  addressInput.addEventListener('focus', () => {
+    addressFocused = true;
+    addressInput.select();
+  });
+  addressInput.addEventListener('blur', () => {
+    addressFocused = false;
+  });
+  addressInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      postIpc({ kind: 'navigate', input: addressInput.value });
+      addressInput.blur();
+    }
+  });
+
+  document.getElementById('btn-back').addEventListener('click', () => postIpc({ kind: 'back' }));
+  document.getElementById('btn-forward').addEventListener('click', () => postIpc({ kind: 'forward' }));
+  document.getElementById('btn-reload').addEventListener('click', () => postIpc({ kind: 'reload' }));
+  document.getElementById('btn-shield').addEventListener('click', () => postIpc({ kind: 'toggle_shield' }));
+  document.getElementById('btn-sleep-all').addEventListener('click', () => postIpc({ kind: 'sleep_background' }));
+  document.getElementById('btn-history').addEventListener('click', () => postIpc({ kind: 'open_history' }));
+  document.getElementById('btn-bookmark').addEventListener('click', () => postIpc({ kind: 'toggle_bookmark' }));
+
+  document.getElementById('btn-win-min').addEventListener('click', () => postIpc({ kind: 'window_minimize' }));
+  document.getElementById('btn-win-max').addEventListener('click', () => postIpc({ kind: 'window_maximize' }));
+  document.getElementById('btn-win-close').addEventListener('click', () => postIpc({ kind: 'window_close' }));
+
+  const titleTabBar = document.getElementById('title-tab-bar');
+  titleTabBar.addEventListener('dblclick', (e) => {
+    if (!e.target.closest('.tab-wrap, .new-tab-btn, .window-controls, button')) {
+      postIpc({ kind: 'window_maximize' });
+    }
+  });
+  titleTabBar.addEventListener('mousedown', (e) => {
+    if (e.button === 0 && e.detail === 1 && !e.target.closest('.tab-wrap, .new-tab-btn, .window-controls, button')) {
+      postIpc({ kind: 'drag_window' });
+    }
+  });
+  document.getElementById('tab-strip').addEventListener('wheel', (e) => {
+    if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+      e.currentTarget.scrollLeft += e.deltaY;
+      e.preventDefault();
+    }
+  }, { passive: false });
+
+  window.__veloFocusAddress = function() {
+    addressInput.focus();
+    addressInput.select();
+  };
+
+  let dragState = null;
+  let lastTabsSig = '';
+  let lastBmSig = '';
+  let pendingChromeState = null;
+
+  window.addEventListener('mousemove', (e) => {
+    if (!dragState) return;
+    const dx = e.clientX - dragState.startX;
+    if (!dragState.active) {
+      if (Math.abs(dx) <= 5) return;
+      dragState.active = true;
+      dragState.wrapEl.classList.add('dragging');
+      dragState.wraps.forEach((w) => {
+        if (w !== dragState.wrapEl) w.classList.add('drag-shift');
+      });
+    }
+    dragState.wrapEl.style.transform = `translateX(${dx}px)`;
+
+    const dragCenter = dragState.rects[dragState.startIdx].left + dragState.width / 2 + dx;
+    let newIdx = 0;
+    for (let i = 0; i < dragState.rects.length; i++) {
+      if (i === dragState.startIdx) continue;
+      const center = dragState.rects[i].left + dragState.rects[i].width / 2;
+      if (dragCenter > center) newIdx++;
+    }
+    dragState.targetIdx = newIdx;
+
+    dragState.wraps.forEach((w, i) => {
+      if (i === dragState.startIdx) return;
+      if (i > dragState.startIdx && i <= newIdx) {
+        w.style.transform = `translateX(${-dragState.width}px)`;
+      } else if (i < dragState.startIdx && i >= newIdx) {
+        w.style.transform = `translateX(${dragState.width}px)`;
+      } else {
+        w.style.transform = '';
+      }
+    });
+  });
+
+  window.addEventListener('mouseup', () => {
+    if (!dragState) return;
+    const st = dragState;
+    dragState = null;
+    st.wraps.forEach((w) => {
+      w.classList.remove('dragging', 'drag-shift');
+      w.style.transform = '';
+    });
+    if (st.active && st.targetIdx !== st.startIdx) {
+      postIpc({ kind: 'move_tab', id: st.tabId, to_index: st.targetIdx });
+    } else if (pendingChromeState) {
+      const next = pendingChromeState;
+      pendingChromeState = null;
+      window.__veloUpdateChrome(next);
+    }
+    pendingChromeState = null;
+  });
+
+  window.__veloUpdateChrome = function(state) {
+    if (!state) return;
+
+    // 1. Address bar
+    if (!addressFocused) {
+      addressInput.value = state.active_url === 'velo://newtab' ? '' : (state.active_url || '');
+    }
+
+    // 2. Shield button
+    const shieldBtn = document.getElementById('btn-shield');
+    const shieldCount = document.getElementById('shield-count');
+    shieldCount.textContent = String(state.active_tab_blocked || 0);
+    if (state.shield_enabled_for_active) {
+      shieldBtn.classList.remove('paused');
+      shieldBtn.title = `TPT Shield ON (${state.total_session_blocked || 0} blocked this session). Click to pause for this site.`;
+    } else {
+      shieldBtn.classList.add('paused');
+      shieldBtn.title = 'TPT Shield PAUSED for this site. Click to re-enable.';
+    }
+
+    // 3. Hibernated count
+    document.getElementById('sleep-count').textContent = String(state.hibernated_tabs_count || 0);
+
+    // 4. Bookmark star
+    const bmBtn = document.getElementById('btn-bookmark');
+    if (state.active_bookmarked) {
+      bmBtn.textContent = '★';
+      bmBtn.classList.add('active');
+    } else {
+      bmBtn.textContent = '☆';
+      bmBtn.classList.remove('active');
+    }
+
+    // 5. Render Tabs only when tab strip data actually changes (avoid wiping DOM on adblock ticks or mid-drag)
+    const tabs = state.tabs || [];
+    const tabsSig = tabs.map((t) => `${t.id}|${t.title}|${t.url}|${t.active ? 1 : 0}|${t.hibernated ? 1 : 0}|${t.pinned ? 1 : 0}`).join(';');
+    if (dragState) {
+      pendingChromeState = state;
+    } else if (tabsSig !== lastTabsSig) {
+      lastTabsSig = tabsSig;
+      const strip = document.getElementById('tab-strip');
+      strip.innerHTML = '';
+      tabs.forEach((tab, idx) => {
+        const wrap = document.createElement('div');
+        wrap.className = 'tab-wrap';
+
+        const el = document.createElement('div');
+        el.className = 'tab' + (tab.active ? ' active' : '') + (tab.hibernated ? ' hibernated' : '');
+        // Switch tab immediately on mousedown (zero release delay) and support drag-to-reorder
+        wrap.addEventListener('mousedown', (e) => {
+          if (e.button === 1) {
+            e.preventDefault();
+            e.stopPropagation();
+            postIpc({ kind: 'close_tab', id: tab.id });
+          } else if (e.button === 0 && !e.target.closest('.tab-btn')) {
+            if (!el.classList.contains('active')) {
+              strip.querySelectorAll('.tab.active').forEach((t) => t.classList.remove('active'));
+              el.classList.add('active');
+              postIpc({ kind: 'select_tab', id: tab.id });
+            }
+            const wraps = Array.from(strip.querySelectorAll('.tab-wrap'));
+            const rects = wraps.map((w) => w.getBoundingClientRect());
+            if (rects[idx]) {
+              dragState = {
+                tabId: tab.id,
+                startIdx: idx,
+                targetIdx: idx,
+                startX: e.clientX,
+                wrapEl: wrap,
+                wraps,
+                rects,
+                width: rects[idx].width,
+                active: false,
+              };
+            }
+          }
+        });
+        wrap.addEventListener('auxclick', (e) => {
+          if (e.button === 1) {
+            e.preventDefault();
+            e.stopPropagation();
+          }
+        });
+
+      const favUrl = getFaviconUrl(tab.url);
+      if (favUrl) {
+        const fav = document.createElement('img');
+        fav.className = 'tab-favicon';
+        fav.src = favUrl;
+        fav.alt = '';
+        fav.onerror = () => { fav.style.display = 'none'; };
+        el.appendChild(fav);
+      } else {
+        const fallback = document.createElement('span');
+        fallback.className = 'tab-favicon-fallback';
+        fallback.textContent = '🌐';
+        el.appendChild(fallback);
+      }
+
+      if (tab.hibernated) {
+        const badge = document.createElement('span');
+        badge.className = 'tab-badge';
+        badge.textContent = '💤';
+        badge.title = 'Hibernated (0 MB RAM)';
+        el.appendChild(badge);
+      }
+
+      const title = document.createElement('span');
+      title.className = 'tab-title';
+      title.textContent = tab.title || 'New Tab';
+      el.appendChild(title);
+
+      const actions = document.createElement('div');
+      actions.className = 'tab-actions';
+
+      const pinBtn = document.createElement('button');
+      pinBtn.className = 'tab-btn' + (tab.pinned ? ' pinned' : '');
+      pinBtn.textContent = '📌';
+      pinBtn.title = tab.pinned ? 'Unpin tab' : 'Pin tab (prevents auto-sleep)';
+      pinBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        postIpc({ kind: 'toggle_pin', id: tab.id });
+      });
+      actions.appendChild(pinBtn);
+
+      if (!tab.active && !tab.pinned && !tab.hibernated) {
+        const sleepBtn = document.createElement('button');
+        sleepBtn.className = 'tab-btn';
+        sleepBtn.textContent = '💤';
+        sleepBtn.title = 'Sleep this tab immediately (0 MB RAM)';
+        sleepBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          postIpc({ kind: 'sleep_tab', id: tab.id });
+        });
+        actions.appendChild(sleepBtn);
+      }
+
+      const closeBtn = document.createElement('button');
+      closeBtn.className = 'tab-btn close-btn';
+      closeBtn.textContent = '×';
+      closeBtn.title = 'Close tab (Ctrl+W or Middle-Click)';
+      closeBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        postIpc({ kind: 'close_tab', id: tab.id });
+      });
+      actions.appendChild(closeBtn);
+
+      el.appendChild(actions);
+      wrap.appendChild(el);
+
+      const nextTab = tabs[idx + 1];
+      const div = document.createElement('div');
+      div.className = 'tab-divider' + ((tab.active || (nextTab && nextTab.active)) ? ' hidden' : '');
+      wrap.appendChild(div);
+
+      strip.appendChild(wrap);
+    });
+
+      const newBtn = document.createElement('button');
+      newBtn.className = 'new-tab-btn';
+      newBtn.textContent = '+';
+      newBtn.title = 'New Tab (Ctrl+T)';
+      newBtn.addEventListener('click', () => postIpc({ kind: 'new_tab' }));
+      strip.appendChild(newBtn);
+    }
+
+    // 6. Render Bookmarks (auto-hide when not on New Tab page)
+    const toolbar = document.querySelector('.toolbar');
+    const bmBar = document.getElementById('bookmarks-bar');
+    const showBookmarks = (state.active_url || '').toLowerCase() === 'velo://newtab';
+    bmBar.classList.toggle('hidden', !showBookmarks);
+    if (toolbar) toolbar.classList.toggle('compact', !showBookmarks);
+    const bmSig = showBookmarks
+      ? (state.bookmarks || []).map((b) => `${b.title}|${b.url}`).join(';')
+      : '__hidden__';
+    if (bmSig !== lastBmSig) {
+      lastBmSig = bmSig;
+      bmBar.innerHTML = '';
+      if (showBookmarks) {
+        (state.bookmarks || []).forEach((bm) => {
+          const btn = document.createElement('button');
+          btn.className = 'bm-item';
+          btn.textContent = bm.title;
+          btn.title = bm.url;
+          btn.addEventListener('click', () => postIpc({ kind: 'navigate', input: bm.url }));
+          bmBar.appendChild(btn);
+        });
+      }
+    }
+  };
+
+  window.addEventListener('keydown', (e) => {
+    const key = (e.key || '').toLowerCase();
+    const code = e.code || '';
+    const fire = (action) => {
+      e.preventDefault();
+      e.stopPropagation();
+      postIpc({ kind: 'shortcut', action });
+    };
+    if (e.ctrlKey && !e.altKey) {
+      if (key === 't' || code === 'KeyT') fire('new_tab');
+      else if (key === 'w' || code === 'KeyW') fire('close_tab');
+      else if (key === 'l' || code === 'KeyL') { e.preventDefault(); e.stopPropagation(); window.__veloFocusAddress(); }
+      else if (key === 'r' || code === 'KeyR') fire('reload');
+      else if (key === 'd' || code === 'KeyD') fire('toggle_bookmark');
+      else if (e.key === 'Tab' || code === 'Tab') fire(e.shiftKey ? 'prev_tab' : 'next_tab');
+      else if (!e.shiftKey && key >= '1' && key <= '9') fire('tab_' + key);
+      else if (!e.shiftKey && /^Digit[1-9]$/.test(code)) fire('tab_' + code.slice(5));
+    } else if (e.altKey && !e.ctrlKey) {
+      if (key === 's' || code === 'KeyS') fire('sleep_background');
+      else if (e.key === 'ArrowLeft') fire('back');
+      else if (e.key === 'ArrowRight') fire('forward');
+    } else if (e.key === 'F5') {
+      fire('reload');
+    } else if (e.key === 'F11') {
+      fire('toggle_fullscreen');
+    } else if (e.key === 'Escape' && !addressFocused) {
+      postIpc({ kind: 'shortcut', action: 'exit_fullscreen' });
+    }
+  }, true);
+
+  window.addEventListener('blur', () => {
+    document.body.classList.add('app-unfocused');
+  });
+  window.addEventListener('focus', () => {
+    document.body.classList.remove('app-unfocused');
+  });
+
+  window.addEventListener('DOMContentLoaded', () => {
+    postIpc({ kind: 'chrome_ready' });
+  });
+</script>
+</body>
+</html>

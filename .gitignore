@@ -1,0 +1,7 @@
+/target
+/.superpowers
+Cargo.lock
+*.pdb
+*.log
+/tpt-browser.exe
+/WebView2Loader.dll

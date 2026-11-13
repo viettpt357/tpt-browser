@@ -1,0 +1,458 @@
+use std::time::{Duration, Instant};
+
+use crate::url_cleaner::{extract_host, is_internal_url, HISTORY_URL, NEWTAB_URL};
+
+pub const IDLE_HIBERNATE_DURATION: Duration = Duration::from_secs(300);
+
+#[derive(Debug, Clone)]
+pub struct TabInfo {
+    pub id: u64,
+    pub title: String,
+    pub url: String,
+    pub hibernated: bool,
+    pub pinned: bool,
+    pub blocked_count: u64,
+    pub last_active: Instant,
+}
+
+impl TabInfo {
+    pub fn default_title_for_url(url: &str) -> String {
+        if url.eq_ignore_ascii_case(HISTORY_URL) {
+            "History".to_string()
+        } else if is_internal_url(url) {
+            "New Tab".to_string()
+        } else {
+            extract_host(url).unwrap_or_else(|| "Loading...".to_string())
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ActivateOutcome {
+    pub tab_id: u64,
+    pub woke_from_hibernation: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CloseOutcome {
+    pub closed_id: u64,
+    pub new_active_id: u64,
+    pub created_replacement_tab: bool,
+    pub woke_active_from_hibernation: bool,
+}
+
+pub struct TabStateMachine {
+    tabs: Vec<TabInfo>,
+    active_tab_id: u64,
+    next_id: u64,
+    total_session_blocked: u64,
+}
+
+impl Default for TabStateMachine {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl TabStateMachine {
+    pub fn new() -> Self {
+        let mut sm = Self {
+            tabs: Vec::new(),
+            active_tab_id: 0,
+            next_id: 1,
+            total_session_blocked: 0,
+        };
+        sm.new_tab(NEWTAB_URL);
+        sm
+    }
+
+    pub fn tabs(&self) -> &[TabInfo] {
+        &self.tabs
+    }
+
+    pub fn active_tab_id(&self) -> u64 {
+        self.active_tab_id
+    }
+
+    pub fn active_tab(&self) -> Option<&TabInfo> {
+        self.get_tab(self.active_tab_id)
+    }
+
+    pub fn get_tab(&self, id: u64) -> Option<&TabInfo> {
+        self.tabs.iter().find(|t| t.id == id)
+    }
+
+    pub fn get_tab_mut(&mut self, id: u64) -> Option<&mut TabInfo> {
+        self.tabs.iter_mut().find(|t| t.id == id)
+    }
+
+    pub fn total_session_blocked(&self) -> u64 {
+        self.total_session_blocked
+    }
+
+    pub fn new_tab(&mut self, url: &str) -> u64 {
+        let now = Instant::now();
+        if let Some(prev) = self.get_tab_mut(self.active_tab_id) {
+            prev.last_active = now;
+        }
+
+        let id = self.next_id;
+        self.next_id += 1;
+
+        let clean_url = if url.trim().is_empty() {
+            NEWTAB_URL.to_string()
+        } else {
+            url.trim().to_string()
+        };
+
+        self.tabs.push(TabInfo {
+            id,
+            title: TabInfo::default_title_for_url(&clean_url),
+            url: clean_url,
+            hibernated: false,
+            pinned: false,
+            blocked_count: 0,
+            last_active: now,
+        });
+        self.active_tab_id = id;
+        id
+    }
+
+    pub fn new_background_tab(&mut self, url: &str) -> u64 {
+        let now = Instant::now();
+        let id = self.next_id;
+        self.next_id += 1;
+
+        let clean_url = if url.trim().is_empty() {
+            NEWTAB_URL.to_string()
+        } else {
+            url.trim().to_string()
+        };
+
+        self.tabs.push(TabInfo {
+            id,
+            title: TabInfo::default_title_for_url(&clean_url),
+            url: clean_url,
+            hibernated: false,
+            pinned: false,
+            blocked_count: 0,
+            last_active: now,
+        });
+        if self.active_tab_id == 0 {
+            self.active_tab_id = id;
+        }
+        id
+    }
+
+    pub fn activate_tab(&mut self, id: u64) -> Option<ActivateOutcome> {
+        if !self.tabs.iter().any(|t| t.id == id) {
+            return None;
+        }
+        let now = Instant::now();
+        if self.active_tab_id != id {
+            if let Some(prev) = self.get_tab_mut(self.active_tab_id) {
+                prev.last_active = now;
+            }
+        }
+
+        let tab = self.get_tab_mut(id)?;
+        let woke = tab.hibernated;
+        tab.hibernated = false;
+        tab.last_active = now;
+        self.active_tab_id = id;
+
+        Some(ActivateOutcome {
+            tab_id: id,
+            woke_from_hibernation: woke,
+        })
+    }
+
+    pub fn cycle_tab(&mut self, forward: bool) -> Option<ActivateOutcome> {
+        if self.tabs.is_empty() {
+            return None;
+        }
+        let current_idx = self
+            .tabs
+            .iter()
+            .position(|t| t.id == self.active_tab_id)
+            .unwrap_or(0);
+        let len = self.tabs.len();
+        let next_idx = if forward {
+            (current_idx + 1) % len
+        } else {
+            (current_idx + len - 1) % len
+        };
+        let target_id = self.tabs[next_idx].id;
+        self.activate_tab(target_id)
+    }
+
+    /// Activates tab by 1-based shortcut number (`1..=8` selects tab index `0..=7`, `9` selects the last tab).
+    pub fn activate_tab_by_number(&mut self, num: usize) -> Option<ActivateOutcome> {
+        if self.tabs.is_empty() || !(1..=9).contains(&num) {
+            return None;
+        }
+        let target_id = if num == 9 {
+            self.tabs.last()?.id
+        } else {
+            self.tabs.get(num - 1)?.id
+        };
+        self.activate_tab(target_id)
+    }
+
+    pub fn toggle_pin(&mut self, id: u64) -> Option<bool> {
+        let tab = self.get_tab_mut(id)?;
+        tab.pinned = !tab.pinned;
+        Some(tab.pinned)
+    }
+
+    /// Reorders `tab_id` to `to_index` (clamped to `0..self.tabs.len()`).
+    pub fn move_tab(&mut self, tab_id: u64, to_index: usize) -> bool {
+        let Some(from_index) = self.tabs.iter().position(|t| t.id == tab_id) else {
+            return false;
+        };
+        if self.tabs.len() <= 1 {
+            return false;
+        }
+        let target = to_index.min(self.tabs.len() - 1);
+        if from_index == target {
+            return false;
+        }
+        let tab = self.tabs.remove(from_index);
+        self.tabs.insert(target, tab);
+        true
+    }
+
+    pub fn hibernate_tab(&mut self, id: u64) -> bool {
+        if id == self.active_tab_id {
+            return false;
+        }
+        let Some(tab) = self.get_tab_mut(id) else {
+            return false;
+        };
+        if tab.pinned || tab.hibernated {
+            return false;
+        }
+        tab.hibernated = true;
+        true
+    }
+
+    pub fn hibernate_background_tabs(&mut self) -> Vec<u64> {
+        let active_id = self.active_tab_id;
+        let mut hibernated_ids = Vec::new();
+        for tab in &mut self.tabs {
+            if tab.id != active_id && !tab.pinned && !tab.hibernated {
+                tab.hibernated = true;
+                hibernated_ids.push(tab.id);
+            }
+        }
+        hibernated_ids
+    }
+
+    pub fn collect_idle_tabs_for_hibernation(
+        &mut self,
+        now: Instant,
+        idle_threshold: Duration,
+    ) -> Vec<u64> {
+        let active_id = self.active_tab_id;
+        let mut hibernated_ids = Vec::new();
+        for tab in &mut self.tabs {
+            if tab.id != active_id
+                && !tab.pinned
+                && !tab.hibernated
+                && now.saturating_duration_since(tab.last_active) >= idle_threshold
+            {
+                tab.hibernated = true;
+                hibernated_ids.push(tab.id);
+            }
+        }
+        hibernated_ids
+    }
+
+    pub fn close_tab(&mut self, id: u64) -> Option<CloseOutcome> {
+        let idx = self.tabs.iter().position(|t| t.id == id)?;
+        self.tabs.remove(idx);
+
+        if self.tabs.is_empty() {
+            let new_id = self.new_tab(NEWTAB_URL);
+            return Some(CloseOutcome {
+                closed_id: id,
+                new_active_id: new_id,
+                created_replacement_tab: true,
+                woke_active_from_hibernation: false,
+            });
+        }
+
+        let mut woke = false;
+        if self.active_tab_id == id {
+            let fallback_idx = idx.min(self.tabs.len() - 1);
+            let next_id = self.tabs[fallback_idx].id;
+            if let Some(outcome) = self.activate_tab(next_id) {
+                woke = outcome.woke_from_hibernation;
+            }
+        }
+
+        Some(CloseOutcome {
+            closed_id: id,
+            new_active_id: self.active_tab_id,
+            created_replacement_tab: false,
+            woke_active_from_hibernation: woke,
+        })
+    }
+
+    pub fn update_tab_meta(&mut self, id: u64, title: Option<String>, url: Option<String>) {
+        let Some(tab) = self.get_tab_mut(id) else {
+            return;
+        };
+        if let Some(u) = url {
+            let trimmed: String = u.trim().chars().take(4096).collect();
+            if !trimmed.is_empty() {
+                tab.url = trimmed;
+                if title.as_ref().map(|t| t.trim().is_empty()).unwrap_or(true) {
+                    tab.title = TabInfo::default_title_for_url(&tab.url);
+                }
+            }
+        }
+        if let Some(t) = title {
+            let trimmed: String = t.trim().chars().take(256).collect();
+            if !trimmed.is_empty() {
+                tab.title = trimmed;
+            } else {
+                tab.title = TabInfo::default_title_for_url(&tab.url);
+            }
+        }
+    }
+
+    pub fn record_blocked(&mut self, id: u64, count: u64) {
+        self.total_session_blocked = self.total_session_blocked.saturating_add(count);
+        if let Some(tab) = self.get_tab_mut(id) {
+            tab.blocked_count = tab.blocked_count.saturating_add(count);
+        }
+    }
+
+    #[cfg(test)]
+    pub fn set_last_active_for_test(&mut self, id: u64, instant: Instant) {
+        if let Some(tab) = self.get_tab_mut(id) {
+            tab.last_active = instant;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_initial_state_and_new_tab_activation() {
+        let mut sm = TabStateMachine::new();
+        assert_eq!(sm.tabs().len(), 1);
+        let first_id = sm.active_tab_id();
+        assert_eq!(sm.active_tab().unwrap().url, NEWTAB_URL);
+
+        let second_id = sm.new_tab("https://github.com/");
+        assert_eq!(sm.tabs().len(), 2);
+        assert_eq!(sm.active_tab_id(), second_id);
+        assert_ne!(first_id, second_id);
+    }
+
+    #[test]
+    fn test_manual_and_idle_hibernation_skips_active_and_pinned_tabs() {
+        let mut sm = TabStateMachine::new();
+        let tab1 = sm.active_tab_id();
+        let tab2 = sm.new_tab("https://news.ycombinator.com/");
+        let tab3 = sm.new_tab("https://docs.rs/");
+
+        // Pin tab1
+        assert_eq!(sm.toggle_pin(tab1), Some(true));
+
+        // Active tab is tab3; cannot hibernate active tab3 or pinned tab1
+        assert!(!sm.hibernate_tab(tab3));
+        assert!(!sm.hibernate_tab(tab1));
+
+        // Backdate tab1 and tab2 by 6 minutes
+        let six_mins_ago = Instant::now() - Duration::from_secs(360);
+        sm.set_last_active_for_test(tab1, six_mins_ago);
+        sm.set_last_active_for_test(tab2, six_mins_ago);
+
+        let idle_hibernated =
+            sm.collect_idle_tabs_for_hibernation(Instant::now(), IDLE_HIBERNATE_DURATION);
+        assert_eq!(idle_hibernated, vec![tab2]);
+        assert!(sm.get_tab(tab2).unwrap().hibernated);
+        assert!(!sm.get_tab(tab1).unwrap().hibernated);
+        assert!(!sm.get_tab(tab3).unwrap().hibernated);
+
+        // Activating hibernated tab2 wakes it up
+        let outcome = sm.activate_tab(tab2).unwrap();
+        assert_eq!(outcome.tab_id, tab2);
+        assert!(outcome.woke_from_hibernation);
+        assert!(!sm.get_tab(tab2).unwrap().hibernated);
+    }
+
+    #[test]
+    fn test_hibernate_background_tabs_and_close_last_tab_recovery() {
+        let mut sm = TabStateMachine::new();
+        let tab1 = sm.active_tab_id();
+        let tab2 = sm.new_tab("https://rust-lang.org/");
+        let tab3 = sm.new_tab("https://crates.io/");
+
+        // Active is tab3; hibernate_background_tabs should hibernate tab1 and tab2
+        let slept = sm.hibernate_background_tabs();
+        assert_eq!(slept, vec![tab1, tab2]);
+
+        // Close all tabs one by one; closing the last tab creates a replacement newtab
+        sm.close_tab(tab1).unwrap();
+        sm.close_tab(tab2).unwrap();
+        let last_close = sm.close_tab(tab3).unwrap();
+        assert!(last_close.created_replacement_tab);
+        assert_eq!(sm.tabs().len(), 1);
+        assert_eq!(sm.active_tab().unwrap().url, NEWTAB_URL);
+    }
+
+    #[test]
+    fn test_new_background_tab_does_not_switch_active_tab() {
+        let mut sm = TabStateMachine::new();
+        let first_id = sm.active_tab_id();
+        let bg_id = sm.new_background_tab("https://www.youtube.com/watch?v=123");
+        assert_ne!(first_id, bg_id);
+        assert_eq!(sm.active_tab_id(), first_id);
+        assert_eq!(sm.tabs().len(), 2);
+        assert_eq!(
+            sm.get_tab(bg_id).unwrap().url,
+            "https://www.youtube.com/watch?v=123"
+        );
+    }
+
+    #[test]
+    fn test_activate_tab_by_number_supports_1_to_8_and_9_for_last_tab() {
+        let mut sm = TabStateMachine::new();
+        let t1 = sm.active_tab_id();
+        let t2 = sm.new_tab("https://github.com/");
+        let t3 = sm.new_tab("https://youtube.com/");
+
+        assert_eq!(sm.activate_tab_by_number(1).unwrap().tab_id, t1);
+        assert_eq!(sm.activate_tab_by_number(2).unwrap().tab_id, t2);
+        // 9 always jumps to the last tab (like Chrome/Brave)
+        assert_eq!(sm.activate_tab_by_number(9).unwrap().tab_id, t3);
+        // Out of range (e.g. tab 5 when only 3 tabs exist) returns None
+        assert!(sm.activate_tab_by_number(5).is_none());
+    }
+
+    #[test]
+    fn test_move_tab_reorders_and_clamps_bounds() {
+        let mut sm = TabStateMachine::new();
+        let t1 = sm.active_tab_id();
+        let t2 = sm.new_tab("https://github.com/");
+        let t3 = sm.new_tab("https://youtube.com/");
+
+        assert!(sm.move_tab(t1, 2));
+        let ids: Vec<u64> = sm.tabs().iter().map(|t| t.id).collect();
+        assert_eq!(ids, vec![t2, t3, t1]);
+
+        assert!(sm.move_tab(t3, 0));
+        let ids: Vec<u64> = sm.tabs().iter().map(|t| t.id).collect();
+        assert_eq!(ids, vec![t3, t2, t1]);
+
+        // Clamping beyond len and moving to same index
+        assert!(!sm.move_tab(t1, 99));
+        assert!(!sm.move_tab(999, 0));
+    }
+}

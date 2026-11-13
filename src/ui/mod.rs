@@ -1,0 +1,153 @@
+use serde::{Deserialize, Serialize};
+
+use crate::storage::{Bookmark, BrowserState, HistoryAutoDelete, HistoryEntry};
+use crate::tab_manager::TabStateMachine;
+use crate::url_cleaner::NEWTAB_URL;
+
+pub const CHROME_HEIGHT: f64 = 96.0;
+pub const CHROME_COMPACT_HEIGHT: f64 = 74.0;
+pub const CHROME_HTML: &str = include_str!("chrome.html");
+pub const NEWTAB_HTML: &str = include_str!("newtab.html");
+pub const HISTORY_HTML: &str = include_str!("history.html");
+
+/// Conservative average memory footprint of an active Chromium/WebView2 tab renderer process.
+const ESTIMATED_MB_PER_HIBERNATED_TAB: usize = 120;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UiTabItem {
+    pub id: u64,
+    pub title: String,
+    pub url: String,
+    pub active: bool,
+    pub hibernated: bool,
+    pub pinned: bool,
+    pub blocked_count: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UiSyncPayload {
+    pub active_tab_id: u64,
+    pub active_url: String,
+    pub active_title: String,
+    pub active_tab_blocked: u64,
+    pub total_session_blocked: u64,
+    pub shield_enabled_for_active: bool,
+    pub active_bookmarked: bool,
+    pub live_tabs_count: usize,
+    pub hibernated_tabs_count: usize,
+    pub estimated_ram_saved_mb: usize,
+    pub tabs: Vec<UiTabItem>,
+    pub bookmarks: Vec<Bookmark>,
+    pub history: Vec<HistoryEntry>,
+    pub history_auto_delete: HistoryAutoDelete,
+}
+
+pub fn build_chrome_sync_payload(tabs: &TabStateMachine, state: &BrowserState) -> UiSyncPayload {
+    build_sync_payload_inner(tabs, state, false)
+}
+
+pub fn build_ui_sync_payload(tabs: &TabStateMachine, state: &BrowserState) -> UiSyncPayload {
+    build_sync_payload_inner(tabs, state, true)
+}
+
+fn build_sync_payload_inner(
+    tabs: &TabStateMachine,
+    state: &BrowserState,
+    include_history: bool,
+) -> UiSyncPayload {
+    let active_id = tabs.active_tab_id();
+    let active_tab = tabs.active_tab();
+
+    let active_url = active_tab
+        .map(|t| t.url.clone())
+        .unwrap_or_else(|| NEWTAB_URL.to_string());
+    let active_title = active_tab
+        .map(|t| t.title.clone())
+        .unwrap_or_else(|| "New Tab".to_string());
+    let active_tab_blocked = active_tab.map(|t| t.blocked_count).unwrap_or(0);
+
+    let shield_enabled_for_active = state.is_shield_enabled_for_url(&active_url);
+    let active_bookmarked = state.is_bookmarked(&active_url);
+
+    let hibernated_tabs_count = tabs.tabs().iter().filter(|t| t.hibernated).count();
+    let live_tabs_count = tabs.tabs().len().saturating_sub(hibernated_tabs_count);
+
+    let tab_items = tabs
+        .tabs()
+        .iter()
+        .map(|t| UiTabItem {
+            id: t.id,
+            title: t.title.clone(),
+            url: t.url.clone(),
+            active: t.id == active_id,
+            hibernated: t.hibernated,
+            pinned: t.pinned,
+            blocked_count: t.blocked_count,
+        })
+        .collect();
+
+    UiSyncPayload {
+        active_tab_id: active_id,
+        active_url,
+        active_title,
+        active_tab_blocked,
+        total_session_blocked: tabs.total_session_blocked(),
+        shield_enabled_for_active,
+        active_bookmarked,
+        live_tabs_count,
+        hibernated_tabs_count,
+        estimated_ram_saved_mb: hibernated_tabs_count * ESTIMATED_MB_PER_HIBERNATED_TAB,
+        tabs: tab_items,
+        bookmarks: state.bookmarks.clone(),
+        history: if include_history {
+            state.history.clone()
+        } else {
+            Vec::new()
+        },
+        history_auto_delete: state.history_auto_delete,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_ui_sync_payload_computes_live_and_hibernated_counts_and_shield_state() {
+        let mut sm = TabStateMachine::new();
+        let tab1 = sm.active_tab_id();
+        let tab2 = sm.new_tab("https://github.com/");
+        sm.record_blocked(tab2, 12);
+        assert!(sm.hibernate_tab(tab1));
+
+        let mut state = BrowserState::default();
+        state.toggle_shield_for_host("github.com");
+
+        let payload = build_ui_sync_payload(&sm, &state);
+        assert_eq!(payload.active_tab_id, tab2);
+        assert_eq!(payload.active_url, "https://github.com/");
+        assert_eq!(payload.active_tab_blocked, 12);
+        assert_eq!(payload.total_session_blocked, 12);
+        assert!(!payload.shield_enabled_for_active);
+        assert!(payload.active_bookmarked);
+        assert_eq!(payload.live_tabs_count, 1);
+        assert_eq!(payload.hibernated_tabs_count, 1);
+        assert!(payload.estimated_ram_saved_mb >= 100);
+        assert_eq!(payload.tabs.len(), 2);
+    }
+
+    #[test]
+    fn test_chrome_and_newtab_html_templates_include_required_controls_and_hooks() {
+        assert!(CHROME_HTML.contains("__veloUpdateChrome"));
+        assert!(CHROME_HTML.contains("sleep_background"));
+        assert!(CHROME_HTML.contains("toggle_shield"));
+        assert!(CHROME_HTML.contains("toggle_bookmark"));
+        assert!(CHROME_HTML.contains("💤"));
+        assert!(CHROME_HTML.contains("🛡️"));
+
+        assert!(NEWTAB_HTML.contains("__veloUpdateNewTab"));
+        assert!(NEWTAB_HTML.contains("Hibernate Background Tabs"));
+        assert!(!NEWTAB_HTML.contains("Ads & Trackers Blocked"));
+        assert!(HISTORY_HTML.contains("__veloUpdateNewTab"));
+    }
+}
