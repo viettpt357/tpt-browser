@@ -183,8 +183,14 @@ mod tests {
         assert!(CHROME_HTML.contains("sleep_background"));
         assert!(CHROME_HTML.contains("toggle_shield"));
         assert!(CHROME_HTML.contains("toggle_bookmark"));
-        assert!(CHROME_HTML.contains("💤"));
-        assert!(CHROME_HTML.contains("🛡️"));
+        assert!(CHROME_HTML.contains("icon-sleep"));
+        assert!(CHROME_HTML.contains("icon-shield"));
+        assert!(CHROME_HTML.contains("<svg"));
+        for emoji in ["🛡️", "💤", "🕒", "🕵️", "🌐", "📌", "🔍", "🔒"] {
+            assert!(!CHROME_HTML.contains(emoji));
+            assert!(!NEWTAB_HTML.contains(emoji));
+            assert!(!HISTORY_HTML.contains(emoji));
+        }
 
         assert!(NEWTAB_HTML.contains("__veloUpdateNewTab"));
         assert!(NEWTAB_HTML.contains("Hibernate Background Tabs"));

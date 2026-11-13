@@ -163,7 +163,10 @@
 <body>
   <div class="container">
     <div class="page-header">
-      <div class="page-title">🕒 Browsing History</div>
+      <div class="page-title">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 15"/></svg>
+        <span>Browsing History</span>
+      </div>
     </div>
 
     <div class="controls">
@@ -239,7 +242,23 @@
       const delBtn = document.createElement('button');
       delBtn.className = 'history-item-del';
       delBtn.title = 'Delete from history';
-      delBtn.textContent = '×';
+      delBtn.setAttribute('aria-label', 'Delete from history');
+      const delSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      delSvg.setAttribute('width', '14');
+      delSvg.setAttribute('height', '14');
+      delSvg.setAttribute('viewBox', '0 0 24 24');
+      delSvg.setAttribute('fill', 'none');
+      delSvg.setAttribute('stroke', 'currentColor');
+      delSvg.setAttribute('stroke-width', '2');
+      delSvg.setAttribute('stroke-linecap', 'round');
+      delSvg.setAttribute('aria-hidden', 'true');
+      const l1 = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+      l1.setAttribute('x1', '6'); l1.setAttribute('y1', '6'); l1.setAttribute('x2', '18'); l1.setAttribute('y2', '18');
+      const l2 = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+      l2.setAttribute('x1', '18'); l2.setAttribute('y1', '6'); l2.setAttribute('x2', '6'); l2.setAttribute('y2', '18');
+      delSvg.appendChild(l1);
+      delSvg.appendChild(l2);
+      delBtn.appendChild(delSvg);
       delBtn.addEventListener('click', (e) => {
         e.stopPropagation();
         postIpc({ kind: 'delete_history_item', url: entry.url });

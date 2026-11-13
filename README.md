@@ -19,17 +19,17 @@ Mainstream browsers bundle background telemetry, sync engines, heavy extension r
 - **Crash-Safe Tab Session & Closed-Tab Recovery:** Session tabs save automatically on tab/navigation changes, and closed tabs can be reopened with `Ctrl+Shift+T`.
 - **Zero-RAM Tab Hibernation:**
   - Automatically checks every **15 seconds** and hibernates any non-active, non-pinned tab idle for **>= 5 minutes**.
-  - Click `💤` on any background tab or press `Alt+S` ("Sleep All Background Tabs") to free RAM immediately.
+  - Click the sleep icon on any background tab or press `Alt+S` ("Sleep All Background Tabs") to free RAM immediately.
   - Hibernating a tab drops its `wry::WebView` instance (**0 MB RAM**) while keeping the tab in the tab strip.
 
 ### 2. Multi-Window Incognito Mode
-- Press `Ctrl+Shift+N`, click `🕵️` in the toolbar, or launch with `--incognito` to open an isolated **WebView2 InPrivate** window (`with_incognito(true)`).
+- Press `Ctrl+Shift+N`, click the Incognito icon in the toolbar, or launch with `--incognito` to open an isolated **WebView2 InPrivate** window (`with_incognito(true)`).
 - Stores zero cookies, cache, browsing history, or session tabs to disk after closing.
 
 ### 3. TPT Shield (Built-in Ad & Tracker Blocker)
 - **Native WebView2 Resource Interception & Blocklist:** Blocks requests at the native `WebResourceRequested` layer and in navigation/popup handlers for ad networks, analytics/trackers, and fingerprinting scripts.
 - **Cosmetic Filtering:** Injects CSS rules (`display: none !important`) and a lightweight `MutationObserver` to collapse ad containers cleanly.
-- **Per-Site Shield Toggle:** Click the `🛡️` toolbar button to pause or resume Shield for the current site.
+- **Per-Site Shield Toggle:** Click the Shield toolbar button to pause or resume Shield for the current site.
 
 ### 4. FingerprintGuard (Built-in Anti-Fingerprinting)
 Injected via `with_initialization_script_for_main_only(..., false)` into every main frame and iframe before website scripts run, seeded with a per-session random 64-bit key:
@@ -37,7 +37,7 @@ Injected via `with_initialization_script_for_main_only(..., false)` into every m
 - **AudioContext, Navigator & WebRTC Protection:** Perturbs audio buffer readbacks, normalizes `hardwareConcurrency`, `deviceMemory`, `doNotTrack`, `globalPrivacyControl`, disables `navigator.getBattery`, and filters private LAN WebRTC ICE candidates.
 
 ### 5. Navigation, History, Search, Zoom, Downloads & DevTools
-- **Smart Address Bar & Security Badge:** Resolves domains, `localhost:<port>`, IPv4, or Google search queries, strips tracking parameters (`utm_*`, `fbclid`, `gclid`, etc.), and shows protocol status (`🔒` HTTPS / `⚠️` HTTP / internal).
+- **Smart Address Bar & Security Badge:** Resolves domains, `localhost:<port>`, IPv4, or Google search queries, strips tracking parameters (`utm_*`, `fbclid`, `gclid`, etc.), and shows protocol status (HTTPS / HTTP / internal).
 - **Local History (`Ctrl+H` / `velo://history`):** Searchable local history with configurable auto-delete policies (`Keep`, `On Exit`, `24 Hours`, `7 Days`).
 - **Find-in-Page (`Ctrl+F`):** Inline find bar with Next/Previous match (`Enter` / `Shift+Enter`).
 - **Per-Tab Zoom & Live Page Spinner:** `Ctrl+=` / `Ctrl+-` / `Ctrl+0` with toolbar zoom badge; active loading spinner on tabs.
