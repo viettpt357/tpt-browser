@@ -33,7 +33,7 @@ use tpt_browser::url_cleaner::{
 use wry::WebViewBuilderExtWindows;
 
 const DARK_BG: (u8, u8, u8, u8) = (24, 25, 28, 255);
-const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,BackForwardCache,SpareRendererForSitePerProcess,Prerender2,OptimizationHints,Translate,AutofillServerCommunication --disable-blink-features=AutomationControlled --force-webrtc-ip-handling-policy=disable_non_proxied_udp --enable-features=CalculateNativeWinOcclusion,IntensiveWakeUpThrottling,QuickIntensiveTimerThrottlingAfterLoading --renderer-process-limit=4 --disable-background-networking --disable-component-update --disable-domain-reliability --disable-breakpad --disable-sync --no-pings --disk-cache-size=67108864 --media-cache-size=33554432 --enable-gpu-rasterization --enable-zero-copy --ignore-gpu-blocklist";
+const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,WebRtcHideLocalIpsWithMdns,BackForwardCache,SpareRendererForSitePerProcess,Prerender2,OptimizationHints,Translate,AutofillServerCommunication --disable-blink-features=AutomationControlled --force-webrtc-ip-handling-policy=disable_non_proxied_udp --webrtc-ip-handling-policy=disable_non_proxied_udp --enable-features=CalculateNativeWinOcclusion,IntensiveWakeUpThrottling,QuickIntensiveTimerThrottlingAfterLoading --renderer-process-limit=4 --disable-background-networking --disable-component-update --disable-domain-reliability --disable-breakpad --disable-sync --no-pings --disk-cache-size=67108864 --media-cache-size=33554432 --enable-gpu-rasterization --enable-zero-copy --ignore-gpu-blocklist";
 
 pub fn parse_chromium_version(browser_version_json: &str) -> (String, String) {
     if let Ok(val) = serde_json::from_str::<serde_json::Value>(browser_version_json) {
@@ -334,6 +334,7 @@ fn harden_chrome_webview(wv: &WebView) {
             let _ = unsafe { settings.SetAreDefaultContextMenusEnabled(false) };
             let _ = unsafe { settings.SetAreDevToolsEnabled(false) };
         }
+        let _ = cached_client_hints(&core);
     }
 }
 
@@ -419,6 +420,65 @@ fn encode_base64(bytes: &[u8]) -> String {
 }
 
 #[cfg(target_os = "windows")]
+fn cached_client_hints(
+    core: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2,
+) -> &'static (String, String) {
+    use webview2_com::CallDevToolsProtocolMethodCompletedHandler;
+    use windows_core::HSTRING;
+
+    CACHED_CLIENT_HINTS.get_or_init(|| {
+        let version_json = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
+        let version_json_out = std::rc::Rc::clone(&version_json);
+        let core_ver = core.clone();
+        let _ = CallDevToolsProtocolMethodCompletedHandler::wait_for_async_operation(
+            Box::new(move |handler| unsafe {
+                core_ver
+                    .CallDevToolsProtocolMethod(
+                        &HSTRING::from("Browser.getVersion"),
+                        &HSTRING::from("{}"),
+                        &handler,
+                    )
+                    .map_err(Into::into)
+            }),
+            Box::new(move |e, json| {
+                *version_json_out.borrow_mut() = json;
+                e
+            }),
+        );
+        let (major, full_ver) = parse_chromium_version(&version_json.borrow());
+        let ua = format!(
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{major}.0.0.0 Safari/537.36"
+        );
+        let cdp_params = serde_json::json!({
+            "userAgent": ua,
+            "platform": "Win32",
+            "userAgentMetadata": {
+                "brands": [
+                    {"brand": "Chromium", "version": major},
+                    {"brand": "Not-A.Brand", "version": "99"},
+                    {"brand": "Google Chrome", "version": major}
+                ],
+                "fullVersionList": [
+                    {"brand": "Chromium", "version": full_ver},
+                    {"brand": "Not-A.Brand", "version": "99.0.0.0"},
+                    {"brand": "Google Chrome", "version": full_ver}
+                ],
+                "fullVersion": full_ver,
+                "platform": "Windows",
+                "platformVersion": "15.0.0",
+                "architecture": "x86",
+                "model": "",
+                "mobile": false,
+                "bitness": "64",
+                "wow64": false
+            }
+        })
+        .to_string();
+        (ua, cdp_params)
+    })
+}
+
+#[cfg(target_os = "windows")]
 fn configure_webview_client_hints(wv: &WebView) {
     use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Settings2;
     use webview2_com::CallDevToolsProtocolMethodCompletedHandler;
@@ -429,57 +489,7 @@ fn configure_webview_client_hints(wv: &WebView) {
         return;
     };
 
-    let (ua, cdp_params) = CACHED_CLIENT_HINTS
-        .get_or_init(|| {
-            let version_json = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
-            let version_json_out = std::rc::Rc::clone(&version_json);
-            let core_ver = core.clone();
-            let _ = CallDevToolsProtocolMethodCompletedHandler::wait_for_async_operation(
-                Box::new(move |handler| unsafe {
-                    core_ver
-                        .CallDevToolsProtocolMethod(
-                            &HSTRING::from("Browser.getVersion"),
-                            &HSTRING::from("{}"),
-                            &handler,
-                        )
-                        .map_err(Into::into)
-                }),
-                Box::new(move |e, json| {
-                    *version_json_out.borrow_mut() = json;
-                    e
-                }),
-            );
-            let (major, full_ver) = parse_chromium_version(&version_json.borrow());
-            let ua = format!(
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{major}.0.0.0 Safari/537.36"
-            );
-            let cdp_params = serde_json::json!({
-                "userAgent": ua,
-                "platform": "Win32",
-                "userAgentMetadata": {
-                    "brands": [
-                        {"brand": "Chromium", "version": major},
-                        {"brand": "Not-A.Brand", "version": "99"},
-                        {"brand": "Google Chrome", "version": major}
-                    ],
-                    "fullVersionList": [
-                        {"brand": "Chromium", "version": full_ver},
-                        {"brand": "Not-A.Brand", "version": "99.0.0.0"},
-                        {"brand": "Google Chrome", "version": full_ver}
-                    ],
-                    "fullVersion": full_ver,
-                    "platform": "Windows",
-                    "platformVersion": "15.0.0",
-                    "architecture": "x86",
-                    "model": "",
-                    "mobile": false,
-                    "bitness": "64",
-                    "wow64": false
-                }
-            })
-            .to_string();
-            (ua, cdp_params)
-        });
+    let (ua, cdp_params) = cached_client_hints(&core);
 
     if let Some(settings) = apply_core_security_settings(&core, true, true) {
         if let Ok(settings2) = settings.cast::<ICoreWebView2Settings2>() {
@@ -1919,6 +1929,9 @@ impl BrowserController {
         } else if is_internal_tab {
             builder = builder.with_html(NEWTAB_HTML);
         } else {
+            if let Some((ua, _)) = CACHED_CLIENT_HINTS.get() {
+                builder = builder.with_user_agent(ua);
+            }
             builder = builder
                 .with_initialization_script_for_main_only(&init_script, false)
                 .with_url(&tab_info.url);
@@ -3289,6 +3302,10 @@ mod tests {
         assert!(BROWSER_ARGS.contains("BackForwardCache"));
         assert!(BROWSER_ARGS.contains("SpareRendererForSitePerProcess"));
         assert!(BROWSER_ARGS.contains("--renderer-process-limit=4"));
+        assert!(BROWSER_ARGS.contains("--webrtc-ip-handling-policy=disable_non_proxied_udp"));
+        assert!(BROWSER_ARGS.contains("--force-webrtc-ip-handling-policy=disable_non_proxied_udp"));
+        assert!(BROWSER_ARGS.contains("WebRtcHideLocalIpsWithMdns"));
+        assert!(!BROWSER_ARGS.contains("--disable-reading-from-canvas"));
         assert!(!BROWSER_ARGS.contains("--disable-gpu"));
     }
 
