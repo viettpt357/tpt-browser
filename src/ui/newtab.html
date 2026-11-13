@@ -105,121 +105,31 @@
   .bm-card:hover {
     border-color: var(--accent);
   }
-  .history-section {
-    width: 100%;
-    max-width: 680px;
-    margin-top: 32px;
-    background: var(--card);
-    border: 1px solid var(--border);
-    border-radius: 12px;
-    padding: 16px;
-  }
-  .history-header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    flex-wrap: wrap;
-    margin-bottom: 12px;
-  }
-  .history-title {
-    font-size: 14px;
-    font-weight: 600;
-    color: var(--text);
-  }
-  .history-controls {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    flex-wrap: wrap;
-  }
-  .history-filter,
-  .history-select {
-    background: #0e1420;
-    border: 1px solid var(--border);
-    color: var(--text);
-    border-radius: 6px;
-    padding: 5px 9px;
-    font-size: 12px;
-    outline: none;
-  }
-  .history-filter:focus,
-  .history-select:focus {
-    border-color: var(--accent);
-  }
-  .history-clear-btn {
-    background: rgba(239, 68, 68, 0.14);
-    border: 1px solid rgba(239, 68, 68, 0.35);
-    color: #fca5a5;
-    border-radius: 6px;
-    padding: 5px 10px;
-    font-size: 12px;
-    cursor: pointer;
-  }
-  .history-clear-btn:hover {
-    background: rgba(239, 68, 68, 0.25);
-  }
-  .history-list {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-    max-height: 280px;
-    overflow-y: auto;
-  }
-  .history-item {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    padding: 7px 10px;
-    border-radius: 7px;
-    cursor: pointer;
-    transition: background 0.12s ease;
-  }
-  .history-item:hover {
-    background: rgba(255, 255, 255, 0.06);
-  }
-  .history-item-main {
-    flex: 1;
-    min-width: 0;
-  }
-  .history-item-title {
+  .incognito-banner {
+    display: none;
+    max-width: 600px;
+    margin-bottom: 24px;
+    padding: 12px 16px;
+    border-radius: 10px;
+    background: rgba(139, 92, 246, 0.14);
+    border: 1px solid rgba(139, 92, 246, 0.4);
+    color: #ddd6fe;
     font-size: 13px;
-    color: var(--text);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  .history-item-url {
-    font-size: 11px;
-    color: var(--muted);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  .history-item-time {
-    font-size: 11px;
-    color: var(--muted);
-    flex-shrink: 0;
-  }
-  .history-item-del {
-    background: transparent;
-    border: none;
-    color: var(--muted);
-    font-size: 14px;
-    cursor: pointer;
-    padding: 2px 6px;
-    border-radius: 4px;
-    flex-shrink: 0;
-  }
-  .history-item-del:hover {
-    background: rgba(239, 68, 68, 0.2);
-    color: #fca5a5;
-  }
-  .history-empty {
-    font-size: 12px;
-    color: var(--muted);
     text-align: center;
-    padding: 16px 0;
+    line-height: 1.45;
+  }
+  body.incognito {
+    background: radial-gradient(circle at top, #1f1733 0%, #0b0a12 65%);
+  }
+  body.incognito .incognito-banner {
+    display: block;
+  }
+  .sleep-action {
+    display: flex;
+    gap: 10px;
+    flex-wrap: wrap;
+    justify-content: center;
+    margin-bottom: 32px;
   }
 </style>
 </head>
@@ -229,6 +139,10 @@
     <div class="subtitle">Ultra-Low RAM • Native Ad & Tracker Shield • FingerprintGuard Active</div>
   </div>
 
+  <div class="incognito-banner" id="nt-incognito-banner">
+    🕵️ <strong>Incognito Window</strong> — Browsing history, cookies, and site storage are not saved after you close this window.
+  </div>
+
   <div class="search-box">
     <span>🔍</span>
     <input id="nt-search" type="text" placeholder="Search Google or enter a web address..." autofocus />
@@ -236,27 +150,10 @@
 
   <div class="sleep-action">
     <button class="sleep-btn" id="nt-sleep-btn">💤 Hibernate Background Tabs (Alt+S)</button>
+    <button class="sleep-btn" id="nt-history-btn">🕒 Browsing History (Ctrl+H)</button>
   </div>
 
   <div class="bookmarks-grid" id="nt-bookmarks"></div>
-
-  <div class="history-section" id="history-section">
-    <div class="history-header">
-      <div class="history-title">🕒 Browsing History</div>
-      <div class="history-controls">
-        <input class="history-filter" id="history-filter" type="text" placeholder="Filter history..." />
-        <select class="history-select" id="history-autodelete" title="Auto-delete browsing history">
-          <option value="never">Auto-delete: Never</option>
-          <option value="on_exit">Auto-delete: On exit</option>
-          <option value="after24_hours">Auto-delete: 24 hours</option>
-          <option value="after7_days">Auto-delete: 7 days</option>
-          <option value="after30_days">Auto-delete: 30 days</option>
-        </select>
-        <button class="history-clear-btn" id="history-clear-btn" title="Clear all browsing history">Clear All</button>
-      </div>
-    </div>
-    <div class="history-list" id="nt-history"></div>
-  </div>
 
 <script>
   function postIpc(payload) {
@@ -276,81 +173,13 @@
   document.getElementById('nt-sleep-btn').addEventListener('click', () => {
     postIpc({ kind: 'sleep_background' });
   });
-
-  let latestHistory = [];
-
-  function formatRelativeTime(unixSec) {
-    if (!unixSec) return '';
-    const diff = Math.max(0, Math.floor(Date.now() / 1000) - unixSec);
-    if (diff < 60) return 'Just now';
-    if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
-    if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`;
-    return `${Math.floor(diff / 86400)}d ago`;
-  }
-
-  function renderHistory() {
-    const list = document.getElementById('nt-history');
-    const q = (document.getElementById('history-filter').value || '').trim().toLowerCase();
-    const filtered = q
-      ? latestHistory.filter((h) =>
-          (h.title || '').toLowerCase().includes(q) || (h.url || '').toLowerCase().includes(q))
-      : latestHistory;
-
-    list.innerHTML = '';
-    if (!filtered.length) {
-      const empty = document.createElement('div');
-      empty.className = 'history-empty';
-      empty.textContent = latestHistory.length ? 'No matching history entries.' : 'No browsing history yet.';
-      list.appendChild(empty);
-      return;
-    }
-
-    filtered.slice(0, 100).forEach((entry) => {
-      const row = document.createElement('div');
-      row.className = 'history-item';
-      row.addEventListener('click', () => postIpc({ kind: 'navigate', input: entry.url }));
-
-      const main = document.createElement('div');
-      main.className = 'history-item-main';
-      const titleEl = document.createElement('div');
-      titleEl.className = 'history-item-title';
-      titleEl.textContent = entry.title || entry.url;
-      const urlEl = document.createElement('div');
-      urlEl.className = 'history-item-url';
-      urlEl.textContent = entry.url;
-      main.appendChild(titleEl);
-      main.appendChild(urlEl);
-
-      const timeEl = document.createElement('span');
-      timeEl.className = 'history-item-time';
-      timeEl.textContent = formatRelativeTime(entry.visited_at_unix);
-
-      const delBtn = document.createElement('button');
-      delBtn.className = 'history-item-del';
-      delBtn.title = 'Delete from history';
-      delBtn.textContent = '×';
-      delBtn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        postIpc({ kind: 'delete_history_item', url: entry.url });
-      });
-
-      row.appendChild(main);
-      row.appendChild(timeEl);
-      row.appendChild(delBtn);
-      list.appendChild(row);
-    });
-  }
-
-  document.getElementById('history-filter').addEventListener('input', renderHistory);
-  document.getElementById('history-autodelete').addEventListener('change', (e) => {
-    postIpc({ kind: 'set_history_auto_delete', policy: e.target.value });
-  });
-  document.getElementById('history-clear-btn').addEventListener('click', () => {
-    postIpc({ kind: 'clear_history' });
+  document.getElementById('nt-history-btn').addEventListener('click', () => {
+    postIpc({ kind: 'navigate', input: 'velo://history' });
   });
 
   window.__veloUpdateNewTab = function(state) {
     if (!state) return;
+    document.body.classList.toggle('incognito', Boolean(state.is_incognito));
 
     const grid = document.getElementById('nt-bookmarks');
     grid.innerHTML = '';
@@ -361,13 +190,6 @@
       btn.addEventListener('click', () => postIpc({ kind: 'navigate', input: bm.url }));
       grid.appendChild(btn);
     });
-
-    latestHistory = state.history || [];
-    const autoDel = document.getElementById('history-autodelete');
-    if (autoDel && state.history_auto_delete) {
-      autoDel.value = state.history_auto_delete;
-    }
-    renderHistory();
   };
 
   window.addEventListener('DOMContentLoaded', () => {

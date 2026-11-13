@@ -11,6 +11,9 @@ pub struct TabInfo {
     pub url: String,
     pub hibernated: bool,
     pub pinned: bool,
+    pub loading: bool,
+    pub zoom_factor: f64,
+    pub favicon_data_url: Option<String>,
     pub blocked_count: u64,
     pub last_active: Instant,
 }
@@ -41,8 +44,11 @@ pub struct CloseOutcome {
     pub woke_active_from_hibernation: bool,
 }
 
+const MAX_CLOSED_TABS: usize = 25;
+
 pub struct TabStateMachine {
     tabs: Vec<TabInfo>,
+    closed_tabs: Vec<String>,
     active_tab_id: u64,
     next_id: u64,
     total_session_blocked: u64,
@@ -58,6 +64,7 @@ impl TabStateMachine {
     pub fn new() -> Self {
         let mut sm = Self {
             tabs: Vec::new(),
+            closed_tabs: Vec::new(),
             active_tab_id: 0,
             next_id: 1,
             total_session_blocked: 0,
@@ -108,9 +115,12 @@ impl TabStateMachine {
         self.tabs.push(TabInfo {
             id,
             title: TabInfo::default_title_for_url(&clean_url),
-            url: clean_url,
+            url: clean_url.clone(),
             hibernated: false,
             pinned: false,
+            loading: !is_internal_url(&clean_url),
+            zoom_factor: 1.0,
+            favicon_data_url: None,
             blocked_count: 0,
             last_active: now,
         });
@@ -132,9 +142,12 @@ impl TabStateMachine {
         self.tabs.push(TabInfo {
             id,
             title: TabInfo::default_title_for_url(&clean_url),
-            url: clean_url,
+            url: clean_url.clone(),
             hibernated: false,
             pinned: false,
+            loading: !is_internal_url(&clean_url),
+            zoom_factor: 1.0,
+            favicon_data_url: None,
             blocked_count: 0,
             last_active: now,
         });
@@ -270,7 +283,14 @@ impl TabStateMachine {
 
     pub fn close_tab(&mut self, id: u64) -> Option<CloseOutcome> {
         let idx = self.tabs.iter().position(|t| t.id == id)?;
-        self.tabs.remove(idx);
+        let removed = self.tabs.remove(idx);
+        if !is_internal_url(&removed.url) {
+            self.closed_tabs.push(removed.url);
+            if self.closed_tabs.len() > MAX_CLOSED_TABS {
+                let excess = self.closed_tabs.len() - MAX_CLOSED_TABS;
+                self.closed_tabs.drain(..excess);
+            }
+        }
 
         if self.tabs.is_empty() {
             let new_id = self.new_tab(NEWTAB_URL);
@@ -299,6 +319,45 @@ impl TabStateMachine {
         })
     }
 
+    pub fn pop_recently_closed_tab(&mut self) -> Option<String> {
+        self.closed_tabs.pop()
+    }
+
+    pub fn set_loading(&mut self, id: u64, loading: bool) -> bool {
+        let Some(tab) = self.get_tab_mut(id) else {
+            return false;
+        };
+        if tab.loading == loading {
+            return false;
+        }
+        tab.loading = loading;
+        true
+    }
+
+    pub fn set_favicon(&mut self, id: u64, favicon_data_url: Option<String>) -> bool {
+        let Some(tab) = self.get_tab_mut(id) else {
+            return false;
+        };
+        if tab.favicon_data_url == favicon_data_url {
+            return false;
+        }
+        tab.favicon_data_url = favicon_data_url;
+        true
+    }
+
+    pub fn adjust_zoom(&mut self, id: u64, delta: f64) -> Option<f64> {
+        let tab = self.get_tab_mut(id)?;
+        let next = (tab.zoom_factor + delta).clamp(0.25, 3.0);
+        tab.zoom_factor = (next * 100.0).round() / 100.0;
+        Some(tab.zoom_factor)
+    }
+
+    pub fn reset_zoom(&mut self, id: u64) -> Option<f64> {
+        let tab = self.get_tab_mut(id)?;
+        tab.zoom_factor = 1.0;
+        Some(1.0)
+    }
+
     pub fn update_tab_meta(&mut self, id: u64, title: Option<String>, url: Option<String>) {
         let Some(tab) = self.get_tab_mut(id) else {
             return;
@@ -306,7 +365,14 @@ impl TabStateMachine {
         if let Some(u) = url {
             let trimmed: String = u.trim().chars().take(4096).collect();
             if !trimmed.is_empty() {
+                if extract_host(&tab.url) != extract_host(&trimmed) {
+                    tab.favicon_data_url = None;
+                }
                 tab.url = trimmed;
+                if is_internal_url(&tab.url) {
+                    tab.loading = false;
+                    tab.favicon_data_url = None;
+                }
                 if title.as_ref().map(|t| t.trim().is_empty()).unwrap_or(true) {
                     tab.title = TabInfo::default_title_for_url(&tab.url);
                 }
@@ -454,5 +520,34 @@ mod tests {
         // Clamping beyond len and moving to same index
         assert!(!sm.move_tab(t1, 99));
         assert!(!sm.move_tab(999, 0));
+    }
+
+    #[test]
+    fn test_closed_tab_recovery_zoom_and_loading_state() {
+        let mut sm = TabStateMachine::new();
+        let t1 = sm.active_tab_id();
+        let t2 = sm.new_tab("https://github.com/rust-lang");
+        let t3 = sm.new_tab("https://docs.rs/");
+
+        // Closing non-internal tabs pushes onto closed stack in LIFO order
+        sm.close_tab(t2).unwrap();
+        sm.close_tab(t3).unwrap();
+        sm.close_tab(t1).unwrap(); // internal newtab should NOT be recorded
+
+        assert_eq!(sm.pop_recently_closed_tab(), Some("https://docs.rs/".to_string()));
+        assert_eq!(
+            sm.pop_recently_closed_tab(),
+            Some("https://github.com/rust-lang".to_string())
+        );
+        assert_eq!(sm.pop_recently_closed_tab(), None);
+
+        let cur = sm.active_tab_id();
+        assert!(!sm.set_loading(cur, false)); // already false for newtab
+        assert!(sm.set_loading(cur, true));
+        assert!(sm.get_tab(cur).unwrap().loading);
+
+        assert_eq!(sm.adjust_zoom(cur, 0.15), Some(1.15));
+        assert_eq!(sm.adjust_zoom(cur, 5.0), Some(3.0));
+        assert_eq!(sm.reset_zoom(cur), Some(1.0));
     }
 }

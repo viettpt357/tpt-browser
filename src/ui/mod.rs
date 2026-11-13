@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::storage::{Bookmark, BrowserState, HistoryAutoDelete, HistoryEntry};
 use crate::tab_manager::TabStateMachine;
-use crate::url_cleaner::NEWTAB_URL;
+use crate::url_cleaner::{HISTORY_URL, NEWTAB_URL};
 
 pub const CHROME_HEIGHT: f64 = 96.0;
 pub const CHROME_COMPACT_HEIGHT: f64 = 74.0;
@@ -21,18 +21,24 @@ pub struct UiTabItem {
     pub active: bool,
     pub hibernated: bool,
     pub pinned: bool,
+    pub loading: bool,
+    pub favicon_data_url: Option<String>,
     pub blocked_count: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UiSyncPayload {
+    pub is_incognito: bool,
     pub active_tab_id: u64,
     pub active_url: String,
     pub active_title: String,
+    pub active_loading: bool,
+    pub active_zoom_percent: u32,
     pub active_tab_blocked: u64,
     pub total_session_blocked: u64,
     pub shield_enabled_for_active: bool,
     pub active_bookmarked: bool,
+    pub download_status: Option<String>,
     pub live_tabs_count: usize,
     pub hibernated_tabs_count: usize,
     pub estimated_ram_saved_mb: usize,
@@ -42,17 +48,33 @@ pub struct UiSyncPayload {
     pub history_auto_delete: HistoryAutoDelete,
 }
 
-pub fn build_chrome_sync_payload(tabs: &TabStateMachine, state: &BrowserState) -> UiSyncPayload {
-    build_sync_payload_inner(tabs, state, false)
+pub fn build_chrome_sync_payload(
+    tabs: &TabStateMachine,
+    state: &BrowserState,
+    is_incognito: bool,
+    download_status: Option<&str>,
+) -> UiSyncPayload {
+    build_sync_payload_inner(tabs, state, is_incognito, download_status, false)
 }
 
-pub fn build_ui_sync_payload(tabs: &TabStateMachine, state: &BrowserState) -> UiSyncPayload {
-    build_sync_payload_inner(tabs, state, true)
+pub fn build_ui_sync_payload(
+    tabs: &TabStateMachine,
+    state: &BrowserState,
+    is_incognito: bool,
+    download_status: Option<&str>,
+) -> UiSyncPayload {
+    let is_history_active = tabs
+        .active_tab()
+        .map(|t| t.url.eq_ignore_ascii_case(HISTORY_URL))
+        .unwrap_or(false);
+    build_sync_payload_inner(tabs, state, is_incognito, download_status, is_history_active)
 }
 
 fn build_sync_payload_inner(
     tabs: &TabStateMachine,
     state: &BrowserState,
+    is_incognito: bool,
+    download_status: Option<&str>,
     include_history: bool,
 ) -> UiSyncPayload {
     let active_id = tabs.active_tab_id();
@@ -64,6 +86,10 @@ fn build_sync_payload_inner(
     let active_title = active_tab
         .map(|t| t.title.clone())
         .unwrap_or_else(|| "New Tab".to_string());
+    let active_loading = active_tab.map(|t| t.loading).unwrap_or(false);
+    let active_zoom_percent = active_tab
+        .map(|t| (t.zoom_factor * 100.0).round() as u32)
+        .unwrap_or(100);
     let active_tab_blocked = active_tab.map(|t| t.blocked_count).unwrap_or(0);
 
     let shield_enabled_for_active = state.is_shield_enabled_for_url(&active_url);
@@ -82,18 +108,24 @@ fn build_sync_payload_inner(
             active: t.id == active_id,
             hibernated: t.hibernated,
             pinned: t.pinned,
+            loading: t.loading,
+            favicon_data_url: t.favicon_data_url.clone(),
             blocked_count: t.blocked_count,
         })
         .collect();
 
     UiSyncPayload {
+        is_incognito,
         active_tab_id: active_id,
         active_url,
         active_title,
+        active_loading,
+        active_zoom_percent,
         active_tab_blocked,
         total_session_blocked: tabs.total_session_blocked(),
         shield_enabled_for_active,
         active_bookmarked,
+        download_status: download_status.map(str::to_string),
         live_tabs_count,
         hibernated_tabs_count,
         estimated_ram_saved_mb: hibernated_tabs_count * ESTIMATED_MB_PER_HIBERNATED_TAB,
@@ -123,17 +155,26 @@ mod tests {
         let mut state = BrowserState::default();
         state.toggle_shield_for_host("github.com");
 
-        let payload = build_ui_sync_payload(&sm, &state);
+        let payload = build_ui_sync_payload(&sm, &state, false, None);
+        assert!(!payload.is_incognito);
         assert_eq!(payload.active_tab_id, tab2);
         assert_eq!(payload.active_url, "https://github.com/");
         assert_eq!(payload.active_tab_blocked, 12);
         assert_eq!(payload.total_session_blocked, 12);
         assert!(!payload.shield_enabled_for_active);
         assert!(payload.active_bookmarked);
+        assert!(payload.active_loading);
+        assert_eq!(payload.active_zoom_percent, 100);
         assert_eq!(payload.live_tabs_count, 1);
         assert_eq!(payload.hibernated_tabs_count, 1);
         assert!(payload.estimated_ram_saved_mb >= 100);
         assert_eq!(payload.tabs.len(), 2);
+        // History is omitted unless active tab is velo://history
+        state.record_history("https://github.com/", "GitHub", 1000);
+        let nt_payload = build_ui_sync_payload(&sm, &state, true, Some("Saved file.zip"));
+        assert!(nt_payload.is_incognito);
+        assert_eq!(nt_payload.download_status.as_deref(), Some("Saved file.zip"));
+        assert!(nt_payload.history.is_empty());
     }
 
     #[test]

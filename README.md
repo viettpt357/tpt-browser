@@ -2,44 +2,46 @@
 
 A lightweight, fast, low-RAM, and privacy-focused desktop web browser for Windows written in Rust.
 
-Mainstream browsers bundle background telemetry, sync engines, heavy extension runtimes, and consume gigabytes of RAM by keeping dozens of ad-heavy renderer processes alive simultaneously. **TPT Browser** strips out the bloat while preserving full web compatibility (Google sign-in, YouTube, GitHub, webmail) and baking in three core pillars natively:
+Mainstream browsers bundle background telemetry, sync engines, heavy extension runtimes, and consume gigabytes of RAM by keeping dozens of ad-heavy renderer processes alive simultaneously. **TPT Browser** strips out the bloat while preserving full web compatibility (Google sign-in, YouTube, GitHub, webmail) and baking in core privacy and performance pillars natively:
 
 1. **Ultra-Low RAM via Auto-Hibernating Multi-WebView Architecture (`0 MB` Hibernated Tabs)**
-2. **Built-in Network & Cosmetic Ad/Tracker Blocker (`TPT Shield`)**
+2. **Built-in Native & Cosmetic Ad/Tracker Blocker (`TPT Shield`)**
 3. **Built-in Anti-Fingerprinting Protection (`FingerprintGuard`)**
+4. **InPrivate Incognito Windows (`Ctrl+Shift+N` / `--incognito`)**
 
 ---
 
 ## Key Features
 
 ### 1. Zero-RAM Auto-Hibernating Multi-WebView Architecture
-- **Shared Persistent Profile:** Uses Windows' built-in Edge WebView2 runtime (`tao` + `wry` multi-WebView `build_as_child`) with a single shared profile at `%LOCALAPPDATA%\VeloBrowser\profile` so logins, cookies, and `localStorage` stay signed in across browser restarts.
-- **Instant Tab Switching:** Live tabs switch instantaneously by toggling child WebView bounds and visibility.
+- **Shared Persistent Profile:** Uses Windows' built-in Edge WebView2 runtime (`tao` + `wry` multi-WebView `build_as_child`) with a persistent profile at `%LOCALAPPDATA%\TptBrowser\profile` (falling back to `%LOCALAPPDATA%\VeloBrowser\profile` if migrating an existing profile) so logins, cookies, and `localStorage` persist across restarts.
+- **Instant Tab Switching & Privacy-Safe Local Favicons:** Live tabs switch instantaneously by toggling child WebView bounds and visibility. Tab favicons are extracted locally from WebView2 (`ICoreWebView2_15` `FaviconChanged` + PNG stream) with zero external favicon API requests.
+- **Crash-Safe Tab Session & Closed-Tab Recovery:** Session tabs save automatically on tab/navigation changes, and closed tabs can be reopened with `Ctrl+Shift+T`.
 - **Zero-RAM Tab Hibernation:**
   - Automatically checks every **15 seconds** and hibernates any non-active, non-pinned tab idle for **>= 5 minutes**.
   - Click `💤` on any background tab or press `Alt+S` ("Sleep All Background Tabs") to free RAM immediately.
-  - Hibernating a tab completely drops its `wry::WebView` instance and terminates its renderer process (**0 MB RAM**), while keeping the tab entry in the tab strip. Clicking a hibernated tab seamlessly restores it at its saved URL.
+  - Hibernating a tab drops its `wry::WebView` instance (**0 MB RAM**) while keeping the tab in the tab strip.
 
-### 2. TPT Shield (Built-in Ad & Tracker Blocker)
-- **Domain & Pattern Blocklist:** Blocks requests to major ad networks (DoubleClick, Google Syndication, AdSense, Taboola, Outbrain, Amazon Ads, Criteo, Adnxs, Rubicon, PubMatic, OpenX, etc.), analytics/trackers (Google Analytics, Tag Manager, Hotjar, Mixpanel, Segment, Clarity, FullStory, Amplitude, Facebook Pixel, TikTok Pixel, etc.), and fingerprinting scripts (FingerprintJS, ThreatMetrix, BlueCava).
-- **Multi-Layer Interception:**
-  - Blocks ad/tracker navigations and popup windows in Rust (`with_navigation_handler` and `with_new_window_req_handler`).
-  - Intercepts subresource requests (`window.fetch`, `XMLHttpRequest`, `navigator.sendBeacon`, `<script src>`, `<img src>`, `<iframe src>`) via pre-document initialization hooks and reports blocked counts back to the live `🛡️` badge via IPC.
-- **Cosmetic Filtering:** Injects CSS rules (`display: none !important`) and a lightweight `MutationObserver` to collapse ad slots (`.adsbygoogle`, `[id^="div-gpt-ad"]`, `.ad-slot`, `.sponsored`, video ad overlays) cleanly.
-- **Per-Site Shield Toggle:** Click the `🛡️` toolbar button to pause or resume Shield for the current site (persisted in `%LOCALAPPDATA%\VeloBrowser\state.json`).
+### 2. Multi-Window Incognito Mode
+- Press `Ctrl+Shift+N`, click `🕵️` in the toolbar, or launch with `--incognito` to open an isolated **WebView2 InPrivate** window (`with_incognito(true)`).
+- Stores zero cookies, cache, browsing history, or session tabs to disk after closing.
 
-### 3. FingerprintGuard (Built-in Anti-Fingerprinting)
-Injected via `with_initialization_script_for_main_only(..., false)` into every main frame and iframe before any website script executes, seeded with a per-session random 64-bit key (consistent within a session, rotated on every browser restart):
-- **Canvas 2D Protection:** Perturbs `HTMLCanvasElement.prototype.toDataURL`, `toBlob`, and `CanvasRenderingContext2D.prototype.getImageData` with subtle session-seeded pixel noise.
-- **WebGL Protection:** Normalizes `UNMASKED_VENDOR_WEBGL` and `UNMASKED_RENDERER_WEBGL` parameters across `WebGLRenderingContext` and `WebGL2RenderingContext` and adds subtle noise to `readPixels`.
-- **AudioContext Protection:** Adds microscopic (`1e-7`) session-seeded noise to `AudioBuffer.prototype.getChannelData` and `AnalyserNode.prototype.getFloatFrequencyData`.
-- **Navigator & Hardware Normalization:** Standardizes `navigator.hardwareConcurrency = 8`, `navigator.deviceMemory = 8`, `navigator.doNotTrack = "1"`, `navigator.globalPrivacyControl = true`, `navigator.webdriver = false`, and disables `navigator.getBattery`.
-- **WebRTC Leak Mitigation:** Wraps `RTCPeerConnection` / `webkitRTCPeerConnection` to filter private LAN ICE candidates (`192.168.*`, `10.*`, `172.16-31.*`, `.local`).
+### 3. TPT Shield (Built-in Ad & Tracker Blocker)
+- **Native WebView2 Resource Interception & Blocklist:** Blocks requests at the native `WebResourceRequested` layer and in navigation/popup handlers for ad networks, analytics/trackers, and fingerprinting scripts.
+- **Cosmetic Filtering:** Injects CSS rules (`display: none !important`) and a lightweight `MutationObserver` to collapse ad containers cleanly.
+- **Per-Site Shield Toggle:** Click the `🛡️` toolbar button to pause or resume Shield for the current site.
 
-### 4. Smart Navigation & Clean URLs
-- **Default Search Engine:** Google (`https://www.google.com/search?q=<query>`).
-- **Smart Address Bar:** Navigates directly when given a domain, `localhost:<port>`, IPv4 address, or URL; otherwise searches Google.
-- **Tracking Parameter Stripper:** Automatically strips `utm_source`, `utm_medium`, `utm_campaign`, `utm_term`, `utm_content`, `fbclid`, `gclid`, `dclid`, `msclkid`, `mc_eid`, `_ga`, `_gl`, `twclid`, `yclid`, and `igshid` before navigating.
+### 4. FingerprintGuard (Built-in Anti-Fingerprinting)
+Injected via `with_initialization_script_for_main_only(..., false)` into every main frame and iframe before website scripts run, seeded with a per-session random 64-bit key:
+- **Canvas 2D & WebGL Protection:** Adds subtle session-seeded noise and normalizes GPU vendor/renderer strings.
+- **AudioContext, Navigator & WebRTC Protection:** Perturbs audio buffer readbacks, normalizes `hardwareConcurrency`, `deviceMemory`, `doNotTrack`, `globalPrivacyControl`, disables `navigator.getBattery`, and filters private LAN WebRTC ICE candidates.
+
+### 5. Navigation, History, Search, Zoom, Downloads & DevTools
+- **Smart Address Bar & Security Badge:** Resolves domains, `localhost:<port>`, IPv4, or Google search queries, strips tracking parameters (`utm_*`, `fbclid`, `gclid`, etc.), and shows protocol status (`🔒` HTTPS / `⚠️` HTTP / internal).
+- **Local History (`Ctrl+H` / `velo://history`):** Searchable local history with configurable auto-delete policies (`Keep`, `On Exit`, `24 Hours`, `7 Days`).
+- **Find-in-Page (`Ctrl+F`):** Inline find bar with Next/Previous match (`Enter` / `Shift+Enter`).
+- **Per-Tab Zoom & Live Page Spinner:** `Ctrl+=` / `Ctrl+-` / `Ctrl+0` with toolbar zoom badge; active loading spinner on tabs.
+- **Downloads & DevTools:** Built-in download status pill and `F12` / `Ctrl+Shift+I` Developer Tools support.
 
 ---
 
@@ -48,13 +50,20 @@ Injected via `with_initialization_script_for_main_only(..., false)` into every m
 | Shortcut | Action |
 |---|---|
 | `Ctrl+T` | Open new tab |
+| `Ctrl+Shift+T` | Reopen recently closed tab |
+| `Ctrl+Shift+N` | Open new Incognito window |
 | `Ctrl+W` | Close active tab |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Cycle next / previous tab |
+| `Ctrl+1` .. `Ctrl+9` | Switch to tab 1..9 (9 = last tab) |
 | `Ctrl+L` | Focus address bar |
-| `Ctrl+R` / `F5` | Reload active tab |
+| `Ctrl+F` | Find in page |
+| `Ctrl+H` | Open History (`velo://history`) |
 | `Ctrl+D` | Bookmark current site |
-| `Alt+S` | Hibernate all background tabs immediately (instant RAM free) |
+| `Ctrl+R` / `F5` | Reload active tab |
+| `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | Zoom In / Zoom Out / Reset Zoom |
+| `Alt+S` | Hibernate all background tabs immediately |
 | `Alt+Left` / `Alt+Right` | Navigate Back / Forward |
+| `F11` / `F12` (`Ctrl+Shift+I`) | Fullscreen / Toggle DevTools |
 
 ---
 
@@ -63,22 +72,21 @@ Injected via `with_initialization_script_for_main_only(..., false)` into every m
 ```text
 tpt-browser/
 ├── Cargo.toml
+├── build.rs              # Windows icon & version resource embedding
 ├── README.md
-├── docs/superpowers/
-│   ├── specs/2026-11-12-velo-browser-design.md
-│   └── plans/2026-11-12-velo-browser.md
 └── src/
     ├── lib.rs            # Library root exporting core browser modules
-    ├── main.rs           # tao + wry multi-WebView desktop application & IPC event loop
+    ├── main.rs           # tao + wry multi-window/multi-WebView app, WebView2 hooks & IPC loop
     ├── url_cleaner.rs    # Smart URL/search resolver & tracking query parameter stripper
     ├── adblock.rs        # TPT Shield domain/pattern blocker & pre-document JS/CSS injector
     ├── privacy.rs        # Session-seeded FingerprintGuard & global shortcut forwarder
-    ├── storage.rs        # Persistent bookmarks & per-site Shield settings (state.json)
-    ├── tab_manager.rs    # Tab lifecycle & Zero-RAM auto/manual hibernation state machine
+    ├── storage.rs        # Persistent bookmarks, history, session tabs & Shield settings
+    ├── tab_manager.rs    # Tab lifecycle, closed-tab stack, zoom/loading state & hibernation
     └── ui/
         ├── mod.rs        # UI state synchronization payload builder
-        ├── chrome.html   # 96px dark-mode top bar (tabs, nav, address, Shield, bookmarks)
-        └── newtab.html   # Zero-network local New Tab dashboard with live privacy/RAM stats
+        ├── chrome.html   # Top chrome bar (tabs, nav, find bar, zoom, downloads, Incognito)
+        ├── newtab.html   # Zero-network local New Tab dashboard with live privacy/RAM stats
+        └── history.html  # Local searchable History manager & auto-delete settings
 ```
 
 ---
@@ -87,14 +95,14 @@ tpt-browser/
 
 ### Prerequisites
 - Windows 10 / 11 (includes Microsoft Edge WebView2 Runtime)
-- Rust toolchain (`cargo` / `rustc`, compatible with `x86_64-pc-windows-gnu` or `x86_64-pc-windows-msvc`)
+- Rust toolchain (`cargo` / `rustc`)
 
 ### Run Unit Tests
 ```bash
-cargo test
+cargo test --release
 ```
 
-### Build Optimized Release Binary (`< 2 MB`)
+### Build Optimized Release Binary
 ```bash
 cargo build --release
 ```

@@ -6,10 +6,11 @@ description = "Lightweight, fast, low-RAM, and privacy-focused desktop web brows
 license = "MIT"
 
 [dependencies]
-tao = { version = "0.30", features = ["rwh_06"] }
-wry = "0.47"
-webview2-com = "0.33"
-windows-core = "0.58"
+tao = { version = "0.37", features = ["rwh_06"] }
+wry = { version = "0.57", features = ["devtools"] }
+webview2-com = "0.39"
+windows = { version = "0.62", features = ["Win32_System_Com"] }
+windows-core = "0.62"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 url = "2.5"

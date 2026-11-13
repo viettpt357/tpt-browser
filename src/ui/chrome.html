@@ -51,6 +51,44 @@
     animation-play-state: paused !important;
     transition: none !important;
   }
+  body.incognito {
+    --bg-titlebar: #191326;
+    --bg-toolbar: #241c36;
+    --bg-bookmarks: #1e172c;
+    --bg-tab-hover: #2d2344;
+    --bg-tab-active: #372b52;
+    --bg-input: #171224;
+  }
+  .incognito-pill {
+    display: none;
+    align-items: center;
+    gap: 4px;
+    align-self: center;
+    margin: 0 6px;
+    padding: 2px 9px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    background: rgba(167, 139, 250, 0.2);
+    border: 1px solid rgba(167, 139, 250, 0.45);
+    color: #ddd6fe;
+    flex-shrink: 0;
+  }
+  body.incognito .incognito-pill {
+    display: inline-flex;
+  }
+  @keyframes velo-spin {
+    to { transform: rotate(360deg); }
+  }
+  .tab-spinner {
+    width: 13px;
+    height: 13px;
+    border: 2px solid rgba(56, 189, 248, 0.25);
+    border-top-color: var(--accent);
+    border-radius: 50%;
+    animation: velo-spin 0.7s linear infinite;
+    flex-shrink: 0;
+  }
 
   /* Row 1: Merged Titlebar + Tab Strip (36px) */
   .title-tab-bar {
@@ -363,6 +401,93 @@
   .star-btn.active {
     color: #fbbf24;
   }
+  .address-icon.secure { color: #10b981; }
+  .address-icon.warn { color: #f59e0b; }
+  .address-icon.internal { color: #38bdf8; }
+  .zoom-btn {
+    display: none;
+    font-size: 11px;
+    font-weight: 600;
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    background: rgba(255, 255, 255, 0.06);
+    border-radius: 999px;
+    padding: 0 8px;
+  }
+  .zoom-btn.visible {
+    display: inline-flex;
+  }
+  .download-pill {
+    display: none;
+    align-items: center;
+    gap: 5px;
+    height: 24px;
+    max-width: 210px;
+    padding: 0 8px;
+    border-radius: 999px;
+    background: rgba(56, 189, 248, 0.14);
+    border: 1px solid rgba(56, 189, 248, 0.35);
+    color: #bae6fd;
+    font-size: 11px;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  .download-pill.visible {
+    display: inline-flex;
+  }
+  .download-pill-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .download-pill-close {
+    background: transparent;
+    border: none;
+    color: inherit;
+    cursor: pointer;
+    font-size: 12px;
+    line-height: 1;
+    opacity: 0.75;
+  }
+  .download-pill-close:hover { opacity: 1; }
+  .find-bar {
+    display: none;
+    align-items: center;
+    gap: 4px;
+    background: #14161a;
+    border: 1px solid var(--accent);
+    border-radius: 999px;
+    height: 28px;
+    padding: 0 8px;
+    flex-shrink: 0;
+  }
+  .find-bar.open {
+    display: inline-flex;
+  }
+  .find-bar input {
+    width: 145px;
+    background: transparent;
+    border: none;
+    outline: none;
+    color: var(--text);
+    font-size: 12px;
+    user-select: text;
+  }
+  .find-btn {
+    background: transparent;
+    border: none;
+    color: var(--text-dim);
+    cursor: pointer;
+    font-size: 11px;
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .find-btn:hover {
+    background: rgba(255, 255, 255, 0.12);
+    color: #fff;
+  }
 
   /* Row 3: Compact Bookmarks Bar (22px) */
   .bookmarks-bar {
@@ -404,6 +529,7 @@
   <div class="title-tab-bar" id="title-tab-bar">
     <div class="tab-strip" id="tab-strip"></div>
     <div class="tab-drag-spacer" id="tab-drag-spacer"></div>
+    <div class="incognito-pill" id="incognito-pill">🕵️ Incognito</div>
     <div class="window-controls">
       <button class="win-btn" id="btn-win-min" title="Minimize">&#x2500;</button>
       <button class="win-btn" id="btn-win-max" title="Maximize / Restore">&#x25A1;</button>
@@ -418,8 +544,22 @@
     <button class="icon-btn star-btn" id="btn-bookmark" title="Bookmark this site (Ctrl+D)">☆</button>
 
     <div class="address-wrap">
-      <span class="address-icon">&#x2699;</span>
+      <span class="address-icon" id="addr-scheme-icon">&#x2699;</span>
       <input id="address-input" type="text" spellcheck="false" placeholder="Search Google or type a URL..." />
+    </div>
+
+    <div class="find-bar" id="find-bar">
+      <input id="find-input" type="text" spellcheck="false" placeholder="Find in page..." />
+      <button class="find-btn" id="btn-find-prev" title="Previous match (Shift+Enter)">▲</button>
+      <button class="find-btn" id="btn-find-next" title="Next match (Enter)">▼</button>
+      <button class="find-btn" id="btn-find-close" title="Close find bar (Esc)">✕</button>
+    </div>
+
+    <button class="icon-btn zoom-btn" id="btn-zoom" title="Reset zoom to 100% (Ctrl+0)">100%</button>
+
+    <div class="download-pill" id="download-pill">
+      <span class="download-pill-text" id="download-pill-text"></span>
+      <button class="download-pill-close" id="btn-download-dismiss" title="Dismiss">×</button>
     </div>
 
     <button class="icon-btn shield-btn" id="btn-shield" title="Click to toggle TPT Shield for this site">
@@ -431,6 +571,7 @@
     </button>
 
     <button class="icon-btn" id="btn-history" title="Browsing History (Ctrl+H)">🕒</button>
+    <button class="icon-btn" id="btn-incognito" title="New Incognito Window (Ctrl+Shift+N)">🕵️</button>
   </div>
 
   <div class="bookmarks-bar" id="bookmarks-bar"></div>
@@ -442,14 +583,10 @@
     }
   }
 
-  function getFaviconUrl(rawUrl) {
-    if (!rawUrl || rawUrl.startsWith('velo://') || rawUrl === 'about:blank') return null;
-    try {
-      const parsed = new URL(rawUrl);
-      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-        return `https://www.google.com/s2/favicons?domain=${encodeURIComponent(parsed.hostname)}&sz=32`;
-      }
-    } catch (_) {}
+  function sanitizeFaviconDataUrl(dataUrl) {
+    if (typeof dataUrl === 'string' && dataUrl.startsWith('data:image/png;base64,')) {
+      return dataUrl;
+    }
     return null;
   }
 
@@ -477,7 +614,41 @@
   document.getElementById('btn-shield').addEventListener('click', () => postIpc({ kind: 'toggle_shield' }));
   document.getElementById('btn-sleep-all').addEventListener('click', () => postIpc({ kind: 'sleep_background' }));
   document.getElementById('btn-history').addEventListener('click', () => postIpc({ kind: 'open_history' }));
+  document.getElementById('btn-incognito').addEventListener('click', () => postIpc({ kind: 'new_incognito_window' }));
   document.getElementById('btn-bookmark').addEventListener('click', () => postIpc({ kind: 'toggle_bookmark' }));
+  document.getElementById('btn-zoom').addEventListener('click', () => postIpc({ kind: 'zoom_reset' }));
+  document.getElementById('btn-download-dismiss').addEventListener('click', () => postIpc({ kind: 'dismiss_download' }));
+
+  const findBar = document.getElementById('find-bar');
+  const findInput = document.getElementById('find-input');
+  let findFocused = false;
+  findInput.addEventListener('focus', () => { findFocused = true; });
+  findInput.addEventListener('blur', () => { findFocused = false; });
+  function runFind(forward) {
+    const q = findInput.value || '';
+    if (q) postIpc({ kind: 'find_in_page', query: q, forward });
+  }
+  findInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      runFind(!e.shiftKey);
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      findBar.classList.remove('open');
+    }
+  });
+  document.getElementById('btn-find-prev').addEventListener('click', () => runFind(false));
+  document.getElementById('btn-find-next').addEventListener('click', () => runFind(true));
+  document.getElementById('btn-find-close').addEventListener('click', () => {
+    findBar.classList.remove('open');
+  });
+  window.__veloToggleFind = function() {
+    findBar.classList.toggle('open');
+    if (findBar.classList.contains('open')) {
+      findInput.focus();
+      findInput.select();
+    }
+  };
 
   document.getElementById('btn-win-min').addEventListener('click', () => postIpc({ kind: 'window_minimize' }));
   document.getElementById('btn-win-max').addEventListener('click', () => postIpc({ kind: 'window_maximize' }));
@@ -565,10 +736,48 @@
 
   window.__veloUpdateChrome = function(state) {
     if (!state) return;
+    document.body.classList.toggle('incognito', Boolean(state.is_incognito));
 
-    // 1. Address bar
+    // 1. Address bar & protocol indicator
+    const activeUrl = state.active_url || '';
     if (!addressFocused) {
-      addressInput.value = state.active_url === 'velo://newtab' ? '' : (state.active_url || '');
+      addressInput.value = activeUrl === 'velo://newtab' ? '' : activeUrl;
+    }
+    const schemeIcon = document.getElementById('addr-scheme-icon');
+    if (schemeIcon) {
+      schemeIcon.className = 'address-icon';
+      if (activeUrl.startsWith('https://')) {
+        schemeIcon.textContent = '🔒';
+        schemeIcon.classList.add('secure');
+        schemeIcon.title = 'HTTPS Secure Connection';
+      } else if (activeUrl.startsWith('http://')) {
+        schemeIcon.textContent = '⚠';
+        schemeIcon.classList.add('warn');
+        schemeIcon.title = 'Not Encrypted (HTTP)';
+      } else {
+        schemeIcon.textContent = '⚡';
+        schemeIcon.classList.add('internal');
+        schemeIcon.title = 'Internal Browser Page';
+      }
+    }
+
+    const zoomBtn = document.getElementById('btn-zoom');
+    const zoomPct = state.active_zoom_percent || 100;
+    if (zoomBtn) {
+      zoomBtn.textContent = `${zoomPct}%`;
+      zoomBtn.classList.toggle('visible', zoomPct !== 100);
+    }
+
+    const dlPill = document.getElementById('download-pill');
+    const dlText = document.getElementById('download-pill-text');
+    if (dlPill && dlText) {
+      if (state.download_status) {
+        dlText.textContent = state.download_status;
+        dlPill.title = state.download_status;
+        dlPill.classList.add('visible');
+      } else {
+        dlPill.classList.remove('visible');
+      }
     }
 
     // 2. Shield button
@@ -598,7 +807,7 @@
 
     // 5. Render Tabs only when tab strip data actually changes (avoid wiping DOM on adblock ticks or mid-drag)
     const tabs = state.tabs || [];
-    const tabsSig = tabs.map((t) => `${t.id}|${t.title}|${t.url}|${t.active ? 1 : 0}|${t.hibernated ? 1 : 0}|${t.pinned ? 1 : 0}`).join(';');
+    const tabsSig = `${state.is_incognito ? 1 : 0}::` + tabs.map((t) => `${t.id}|${t.title}|${t.url}|${t.active ? 1 : 0}|${t.hibernated ? 1 : 0}|${t.pinned ? 1 : 0}|${t.loading ? 1 : 0}|${t.favicon_data_url || ''}`).join(';');
     if (dragState) {
       pendingChromeState = state;
     } else if (tabsSig !== lastTabsSig) {
@@ -647,8 +856,12 @@
           }
         });
 
-      const favUrl = getFaviconUrl(tab.url);
-      if (favUrl) {
+      const favUrl = sanitizeFaviconDataUrl(tab.favicon_data_url);
+      if (tab.loading) {
+        const spin = document.createElement('span');
+        spin.className = 'tab-spinner';
+        el.appendChild(spin);
+      } else if (favUrl) {
         const fav = document.createElement('img');
         fav.className = 'tab-favicon';
         fav.src = favUrl;
@@ -658,7 +871,7 @@
       } else {
         const fallback = document.createElement('span');
         fallback.className = 'tab-favicon-fallback';
-        fallback.textContent = '🌐';
+        fallback.textContent = state.is_incognito ? '🕵️' : '🌐';
         el.appendChild(fallback);
       }
 
@@ -763,11 +976,19 @@
       postIpc({ kind: 'shortcut', action });
     };
     if (e.ctrlKey && !e.altKey) {
-      if (key === 't' || code === 'KeyT') fire('new_tab');
+      if ((key === 't' || code === 'KeyT') && e.shiftKey) fire('reopen_closed_tab');
+      else if (key === 't' || code === 'KeyT') fire('new_tab');
+      else if ((key === 'n' || code === 'KeyN') && e.shiftKey) fire('new_incognito_window');
       else if (key === 'w' || code === 'KeyW') fire('close_tab');
       else if (key === 'l' || code === 'KeyL') { e.preventDefault(); e.stopPropagation(); window.__veloFocusAddress(); }
+      else if (key === 'f' || code === 'KeyF') { e.preventDefault(); e.stopPropagation(); window.__veloToggleFind(); }
+      else if (key === 'h' || code === 'KeyH') fire('open_history');
       else if (key === 'r' || code === 'KeyR') fire('reload');
       else if (key === 'd' || code === 'KeyD') fire('toggle_bookmark');
+      else if (key === '0' || code === 'Digit0' || code === 'Numpad0') fire('zoom_reset');
+      else if (key === '=' || key === '+' || code === 'Equal' || code === 'NumpadAdd') fire('zoom_in');
+      else if (key === '-' || code === 'Minus' || code === 'NumpadSubtract') fire('zoom_out');
+      else if ((key === 'i' || code === 'KeyI') && e.shiftKey) fire('toggle_devtools');
       else if (e.key === 'Tab' || code === 'Tab') fire(e.shiftKey ? 'prev_tab' : 'next_tab');
       else if (!e.shiftKey && key >= '1' && key <= '9') fire('tab_' + key);
       else if (!e.shiftKey && /^Digit[1-9]$/.test(code)) fire('tab_' + code.slice(5));
@@ -779,7 +1000,9 @@
       fire('reload');
     } else if (e.key === 'F11') {
       fire('toggle_fullscreen');
-    } else if (e.key === 'Escape' && !addressFocused) {
+    } else if (e.key === 'F12') {
+      fire('toggle_devtools');
+    } else if (e.key === 'Escape' && !addressFocused && !findFocused) {
       postIpc({ kind: 'shortcut', action: 'exit_fullscreen' });
     }
   }, true);
