@@ -151,7 +151,14 @@ impl BrowserState {
         let Ok(raw) = std::fs::read_to_string(path) else {
             return Self::default();
         };
-        let mut loaded: Self = serde_json::from_str(&raw).unwrap_or_default();
+        let mut loaded: Self = match serde_json::from_str(&raw) {
+            Ok(state) => state,
+            Err(_) => {
+                let corrupt_path = path.with_extension("json.corrupt");
+                let _ = std::fs::copy(path, &corrupt_path);
+                return Self::default();
+            }
+        };
         loaded.bookmarks.retain(|b| is_http_or_https(&b.url));
         loaded.history.retain(|h| is_http_or_https(&h.url));
         loaded.prune_expired_history(Self::now_unix());
@@ -179,13 +186,23 @@ impl BrowserState {
         }
         let json = serde_json::to_string_pretty(self)?;
         let tmp_path = path.with_extension("json.tmp");
-        if std::fs::write(&tmp_path, &json).is_ok() {
-            if std::fs::rename(&tmp_path, path).is_ok() {
-                return Ok(());
+        std::fs::write(&tmp_path, &json)?;
+        let mut last_err = None;
+        for attempt in 0..5 {
+            match std::fs::rename(&tmp_path, path) {
+                Ok(()) => return Ok(()),
+                Err(e) => {
+                    last_err = Some(e);
+                    if attempt < 4 {
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                }
             }
-            let _ = std::fs::remove_file(&tmp_path);
         }
-        std::fs::write(path, json)
+        let _ = std::fs::remove_file(&tmp_path);
+        Err(last_err.unwrap_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::Other, "atomic state rename failed")
+        }))
     }
 
     pub fn is_bookmarked(&self, url: &str) -> bool {
@@ -248,16 +265,11 @@ impl BrowserState {
         let _ = self.save();
     }
 
-    pub fn load_tabs(&self) -> Vec<String> {
+    pub fn load_tabs(&self) -> Vec<SavedTab> {
         self.saved_tabs
             .iter()
-            .filter_map(|t| {
-                if is_http_or_https(&t.url) {
-                    Some(t.url.clone())
-                } else {
-                    None
-                }
-            })
+            .filter(|t| is_http_or_https(&t.url))
+            .cloned()
             .collect()
     }
 
@@ -586,5 +598,42 @@ mod tests {
         assert!(state.download_dir.is_none());
         let _ = std::fs::remove_dir_all(&dl_dir);
         let _ = std::fs::remove_file(&temp_path);
+    }
+
+    #[test]
+    fn test_corrupt_state_backup_and_saved_tabs_preserve_pinned() {
+        let dir = std::env::temp_dir().join(format!("tpt_corrupt_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let state_path = dir.join("state.json");
+        let corrupt_path = dir.join("state.json.corrupt");
+
+        std::fs::write(&state_path, "{broken json").unwrap();
+        let recovered = BrowserState::load_from(&state_path);
+        assert_eq!(recovered.bookmarks, BrowserState::default().bookmarks);
+        assert_eq!(std::fs::read_to_string(&corrupt_path).unwrap(), "{broken json");
+
+        let mut st = BrowserState::default();
+        st.saved_tabs = vec![
+            SavedTab {
+                url: "https://example.com/a".to_string(),
+                title: "A".to_string(),
+                pinned: true,
+            },
+            SavedTab {
+                url: "velo://newtab".to_string(),
+                title: "New Tab".to_string(),
+                pinned: false,
+            },
+        ];
+        st.save_to(&state_path).unwrap();
+        let reloaded = BrowserState::load_from(&state_path);
+        let tabs = reloaded.load_tabs();
+        assert_eq!(tabs.len(), 1);
+        assert_eq!(tabs[0].url, "https://example.com/a");
+        assert_eq!(tabs[0].title, "A");
+        assert!(tabs[0].pinned);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

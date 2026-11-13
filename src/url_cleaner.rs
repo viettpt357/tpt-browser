@@ -176,7 +176,9 @@ pub fn resolve_input(input: &str) -> String {
         return DOWNLOADS_URL.to_string();
     }
 
-    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+    if trimmed.get(..7).is_some_and(|s| s.eq_ignore_ascii_case("http://"))
+        || trimmed.get(..8).is_some_and(|s| s.eq_ignore_ascii_case("https://"))
+    {
         if let Ok(parsed) = Url::parse(trimmed) {
             return clean_tracking_url(parsed.as_str());
         }
@@ -260,6 +262,14 @@ mod tests {
         assert_eq!(
             resolve_input("https://news.ycombinator.com/"),
             "https://news.ycombinator.com/"
+        );
+        assert_eq!(
+            resolve_input("HTTPS://github.com/"),
+            "https://github.com/"
+        );
+        assert_eq!(
+            resolve_input("Http://localhost:3000/test"),
+            "http://localhost:3000/test"
         );
     }
 

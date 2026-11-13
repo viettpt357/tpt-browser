@@ -135,6 +135,8 @@ pub struct UiSyncPayload {
     pub active_url: String,
     pub active_title: String,
     pub active_loading: bool,
+    pub active_can_go_back: bool,
+    pub active_can_go_forward: bool,
     pub active_zoom_percent: u32,
     pub active_tab_blocked: u64,
     pub total_session_blocked: u64,
@@ -207,7 +209,7 @@ pub fn build_ui_sync_payload(
     session_download_ids: Option<&HashSet<u64>>,
 ) -> UiSyncPayload {
     let active_url = tabs.active_tab().map(|t| t.url.as_str()).unwrap_or("");
-    let is_history_active = active_url.eq_ignore_ascii_case(HISTORY_URL);
+    let is_history_active = !is_incognito && active_url.eq_ignore_ascii_case(HISTORY_URL);
     let is_downloads_active = active_url.eq_ignore_ascii_case(DOWNLOADS_URL);
     build_sync_payload_inner(
         tabs,
@@ -241,6 +243,8 @@ fn build_sync_payload_inner(
         .map(|t| t.title.clone())
         .unwrap_or_else(|| "New Tab".to_string());
     let active_loading = active_tab.map(|t| t.loading).unwrap_or(false);
+    let active_can_go_back = active_tab.is_some_and(|t| t.can_go_back());
+    let active_can_go_forward = active_tab.is_some_and(|t| t.can_go_forward());
     let active_zoom_percent = active_tab
         .map(|t| (t.zoom_factor * 100.0).round() as u32)
         .unwrap_or(100);
@@ -277,6 +281,8 @@ fn build_sync_payload_inner(
         active_url,
         active_title,
         active_loading,
+        active_can_go_back,
+        active_can_go_forward,
         active_zoom_percent,
         active_tab_blocked,
         total_session_blocked: tabs.total_session_blocked(),
@@ -367,6 +373,12 @@ mod tests {
         assert!(nt_payload.history.is_empty());
         assert!(nt_payload.downloads.is_empty());
 
+        let incog_hist_id = sm.new_tab(HISTORY_URL);
+        assert_eq!(sm.active_tab_id(), incog_hist_id);
+        let incog_hist_payload =
+            build_ui_sync_payload(&sm, &state, true, &[], None, Some(&empty_session));
+        assert!(incog_hist_payload.history.is_empty());
+
         // Old completed downloads from previous sessions do NOT pop up in toolbar badge on startup
         let old_done = DownloadEntry {
             state: DownloadState::Completed,
@@ -405,11 +417,36 @@ mod tests {
         }
 
         assert!(NEWTAB_HTML.contains("__veloUpdateNewTab"));
-        assert!(NEWTAB_HTML.contains("Hibernate Background Tabs"));
         assert!(NEWTAB_HTML.contains("brand-mark"));
-        assert!(NEWTAB_HTML.contains("icon-downloads"));
+        assert!(NEWTAB_HTML.contains("icon-search"));
+        assert!(!NEWTAB_HTML.contains("quick-actions"));
+        assert!(!NEWTAB_HTML.contains("bookmarks-grid"));
+        assert!(!NEWTAB_HTML.contains("Alt+S"));
+        assert!(!NEWTAB_HTML.contains("Ctrl+H"));
+        assert!(!NEWTAB_HTML.contains("Ctrl+J"));
         assert!(!NEWTAB_HTML.contains("Ultra-Low RAM"));
         assert!(!NEWTAB_HTML.contains("Ads & Trackers Blocked"));
         assert!(HISTORY_HTML.contains("__veloUpdateNewTab"));
+    }
+
+    #[test]
+    fn test_ui_sync_payload_exposes_back_and_forward_flags() {
+        let mut sm = TabStateMachine::new();
+        let tab_id = sm.active_tab_id();
+        let state = BrowserState::default();
+
+        let initial = build_chrome_sync_payload(&sm, &state, false, &[], None, None);
+        assert!(!initial.active_can_go_back);
+        assert!(!initial.active_can_go_forward);
+
+        sm.navigate_to_url(tab_id, "https://example.com/");
+        let after_nav = build_chrome_sync_payload(&sm, &state, false, &[], None, None);
+        assert!(after_nav.active_can_go_back);
+        assert!(!after_nav.active_can_go_forward);
+
+        sm.pop_back_fallback(tab_id);
+        let after_back = build_chrome_sync_payload(&sm, &state, false, &[], None, None);
+        assert!(!after_back.active_can_go_back);
+        assert!(after_back.active_can_go_forward);
     }
 }

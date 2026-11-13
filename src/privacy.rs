@@ -44,36 +44,6 @@ impl FingerprintGuard {
         }} catch (_) {{}}
     }}
 
-    // Global Browser Keyboard Shortcut Forwarder & Title Observer
-    window.addEventListener('keydown', (e) => {{
-        if (!e.isTrusted) return;
-        const key = (e.key || '').toLowerCase();
-        const code = e.code || '';
-        const fire = (action) => {{
-            e.preventDefault();
-            e.stopPropagation();
-            postIpc({{ kind: 'shortcut', action }});
-        }};
-        if (e.ctrlKey && !e.altKey) {{
-            if (key === 't' || code === 'KeyT') fire('new_tab');
-            else if (key === 'w' || code === 'KeyW') fire('close_tab');
-            else if (key === 'l' || code === 'KeyL') fire('focus_address');
-            else if (key === 'r' || code === 'KeyR') fire('reload');
-            else if (key === 'd' || code === 'KeyD') fire('toggle_bookmark');
-            else if (e.key === 'Tab' || code === 'Tab') fire(e.shiftKey ? 'prev_tab' : 'next_tab');
-            else if (!e.shiftKey && key >= '1' && key <= '9') fire('tab_' + key);
-            else if (!e.shiftKey && /^Digit[1-9]$/.test(code)) fire('tab_' + code.slice(5));
-        }} else if (e.altKey && !e.ctrlKey) {{
-            if (key === 's' || code === 'KeyS') fire('sleep_background');
-            else if (e.key === 'ArrowLeft') fire('back');
-            else if (e.key === 'ArrowRight') fire('forward');
-        }} else if (e.key === 'F5') {{
-            fire('reload');
-        }} else if (e.key === 'F11') {{
-            fire('toggle_fullscreen');
-        }}
-    }}, true);
-
     const onFullscreenChange = () => {{
         const isFs = Boolean(document.fullscreenElement || document.webkitFullscreenElement);
         postIpc({{ kind: 'set_fullscreen', fullscreen: isFs }});
@@ -232,7 +202,7 @@ impl FingerprintGuard {
     const SEED_HI = {seed_hi} >>> 0;
 
     function prngByte(index) {{
-        let x = (SEED_LO ^ ((index * 0x9E3779B9) >>> 0) ^ SEED_HI) >>> 0;
+        let x = (SEED_LO ^ (Math.imul(index, 0x9E3779B9) >>> 0) ^ SEED_HI) >>> 0;
         x ^= x << 13;
         x ^= x >>> 17;
         x ^= x << 5;
@@ -259,7 +229,7 @@ impl FingerprintGuard {
 
         function cloneWithCanvasNoise(canvas) {{
             try {{
-                if (!canvas || canvas.width === 0 || canvas.height === 0) return canvas;
+                if (!canvas || canvas.width === 0 || canvas.height === 0 || !canvas.getContext('2d')) return canvas;
                 const clone = document.createElement('canvas');
                 clone.width = canvas.width;
                 clone.height = canvas.height;
@@ -329,12 +299,12 @@ impl FingerprintGuard {
         const uaMatch = /Chrome\/(\d+(?:\.\d+)*)/.exec(navigator.userAgent || '');
         const fullVer = uaMatch ? uaMatch[1] : '131.0.0.0';
         const major = fullVer.split('.')[0] || '131';
-        const cleanBrands = [
+        const getCleanBrands = () => [
             {{ brand: 'Chromium', version: major }},
             {{ brand: 'Not-A.Brand', version: '99' }},
             {{ brand: 'Google Chrome', version: major }}
         ];
-        const cleanFullVersionList = [
+        const getCleanFullVersionList = () => [
             {{ brand: 'Chromium', version: fullVer }},
             {{ brand: 'Not-A.Brand', version: '99.0.0.0' }},
             {{ brand: 'Google Chrome', version: fullVer }}
@@ -343,7 +313,7 @@ impl FingerprintGuard {
         const baseProto = origUAData ? Object.getPrototypeOf(origUAData) : Object.prototype;
         const cleanUAData = Object.create(baseProto || Object.prototype);
         Object.defineProperties(cleanUAData, {{
-            brands: {{ value: cleanBrands, enumerable: true, configurable: true }},
+            brands: {{ get: getCleanBrands, enumerable: true, configurable: true }},
             mobile: {{ value: false, enumerable: true, configurable: true }},
             platform: {{ value: 'Windows', enumerable: true, configurable: true }},
             toJSON: {{
@@ -351,7 +321,7 @@ impl FingerprintGuard {
                     origUAData && typeof origUAData.toJSON === 'function'
                         ? origUAData.toJSON
                         : function toJSON() {{}},
-                    () => ({{ brands: cleanBrands, mobile: false, platform: 'Windows' }}),
+                    () => ({{ brands: getCleanBrands(), mobile: false, platform: 'Windows' }}),
                     'toJSON'
                 ),
                 enumerable: false,
@@ -367,9 +337,9 @@ impl FingerprintGuard {
                         const all = {{
                             architecture: 'x86',
                             bitness: '64',
-                            brands: cleanBrands,
+                            brands: getCleanBrands(),
                             formFactors: ['Desktop'],
-                            fullVersionList: cleanFullVersionList,
+                            fullVersionList: getCleanFullVersionList(),
                             mobile: false,
                             model: '',
                             platform: 'Windows',
@@ -378,7 +348,7 @@ impl FingerprintGuard {
                             wow64: false
                         }};
                         const res = {{
-                            brands: cleanBrands,
+                            brands: getCleanBrands(),
                             mobile: false,
                             platform: 'Windows'
                         }};
@@ -463,10 +433,11 @@ mod tests {
         let script = FingerprintGuard::build_init_script(42);
         assert!(script.contains("delete window.chrome.webview"));
         assert!(script.contains("'ipc', '__TAURI__', '__TAURI_INTERNALS__'"));
-        assert!(script.contains("if (!e.isTrusted) return;"));
+        assert!(script.contains("Math.imul(index, 0x9E3779B9)"));
+        assert!(script.contains("!canvas.getContext('2d')"));
+        assert!(!script.contains("addEventListener('keydown'"));
         assert!(script.contains("open_background_tab"));
         assert!(script.contains("set_fullscreen"));
         assert!(script.contains("page_meta"));
-        assert!(script.contains("shortcut"));
     }
 }

@@ -387,6 +387,14 @@
     background: rgba(255, 255, 255, 0.08);
     color: var(--text);
   }
+  .icon-btn:disabled {
+    opacity: 0.34;
+    cursor: default;
+  }
+  .icon-btn:disabled:hover {
+    background: transparent;
+    color: var(--text-dim);
+  }
   .address-wrap {
     flex: 1;
     display: flex;
@@ -612,11 +620,6 @@
   }
 
   /* Row 3: Compact Bookmarks Bar (22px) */
-  .ui-svg {
-    display: block;
-    flex-shrink: 0;
-    pointer-events: none;
-  }
   .btn-star-active svg,
   .star-btn.active svg {
     fill: currentColor;
@@ -927,12 +930,42 @@
   let lastDownloadPillSig = '';
   let pendingChromeState = null;
 
-  window.addEventListener('mousemove', (e) => {
+  function finishTabDrag(cancelOnly) {
     if (!dragState) return;
+    const st = dragState;
+    dragState = null;
+    try {
+      if (st.wrapEl.hasPointerCapture && st.wrapEl.hasPointerCapture(st.pointerId)) {
+        st.wrapEl.releasePointerCapture(st.pointerId);
+      }
+    } catch (_) {}
+    st.wraps.forEach((w) => {
+      w.classList.remove('dragging', 'drag-shift');
+      w.style.transform = '';
+    });
+    if (!cancelOnly && st.active && st.targetIdx !== st.startIdx) {
+      postIpc({ kind: 'move_tab', id: st.tabId, to_index: st.targetIdx });
+    } else if (pendingChromeState) {
+      const next = pendingChromeState;
+      pendingChromeState = null;
+      window.__veloUpdateChrome(next);
+    }
+    pendingChromeState = null;
+  }
+
+  window.addEventListener('pointermove', (e) => {
+    if (!dragState || e.pointerId !== dragState.pointerId) return;
+    if ((e.buttons & 1) === 0) {
+      finishTabDrag(true);
+      return;
+    }
     const dx = e.clientX - dragState.startX;
     if (!dragState.active) {
       if (Math.abs(dx) <= 5) return;
       dragState.active = true;
+      try {
+        dragState.wrapEl.setPointerCapture(e.pointerId);
+      } catch (_) {}
       dragState.wrapEl.classList.add('dragging');
       dragState.wraps.forEach((w) => {
         if (w !== dragState.wrapEl) w.classList.add('drag-shift');
@@ -961,23 +994,17 @@
     });
   });
 
-  window.addEventListener('mouseup', () => {
-    if (!dragState) return;
-    const st = dragState;
-    dragState = null;
-    st.wraps.forEach((w) => {
-      w.classList.remove('dragging', 'drag-shift');
-      w.style.transform = '';
-    });
-    if (st.active && st.targetIdx !== st.startIdx) {
-      postIpc({ kind: 'move_tab', id: st.tabId, to_index: st.targetIdx });
-    } else if (pendingChromeState) {
-      const next = pendingChromeState;
-      pendingChromeState = null;
-      window.__veloUpdateChrome(next);
+  window.addEventListener('pointerup', (e) => {
+    if (dragState && e.pointerId === dragState.pointerId) {
+      finishTabDrag(false);
     }
-    pendingChromeState = null;
   });
+  window.addEventListener('pointercancel', (e) => {
+    if (dragState && e.pointerId === dragState.pointerId) {
+      finishTabDrag(true);
+    }
+  });
+  window.addEventListener('blur', () => finishTabDrag(true));
 
   window.__veloUpdateChrome = function(state) {
     if (!state) return;
@@ -1007,6 +1034,11 @@
       const useEl = schemeIcon.querySelector('use');
       if (useEl) useEl.setAttribute('href', `#${iconId}`);
     }
+
+    const backBtn = document.getElementById('btn-back');
+    if (backBtn) backBtn.disabled = !state.active_can_go_back;
+    const fwdBtn = document.getElementById('btn-forward');
+    if (fwdBtn) fwdBtn.disabled = !state.active_can_go_forward;
 
     const zoomBtn = document.getElementById('btn-zoom');
     const zoomPct = state.active_zoom_percent || 100;
@@ -1139,8 +1171,8 @@
 
         const el = document.createElement('div');
         el.className = 'tab' + (tab.active ? ' active' : '') + (tab.hibernated ? ' hibernated' : '');
-        // Switch tab immediately on mousedown (zero release delay) and support drag-to-reorder
-        wrap.addEventListener('mousedown', (e) => {
+        // Switch tab immediately on pointerdown (zero release delay) and support drag-to-reorder
+        wrap.addEventListener('pointerdown', (e) => {
           if (e.button === 1) {
             e.preventDefault();
             e.stopPropagation();
@@ -1155,6 +1187,7 @@
             const rects = wraps.map((w) => w.getBoundingClientRect());
             if (rects[idx]) {
               dragState = {
+                pointerId: e.pointerId,
                 tabId: tab.id,
                 startIdx: idx,
                 targetIdx: idx,

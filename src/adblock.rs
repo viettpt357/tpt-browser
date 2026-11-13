@@ -239,7 +239,8 @@ pub const BLOCKED_URL_PATTERNS: &[&str] = &[
     "/ads/",
     "/advertisement/",
     "/banner/",
-    "/track",
+    "/track.js",
+    "/tracking.js",
     "/telemetry",
     "/collect?",
     "/pixel?",
@@ -255,27 +256,36 @@ pub const BLOCKED_URL_PATTERNS: &[&str] = &[
 ];
 
 pub struct ShieldEngine {
-    domains: Vec<&'static str>,
+    domain_set: HashSet<&'static str>,
     patterns: Vec<&'static str>,
+}
+
+fn contains_ascii_ignore_case(haystack: &str, needle: &str) -> bool {
+    let n = needle.as_bytes();
+    !n.is_empty()
+        && haystack
+            .as_bytes()
+            .windows(n.len())
+            .any(|window| window.eq_ignore_ascii_case(n))
 }
 
 impl ShieldEngine {
     pub fn new() -> Self {
         Self {
-            domains: BLOCKED_DOMAINS.to_vec(),
+            domain_set: BLOCKED_DOMAINS.iter().copied().collect(),
             patterns: BLOCKED_URL_PATTERNS.to_vec(),
         }
     }
 
     pub fn host_matches_rule(host: &str, rule_domain: &str) -> bool {
-        let host = host.trim_end_matches('.').to_ascii_lowercase();
-        let rule = rule_domain.trim_end_matches('.').to_ascii_lowercase();
-        if host == rule {
+        let host = host.trim_end_matches('.');
+        let rule = rule_domain.trim_end_matches('.');
+        if host.eq_ignore_ascii_case(rule) {
             return true;
         }
         host.len() > rule.len()
-            && host.ends_with(&rule)
             && host.as_bytes()[host.len() - rule.len() - 1] == b'.'
+            && host[host.len() - rule.len()..].eq_ignore_ascii_case(rule)
     }
 
     pub fn is_host_disabled(page_host: Option<&str>, disabled_hosts: &HashSet<String>) -> bool {
@@ -285,6 +295,35 @@ impl ShieldEngine {
         disabled_hosts
             .iter()
             .any(|disabled| Self::host_matches_rule(host, disabled))
+    }
+
+    fn host_in_domain_set(&self, target_host: &str) -> bool {
+        let trimmed = target_host.trim_end_matches('.');
+        let mut stack_buf = [0u8; 256];
+        let owned: String;
+        let lower: &str = if !trimmed.bytes().any(|b| b.is_ascii_uppercase()) {
+            trimmed
+        } else if trimmed.len() <= stack_buf.len() {
+            let slice = &mut stack_buf[..trimmed.len()];
+            slice.copy_from_slice(trimmed.as_bytes());
+            slice.make_ascii_lowercase();
+            // Input started as valid UTF-8 and ASCII case-folding preserves UTF-8 validity.
+            std::str::from_utf8(slice).unwrap_or("")
+        } else {
+            owned = trimmed.to_ascii_lowercase();
+            &owned
+        };
+
+        let mut suffix = lower;
+        loop {
+            if self.domain_set.contains(suffix) {
+                return true;
+            }
+            let Some(dot) = suffix.find('.') else {
+                return false;
+            };
+            suffix = &suffix[dot + 1..];
+        }
     }
 
     pub fn should_block_url(
@@ -301,16 +340,13 @@ impl ShieldEngine {
             return false;
         };
 
-        if self
-            .domains
-            .iter()
-            .any(|&domain| Self::host_matches_rule(&target_host, domain))
-        {
+        if self.host_in_domain_set(&target_host) {
             return true;
         }
 
-        let lower_url = raw_url.to_ascii_lowercase();
-        self.patterns.iter().any(|&pat| lower_url.contains(pat))
+        self.patterns
+            .iter()
+            .any(|&pat| contains_ascii_ignore_case(raw_url, pat))
     }
 
     pub fn build_shield_script(&self, shield_enabled: bool) -> String {
@@ -377,10 +413,15 @@ impl ShieldEngine {
         } catch (_) {}
     }
 
+    const isYouTube = /(^|\.)youtube\.com$/i.test(host);
+
     function sweepAdNodes() {
         try {
             injectCosmeticCss();
-            // Auto-skip & fast-forward video ads if present
+            if (!isYouTube || document.hidden) return;
+            // Fast live HTMLCollection check avoids expensive full-DOM selector scans on every mutation
+            const adContainers = document.getElementsByClassName('ad-showing');
+            if (!adContainers || adContainers.length === 0) return;
             const adPlayer = document.querySelector('.html5-video-player.ad-showing video');
             if (adPlayer && Number.isFinite(adPlayer.duration) && adPlayer.duration > 0) {
                 adPlayer.muted = true;
@@ -400,25 +441,29 @@ impl ShieldEngine {
     } else {
         sweepAdNodes();
     }
+    window.addEventListener('load', injectCosmeticCss, { once: true });
 
-    let sweepScheduled = false;
-    const observer = new MutationObserver(() => {
-        if (sweepScheduled) return;
-        sweepScheduled = true;
-        setTimeout(() => {
-            sweepScheduled = false;
-            sweepAdNodes();
-        }, 120);
-    });
-    const startObserver = () => {
-        if (document.documentElement) {
-            injectCosmeticCss();
-            observer.observe(document.documentElement, { childList: true, subtree: true });
-        } else {
-            setTimeout(startObserver, 25);
-        }
-    };
-    startObserver();
+    if (isYouTube) {
+        let sweepScheduled = false;
+        const observer = new MutationObserver(() => {
+            if (sweepScheduled || document.hidden) return;
+            if (!document.getElementsByClassName('ad-showing').length) return;
+            sweepScheduled = true;
+            setTimeout(() => {
+                sweepScheduled = false;
+                sweepAdNodes();
+            }, 350);
+        });
+        const startObserver = () => {
+            if (document.documentElement) {
+                injectCosmeticCss();
+                observer.observe(document.documentElement, { childList: true, subtree: true });
+            } else {
+                setTimeout(startObserver, 50);
+            }
+        };
+        startObserver();
+    }
 })();"#
         .to_string()
     }
@@ -597,6 +642,8 @@ mod tests {
         let script = engine.build_shield_script(true);
         assert!(script.contains(".yt-spec-button-shape-next--ad-skip"));
         assert!(!script.contains(". yt-spec-button-shape-next--ad-skip"));
+        assert!(script.contains("getElementsByClassName('ad-showing')"));
+        assert!(script.contains("document.hidden"));
     }
 
     #[test]
@@ -613,5 +660,42 @@ mod tests {
             Some("en.wikipedia.org"),
             &disabled
         ));
+    }
+
+    #[test]
+    fn test_legitimate_track_paths_not_blocked_while_track_js_is() {
+        let engine = ShieldEngine::new();
+        let disabled = HashSet::new();
+        assert!(!engine.should_block_url(
+            "https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT",
+            Some("open.spotify.com"),
+            &disabled
+        ));
+        assert!(!engine.should_block_url(
+            "https://www.ups.com/track?tracknum=1Z999",
+            Some("www.ups.com"),
+            &disabled
+        ));
+        assert!(engine.should_block_url(
+            "https://cdn.example.com/track.js?v=1",
+            Some("example.com"),
+            &disabled
+        ));
+        assert!(engine.should_block_url(
+            "https://Sub.DoubleClick.NET/pagead/view",
+            Some("example.com"),
+            &disabled
+        ));
+    }
+
+    #[test]
+    fn test_blocklist_constants_are_lowercase_ascii() {
+        for &d in BLOCKED_DOMAINS {
+            assert!(!d.ends_with('.'), "domain should not end with dot: {d}");
+            assert!(!d.bytes().any(|b| b.is_ascii_uppercase()), "domain must be lowercase: {d}");
+        }
+        for &p in BLOCKED_URL_PATTERNS {
+            assert!(!p.bytes().any(|b| b.is_ascii_uppercase()), "pattern must be lowercase: {p}");
+        }
     }
 }
