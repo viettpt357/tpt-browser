@@ -1,8 +1,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use std::cell::RefCell;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock, RwLock};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::Deserialize;
@@ -15,15 +17,16 @@ use wry::{NewWindowResponse, PageLoadEvent, Rect, WebContext, WebView, WebViewBu
 
 use tpt_browser::adblock::ShieldEngine;
 use tpt_browser::privacy::FingerprintGuard;
-use tpt_browser::storage::{BrowserState, HistoryAutoDelete};
+use tpt_browser::storage::{BrowserState, DownloadEntry, DownloadState, HistoryAutoDelete};
 use tpt_browser::tab_manager::{TabStateMachine, IDLE_HIBERNATE_DURATION};
 use tpt_browser::ui::{
     build_chrome_sync_payload, build_ui_sync_payload, CHROME_COMPACT_HEIGHT, CHROME_HEIGHT,
-    CHROME_HTML, HISTORY_HTML, NEWTAB_HTML,
+    CHROME_HTML, DOWNLOADS_HTML, HISTORY_HTML, NEWTAB_HTML,
 };
 use tpt_browser::url_cleaner::{
     clean_tracking_url, extract_host, is_http_or_https, is_internal_url,
-    is_privileged_internal_url, is_safe_navigation_url, resolve_input, HISTORY_URL, NEWTAB_URL,
+    is_privileged_internal_url, is_safe_navigation_url, resolve_input, DOWNLOADS_URL, HISTORY_URL,
+    NEWTAB_URL,
 };
 
 #[cfg(target_os = "windows")]
@@ -620,6 +623,409 @@ fn install_favicon_listener(
 ) {
 }
 
+static NEXT_DOWNLOAD_ID: AtomicU64 = AtomicU64::new(1);
+
+fn format_interrupt_reason_code(code: i32) -> &'static str {
+    match code {
+        2 => "File access denied",
+        3 => "Disk full",
+        4 => "Path too long",
+        5 => "File too large",
+        6 => "Blocked as malicious",
+        8 => "Blocked by policy",
+        12 => "Network failed",
+        13 => "Network timed out",
+        14 => "Network disconnected",
+        15 => "Server unavailable",
+        20 => "Unauthorized",
+        21 => "Certificate error",
+        22 => "Server forbidden",
+        27 => "Interrupted by shutdown",
+        _ => "Download interrupted",
+    }
+}
+
+struct DownloadProgressTracker {
+    id: u64,
+    url: String,
+    path: String,
+    filename: String,
+    started_at_unix: u64,
+    last_emit_at: Instant,
+    last_emit_bytes: u64,
+    last_emit_pct: i64,
+    smoothed_speed: u64,
+}
+
+#[cfg(target_os = "windows")]
+thread_local! {
+    static DOWNLOAD_OPS: RefCell<
+        HashMap<u64, (WindowId, webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2DownloadOperation)>,
+    > = RefCell::new(HashMap::new());
+}
+
+#[cfg(target_os = "windows")]
+fn snapshot_download_entry(
+    op: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2DownloadOperation,
+    tracker: &mut DownloadProgressTracker,
+    force_emit: bool,
+) -> Option<DownloadEntry> {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON, COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_CANCELED,
+        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_PAUSED, COREWEBVIEW2_DOWNLOAD_STATE,
+        COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED, COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS,
+        COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED,
+    };
+    use windows_core::BOOL;
+
+    let mut raw_bytes: i64 = 0;
+    let mut raw_total: i64 = -1;
+    let mut raw_state = COREWEBVIEW2_DOWNLOAD_STATE::default();
+    let mut raw_reason = COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON::default();
+    let mut raw_can_resume = BOOL::default();
+
+    unsafe {
+        let _ = op.BytesReceived(&mut raw_bytes);
+        let _ = op.TotalBytesToReceive(&mut raw_total);
+        let _ = op.State(&mut raw_state);
+        let _ = op.InterruptReason(&mut raw_reason);
+        let _ = op.CanResume(&mut raw_can_resume);
+    }
+
+    let bytes_received = raw_bytes.max(0) as u64;
+    let (state, error) = match raw_state {
+        s if s == COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS => (DownloadState::InProgress, None),
+        s if s == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED => (DownloadState::Completed, None),
+        s if s == COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED => {
+            if raw_reason == COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_PAUSED {
+                (DownloadState::Paused, None)
+            } else if raw_reason == COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_CANCELED {
+                (DownloadState::Canceled, None)
+            } else {
+                (
+                    DownloadState::Interrupted,
+                    Some(format_interrupt_reason_code(raw_reason.0).to_string()),
+                )
+            }
+        }
+        _ => (DownloadState::Interrupted, Some("Download interrupted".to_string())),
+    };
+
+    let now = Instant::now();
+    let pct = if raw_total > 0 {
+        ((bytes_received as i128 * 100) / raw_total as i128).clamp(0, 100) as i64
+    } else {
+        -1
+    };
+
+    if !force_emit && state == DownloadState::InProgress {
+        let elapsed = now.saturating_duration_since(tracker.last_emit_at);
+        let pct_delta = if pct >= 0 && tracker.last_emit_pct >= 0 {
+            pct - tracker.last_emit_pct
+        } else {
+            0
+        };
+        if elapsed < Duration::from_millis(150) && pct_delta < 2 {
+            return None;
+        }
+    }
+
+    let speed_bytes_per_sec = if state == DownloadState::InProgress {
+        let elapsed_secs = now.saturating_duration_since(tracker.last_emit_at).as_secs_f64();
+        let delta = bytes_received.saturating_sub(tracker.last_emit_bytes);
+        if elapsed_secs >= 0.05 && delta > 0 {
+            let inst = (delta as f64 / elapsed_secs) as u64;
+            let smoothed = if tracker.smoothed_speed == 0 {
+                inst
+            } else {
+                (tracker.smoothed_speed * 3 + inst) / 4
+            };
+            tracker.smoothed_speed = smoothed;
+            smoothed
+        } else {
+            tracker.smoothed_speed
+        }
+    } else {
+        tracker.smoothed_speed = 0;
+        0
+    };
+
+    tracker.last_emit_at = now;
+    tracker.last_emit_bytes = bytes_received;
+    tracker.last_emit_pct = pct;
+
+    Some(DownloadEntry {
+        id: tracker.id,
+        filename: tracker.filename.clone(),
+        url: tracker.url.clone(),
+        path: tracker.path.clone(),
+        state,
+        bytes_received,
+        total_bytes: raw_total,
+        speed_bytes_per_sec,
+        can_resume: raw_can_resume.as_bool(),
+        error,
+        started_at_unix: tracker.started_at_unix,
+    })
+}
+
+#[cfg(target_os = "windows")]
+fn install_native_downloads(wv: &WebView, window_id: WindowId, proxy: EventLoopProxy<UserEvent>) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_4;
+    use webview2_com::{
+        take_pwstr, BytesReceivedChangedEventHandler, DownloadStartingEventHandler,
+        StateChangedEventHandler,
+    };
+    use windows_core::{Interface, PWSTR};
+    use wry::WebViewExtWindows;
+
+    let Ok(core) = (unsafe { wv.controller().CoreWebView2() }) else {
+        return;
+    };
+    let Ok(core4) = core.cast::<ICoreWebView2_4>() else {
+        return;
+    };
+
+    let mut token = Default::default();
+    let handler = DownloadStartingEventHandler::create(Box::new(move |_sender, args| {
+        let Some(args) = args else {
+            return Ok(());
+        };
+        unsafe {
+            let _ = args.SetHandled(true);
+        }
+        let Ok(op) = (unsafe { args.DownloadOperation() }) else {
+            return Ok(());
+        };
+
+        let mut path_raw = PWSTR::null();
+        let path_str = if unsafe { args.ResultFilePath(&mut path_raw) }.is_ok() && !path_raw.is_null() {
+            take_pwstr(path_raw)
+        } else {
+            let mut op_path = PWSTR::null();
+            if unsafe { op.ResultFilePath(&mut op_path) }.is_ok() && !op_path.is_null() {
+                take_pwstr(op_path)
+            } else {
+                String::new()
+            }
+        };
+
+        let mut uri_raw = PWSTR::null();
+        let raw_url = if unsafe { op.Uri(&mut uri_raw) }.is_ok() && !uri_raw.is_null() {
+            take_pwstr(uri_raw)
+        } else {
+            String::new()
+        };
+        let clean_url = raw_url
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(2048)
+            .collect::<String>();
+
+        let filename = Path::new(&path_str)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("download")
+            .to_string();
+
+        let id = NEXT_DOWNLOAD_ID.fetch_add(1, Ordering::Relaxed);
+        let tracker = Arc::new(Mutex::new(DownloadProgressTracker {
+            id,
+            url: clean_url,
+            path: path_str,
+            filename,
+            started_at_unix: BrowserState::now_unix(),
+            last_emit_at: Instant::now(),
+            last_emit_bytes: 0,
+            last_emit_pct: -1,
+            smoothed_speed: 0,
+        }));
+
+        DOWNLOAD_OPS.with(|ops| {
+            ops.borrow_mut().insert(id, (window_id, op.clone()));
+        });
+
+        let bytes_tracker = Arc::clone(&tracker);
+        let bytes_proxy = proxy.clone();
+        let mut bytes_token = Default::default();
+        let bytes_handler = BytesReceivedChangedEventHandler::create(Box::new(move |sender, _| {
+            let Some(op) = sender else {
+                return Ok(());
+            };
+            if let Ok(mut tr) = bytes_tracker.lock() {
+                if let Some(entry) = snapshot_download_entry(&op, &mut tr, false) {
+                    let _ = bytes_proxy.send_event(UserEvent::Window {
+                        window_id,
+                        kind: WindowEventKind::DownloadUpdated { entry },
+                    });
+                }
+            }
+            Ok(())
+        }));
+        let _ = unsafe { op.add_BytesReceivedChanged(&bytes_handler, &mut bytes_token) };
+
+        let state_tracker = Arc::clone(&tracker);
+        let state_proxy = proxy.clone();
+        let mut state_token = Default::default();
+        let state_handler = StateChangedEventHandler::create(Box::new(move |sender, _| {
+            let Some(op) = sender else {
+                return Ok(());
+            };
+            if let Ok(mut tr) = state_tracker.lock() {
+                if let Some(entry) = snapshot_download_entry(&op, &mut tr, true) {
+                    let is_terminal = matches!(
+                        entry.state,
+                        DownloadState::Completed | DownloadState::Canceled
+                    ) || (entry.state == DownloadState::Interrupted && !entry.can_resume);
+                    if is_terminal {
+                        DOWNLOAD_OPS.with(|ops| {
+                            ops.borrow_mut().remove(&tr.id);
+                        });
+                    }
+                    let _ = state_proxy.send_event(UserEvent::Window {
+                        window_id,
+                        kind: WindowEventKind::DownloadUpdated { entry },
+                    });
+                }
+            }
+            Ok(())
+        }));
+        let _ = unsafe { op.add_StateChanged(&state_handler, &mut state_token) };
+
+        if let Ok(mut tr) = tracker.lock() {
+            if let Some(entry) = snapshot_download_entry(&op, &mut tr, true) {
+                let _ = proxy.send_event(UserEvent::Window {
+                    window_id,
+                    kind: WindowEventKind::DownloadUpdated { entry },
+                });
+            }
+        }
+        Ok(())
+    }));
+    let _ = unsafe { core4.add_DownloadStarting(&handler, &mut token) };
+}
+
+#[cfg(not(target_os = "windows"))]
+fn install_native_downloads(_wv: &WebView, _window_id: WindowId, _proxy: EventLoopProxy<UserEvent>) {}
+
+#[cfg(target_os = "windows")]
+fn pause_download_op(id: u64) -> bool {
+    DOWNLOAD_OPS.with(|ops| {
+        ops.borrow()
+            .get(&id)
+            .is_some_and(|(_, op)| unsafe { op.Pause() }.is_ok())
+    })
+}
+
+#[cfg(not(target_os = "windows"))]
+fn pause_download_op(_id: u64) -> bool {
+    false
+}
+
+#[cfg(target_os = "windows")]
+fn resume_download_op(id: u64) -> bool {
+    DOWNLOAD_OPS.with(|ops| {
+        ops.borrow()
+            .get(&id)
+            .is_some_and(|(_, op)| unsafe { op.Resume() }.is_ok())
+    })
+}
+
+#[cfg(not(target_os = "windows"))]
+fn resume_download_op(_id: u64) -> bool {
+    false
+}
+
+#[cfg(target_os = "windows")]
+fn cancel_download_op(id: u64) -> bool {
+    DOWNLOAD_OPS.with(|ops| {
+        ops.borrow()
+            .get(&id)
+            .is_some_and(|(_, op)| unsafe { op.Cancel() }.is_ok())
+    })
+}
+
+#[cfg(not(target_os = "windows"))]
+fn cancel_download_op(_id: u64) -> bool {
+    false
+}
+
+#[cfg(target_os = "windows")]
+fn cleanup_window_download_ops(window_id: WindowId) {
+    DOWNLOAD_OPS.with(|ops| {
+        ops.borrow_mut().retain(|_, (wid, _)| *wid != window_id);
+    });
+}
+
+#[cfg(not(target_os = "windows"))]
+fn cleanup_window_download_ops(_window_id: WindowId) {}
+
+#[cfg(target_os = "windows")]
+fn shell_open_path(path: &Path) {
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    use windows_core::{w, HSTRING};
+
+    let Some(raw) = path.to_str() else {
+        return;
+    };
+    if raw.is_empty() || raw.chars().any(|c| c.is_control()) {
+        return;
+    }
+    let hpath = HSTRING::from(raw);
+    unsafe {
+        let _ = ShellExecuteW(None, w!("open"), &hpath, None, None, SW_SHOWNORMAL);
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn shell_open_path(_path: &Path) {}
+
+#[cfg(target_os = "windows")]
+fn reveal_file_in_explorer(path: &Path) {
+    use std::os::windows::process::CommandExt;
+
+    if !path.is_file() {
+        return;
+    }
+    let Some(raw) = path.to_str() else {
+        return;
+    };
+    if raw.contains('"') || raw.chars().any(|c| c.is_control()) {
+        return;
+    }
+    let _ = std::process::Command::new("explorer.exe")
+        .raw_arg(format!("/select,\"{raw}\""))
+        .spawn();
+}
+
+#[cfg(not(target_os = "windows"))]
+fn reveal_file_in_explorer(_path: &Path) {}
+
+#[cfg(target_os = "windows")]
+fn user_downloads_dir() -> Option<PathBuf> {
+    use windows::Win32::UI::Shell::{FOLDERID_Downloads, SHGetKnownFolderPath, KNOWN_FOLDER_FLAG};
+
+    if let Ok(pwstr) = unsafe { SHGetKnownFolderPath(&FOLDERID_Downloads, KNOWN_FOLDER_FLAG(0), None) }
+    {
+        if !pwstr.is_null() {
+            let p = PathBuf::from(webview2_com::take_pwstr(pwstr));
+            if p.is_dir() {
+                return Some(p);
+            }
+        }
+    }
+    std::env::var_os("USERPROFILE")
+        .map(|home| PathBuf::from(home).join("Downloads"))
+        .filter(|p| p.is_dir())
+}
+
+#[cfg(not(target_os = "windows"))]
+fn user_downloads_dir() -> Option<PathBuf> {
+    None
+}
+
 fn match_browser_shortcut(vk: u32, ctrl: bool, alt: bool, shift: bool) -> Option<&'static str> {
     if ctrl && !alt {
         match vk {
@@ -632,6 +1038,7 @@ fn match_browser_shortcut(vk: u32, ctrl: bool, alt: bool, shift: bool) -> Option
             0x52 => Some("reload"),                     // Ctrl+R
             0x44 => Some("toggle_bookmark"),            // Ctrl+D
             0x48 => Some("open_history"),               // Ctrl+H
+            0x4A if !shift => Some("open_downloads"),   // Ctrl+J
             0x49 if shift => Some("toggle_devtools"),   // Ctrl+Shift+I
             0x30 | 0x60 => Some("zoom_reset"),          // Ctrl+0
             0xBB | 0x6B => Some("zoom_in"),             // Ctrl++
@@ -748,8 +1155,8 @@ enum WindowEventKind {
         tab_id: u64,
         data_url: Option<String>,
     },
-    DownloadStatus {
-        status: Option<String>,
+    DownloadUpdated {
+        entry: DownloadEntry,
     },
     OpenPopupInNewTab {
         url: String,
@@ -804,6 +1211,7 @@ pub enum IpcCommand {
     ToggleShield,
     ToggleBookmark,
     OpenHistory,
+    OpenDownloads,
     ClearHistory,
     DeleteHistoryItem {
         url: String,
@@ -811,6 +1219,26 @@ pub enum IpcCommand {
     SetHistoryAutoDelete {
         policy: HistoryAutoDelete,
     },
+    PauseDownload {
+        id: u64,
+    },
+    ResumeDownload {
+        id: u64,
+    },
+    CancelDownload {
+        id: u64,
+    },
+    OpenDownload {
+        id: u64,
+    },
+    RevealDownload {
+        id: u64,
+    },
+    OpenDownloadsFolder,
+    RemoveDownload {
+        id: u64,
+    },
+    ClearDownloads,
     FindInPage {
         query: String,
         #[serde(default = "default_find_forward")]
@@ -865,7 +1293,7 @@ pub fn is_ipc_command_allowed(
     match source_tab_id {
         // Trusted top chrome bar WebView can execute all UI commands
         None => true,
-        // Internal velo://newtab WebView can navigate, hibernate background tabs, manage history, and use shortcuts
+        // Internal velo://newtab, velo://history, and velo://downloads WebViews
         Some(_) if is_source_internal_tab => matches!(
             cmd,
             IpcCommand::NewtabReady
@@ -874,6 +1302,14 @@ pub fn is_ipc_command_allowed(
                 | IpcCommand::ClearHistory
                 | IpcCommand::DeleteHistoryItem { .. }
                 | IpcCommand::SetHistoryAutoDelete { .. }
+                | IpcCommand::PauseDownload { .. }
+                | IpcCommand::ResumeDownload { .. }
+                | IpcCommand::CancelDownload { .. }
+                | IpcCommand::OpenDownload { .. }
+                | IpcCommand::RevealDownload { .. }
+                | IpcCommand::OpenDownloadsFolder
+                | IpcCommand::RemoveDownload { .. }
+                | IpcCommand::ClearDownloads
                 | IpcCommand::Shortcut { .. }
                 | IpcCommand::PageMeta { .. }
         ),
@@ -1039,7 +1475,8 @@ struct BrowserController {
     session_seed: u64,
     is_fullscreen: bool,
     is_incognito: bool,
-    download_status: Option<String>,
+    incognito_downloads: Vec<DownloadEntry>,
+    dismissed_download_id: Option<u64>,
 }
 
 impl BrowserController {
@@ -1131,7 +1568,8 @@ impl BrowserController {
             session_seed: generate_session_seed(),
             is_fullscreen: false,
             is_incognito,
-            download_status: None,
+            incognito_downloads: Vec::new(),
+            dismissed_download_id: None,
         };
 
         let active_id = controller.tabs.active_tab_id();
@@ -1172,8 +1610,6 @@ impl BrowserController {
         let nav_proxy = self.proxy.clone();
         let popup_proxy = self.proxy.clone();
         let load_proxy = self.proxy.clone();
-        let dl_start_proxy = self.proxy.clone();
-        let dl_done_proxy = self.proxy.clone();
 
         let nav_shield = Arc::clone(&self.shield);
         let popup_shield = Arc::clone(&self.shield);
@@ -1216,36 +1652,6 @@ impl BrowserController {
                 let _ = load_proxy.send_event(UserEvent::Window {
                     window_id,
                     kind: WindowEventKind::PageLoadChanged { tab_id, loading },
-                });
-            })
-            .with_download_started_handler(move |_url, dest_path| {
-                let fname = dest_path
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("file")
-                    .to_string();
-                let _ = dl_start_proxy.send_event(UserEvent::Window {
-                    window_id,
-                    kind: WindowEventKind::DownloadStatus {
-                        status: Some(format!("Downloading {fname}")),
-                    },
-                });
-                true
-            })
-            .with_download_completed_handler(move |_url, path, succeeded| {
-                let status = if succeeded {
-                    let fname = path
-                        .as_deref()
-                        .and_then(|p| p.file_name())
-                        .and_then(|n| n.to_str())
-                        .unwrap_or("file");
-                    Some(format!("Downloaded {fname}"))
-                } else {
-                    Some("Download failed".to_string())
-                };
-                let _ = dl_done_proxy.send_event(UserEvent::Window {
-                    window_id,
-                    kind: WindowEventKind::DownloadStatus { status },
                 });
             })
             .with_navigation_handler(move |nav_url| {
@@ -1337,6 +1743,8 @@ impl BrowserController {
 
         if tab_info.url.eq_ignore_ascii_case(HISTORY_URL) {
             builder = builder.with_html(HISTORY_HTML);
+        } else if tab_info.url.eq_ignore_ascii_case(DOWNLOADS_URL) {
+            builder = builder.with_html(DOWNLOADS_HTML);
         } else if is_internal_tab {
             builder = builder.with_html(NEWTAB_HTML);
         } else {
@@ -1349,6 +1757,7 @@ impl BrowserController {
             configure_webview_client_hints(&wv);
             install_native_shortcuts(&wv, window_id, self.proxy.clone());
             install_favicon_listener(&wv, window_id, tab_id, self.proxy.clone());
+            install_native_downloads(&wv, window_id, self.proxy.clone());
             if (tab_info.zoom_factor - 1.0).abs() > f64::EPSILON {
                 let _ = wv.zoom(tab_info.zoom_factor);
             }
@@ -1567,12 +1976,12 @@ impl BrowserController {
         }
     }
 
-    fn open_history(&mut self) {
+    fn open_internal_page(&mut self, internal_url: &str) {
         if let Some(existing_id) = self
             .tabs
             .tabs()
             .iter()
-            .find(|t| t.url.eq_ignore_ascii_case(HISTORY_URL))
+            .find(|t| t.url.eq_ignore_ascii_case(internal_url))
             .map(|t| t.id)
         {
             self.activate_tab(existing_id);
@@ -1585,13 +1994,132 @@ impl BrowserController {
             .map(|t| t.url.eq_ignore_ascii_case(NEWTAB_URL))
             .unwrap_or(false);
         if on_newtab {
-            self.navigate_tab(active_id, HISTORY_URL);
+            self.navigate_tab(active_id, internal_url);
         } else {
-            let new_id = self.tabs.new_tab(HISTORY_URL);
+            let new_id = self.tabs.new_tab(internal_url);
             self.spawn_or_rebuild_tab_webview(new_id);
             self.update_visibility_and_bounds();
             self.focus_active_content();
             self.persist_session_tabs();
+            self.sync_ui();
+        }
+    }
+
+    fn open_history(&mut self) {
+        self.open_internal_page(HISTORY_URL);
+    }
+
+    fn open_downloads(&mut self) {
+        self.open_internal_page(DOWNLOADS_URL);
+    }
+
+    fn download_entry_by_id(&self, id: u64) -> Option<DownloadEntry> {
+        if self.is_incognito {
+            self.incognito_downloads.iter().find(|d| d.id == id).cloned()
+        } else {
+            self.state
+                .read()
+                .ok()
+                .and_then(|st| st.downloads.iter().find(|d| d.id == id).cloned())
+        }
+    }
+
+    fn upsert_download_entry(&mut self, entry: DownloadEntry, force_save: bool) {
+        let should_persist = force_save || !matches!(entry.state, DownloadState::InProgress);
+        if self.is_incognito {
+            let is_new = !self.incognito_downloads.iter().any(|d| d.id == entry.id);
+            if is_new {
+                self.dismissed_download_id = None;
+            }
+            BrowserState::upsert_download_in(&mut self.incognito_downloads, entry);
+        } else if let Ok(mut st) = self.state.write() {
+            let is_new = !st.downloads.iter().any(|d| d.id == entry.id);
+            if is_new {
+                self.dismissed_download_id = None;
+            }
+            st.upsert_download(entry);
+            if should_persist || is_new {
+                let _ = st.save();
+            }
+        }
+    }
+
+    fn open_download_by_id(&self, id: u64) {
+        let Some(entry) = self.download_entry_by_id(id) else {
+            return;
+        };
+        if entry.state != DownloadState::Completed || entry.path.is_empty() {
+            return;
+        }
+        let path = Path::new(&entry.path);
+        if path.is_file() {
+            shell_open_path(path);
+        }
+    }
+
+    fn reveal_download_by_id(&self, id: u64) {
+        let Some(entry) = self.download_entry_by_id(id) else {
+            return;
+        };
+        if entry.path.is_empty() {
+            return;
+        }
+        let path = Path::new(&entry.path);
+        if path.is_file() {
+            reveal_file_in_explorer(path);
+        } else if let Some(parent) = path.parent().filter(|p| p.is_dir()) {
+            shell_open_path(parent);
+        }
+    }
+
+    fn open_downloads_folder(&self) {
+        let dir_from_entry = if self.is_incognito {
+            self.incognito_downloads
+                .iter()
+                .find_map(|d| Path::new(&d.path).parent().filter(|p| p.is_dir()).map(Path::to_path_buf))
+        } else {
+            self.state.read().ok().and_then(|st| {
+                st.downloads
+                    .iter()
+                    .find_map(|d| Path::new(&d.path).parent().filter(|p| p.is_dir()).map(Path::to_path_buf))
+            })
+        };
+        if let Some(dir) = dir_from_entry.or_else(user_downloads_dir) {
+            shell_open_path(&dir);
+        }
+    }
+
+    fn remove_download_by_id(&mut self, id: u64) {
+        if let Some(entry) = self.download_entry_by_id(id) {
+            if matches!(entry.state, DownloadState::InProgress | DownloadState::Paused) {
+                let _ = cancel_download_op(id);
+            }
+        } else {
+            return;
+        }
+        if self.dismissed_download_id == Some(id) {
+            self.dismissed_download_id = None;
+        }
+        if self.is_incognito {
+            self.incognito_downloads.retain(|d| d.id != id);
+        } else if let Ok(mut st) = self.state.write() {
+            if st.remove_download(id) {
+                let _ = st.save();
+            }
+        }
+        self.sync_ui();
+    }
+
+    fn clear_finished_downloads(&mut self) {
+        if self.is_incognito {
+            self.incognito_downloads
+                .retain(|d| matches!(d.state, DownloadState::InProgress | DownloadState::Paused));
+            self.sync_ui();
+        } else if let Ok(mut st) = self.state.write() {
+            if st.clear_finished_downloads() {
+                let _ = st.save();
+            }
+            drop(st);
             self.sync_ui();
         }
     }
@@ -1768,6 +2296,7 @@ impl BrowserController {
             }
             "toggle_bookmark" => self.toggle_bookmark_for_active_site(),
             "open_history" => self.open_history(),
+            "open_downloads" => self.open_downloads(),
             "sleep_background" => self.sleep_background_tabs(),
             "toggle_fullscreen" => self.set_fullscreen(!self.is_fullscreen),
             "exit_fullscreen" => self.set_fullscreen(false),
@@ -1835,6 +2364,7 @@ impl BrowserController {
             IpcCommand::ToggleShield => self.toggle_shield_for_active_site(),
             IpcCommand::ToggleBookmark => self.toggle_bookmark_for_active_site(),
             IpcCommand::OpenHistory => self.open_history(),
+            IpcCommand::OpenDownloads => self.open_downloads(),
             IpcCommand::ClearHistory => {
                 if let Ok(mut st) = self.state.write() {
                     if st.clear_history() {
@@ -1858,6 +2388,34 @@ impl BrowserController {
                 }
                 self.sync_ui();
             }
+            IpcCommand::PauseDownload { id } => {
+                if self.download_entry_by_id(id).is_some() {
+                    let _ = pause_download_op(id);
+                }
+            }
+            IpcCommand::ResumeDownload { id } => {
+                if self.download_entry_by_id(id).is_some() {
+                    let _ = resume_download_op(id);
+                }
+            }
+            IpcCommand::CancelDownload { id } => {
+                if let Some(mut entry) = self.download_entry_by_id(id) {
+                    if !cancel_download_op(id)
+                        && matches!(entry.state, DownloadState::InProgress | DownloadState::Paused)
+                    {
+                        entry.state = DownloadState::Canceled;
+                        entry.can_resume = false;
+                        entry.speed_bytes_per_sec = 0;
+                        self.upsert_download_entry(entry, true);
+                        self.sync_ui();
+                    }
+                }
+            }
+            IpcCommand::OpenDownload { id } => self.open_download_by_id(id),
+            IpcCommand::RevealDownload { id } => self.reveal_download_by_id(id),
+            IpcCommand::OpenDownloadsFolder => self.open_downloads_folder(),
+            IpcCommand::RemoveDownload { id } => self.remove_download_by_id(id),
+            IpcCommand::ClearDownloads => self.clear_finished_downloads(),
             IpcCommand::FindInPage { query, forward } => {
                 if query.is_empty() {
                     self.eval_on_active(
@@ -1872,8 +2430,21 @@ impl BrowserController {
             }
             IpcCommand::ZoomReset => self.apply_zoom_action("zoom_reset"),
             IpcCommand::DismissDownload => {
-                self.download_status = None;
-                self.sync_ui();
+                let active_id = if self.is_incognito {
+                    tpt_browser::ui::select_active_download_badge(&self.incognito_downloads, None)
+                        .0
+                        .map(|b| b.id)
+                } else if let Ok(st) = self.state.read() {
+                    tpt_browser::ui::select_active_download_badge(&st.downloads, None)
+                        .0
+                        .map(|b| b.id)
+                } else {
+                    None
+                };
+                if active_id.is_some() {
+                    self.dismissed_download_id = active_id;
+                    self.sync_ui();
+                }
             }
             IpcCommand::Back => self.handle_shortcut("back"),
             IpcCommand::Forward => self.handle_shortcut("forward"),
@@ -1997,8 +2568,8 @@ impl BrowserController {
                     self.sync_ui();
                 }
             }
-            WindowEventKind::DownloadStatus { status } => {
-                self.download_status = status;
+            WindowEventKind::DownloadUpdated { entry } => {
+                self.upsert_download_entry(entry, false);
                 self.sync_ui();
             }
             WindowEventKind::OpenPopupInNewTab { url } => {
@@ -2030,11 +2601,17 @@ impl BrowserController {
         let Ok(state_guard) = self.state.read() else {
             return;
         };
+        let downloads_slice: &[DownloadEntry] = if self.is_incognito {
+            &self.incognito_downloads
+        } else {
+            &state_guard.downloads
+        };
         let chrome_payload = build_chrome_sync_payload(
             &self.tabs,
             &state_guard,
             self.is_incognito,
-            self.download_status.as_deref(),
+            downloads_slice,
+            self.dismissed_download_id,
         );
         let Ok(raw_chrome_json) = serde_json::to_string(&chrome_payload) else {
             return;
@@ -2044,7 +2621,7 @@ impl BrowserController {
             format!("window.__veloUpdateChrome && window.__veloUpdateChrome({chrome_json});");
         let _ = self.chrome_webview.evaluate_script(&chrome_script);
 
-        // Also update any active internal page (New Tab / History) with bookmarks (and history on History page)
+        // Also update any active internal page (New Tab / History / Downloads)
         let active_id = self.tabs.active_tab_id();
         if let Some(active_tab) = self.tabs.active_tab() {
             if is_internal_url(&active_tab.url) {
@@ -2053,7 +2630,8 @@ impl BrowserController {
                         &self.tabs,
                         &state_guard,
                         self.is_incognito,
-                        self.download_status.as_deref(),
+                        downloads_slice,
+                        self.dismissed_download_id,
                     );
                     if let Ok(raw_nt_json) = serde_json::to_string(&internal_payload) {
                         let nt_json = Self::escape_script_json(&raw_nt_json);
@@ -2127,6 +2705,8 @@ fn main() {
         .cloned();
 
     let loaded_state = BrowserState::load();
+    let max_dl_id = loaded_state.downloads.iter().map(|d| d.id).max().unwrap_or(0);
+    NEXT_DOWNLOAD_ID.store(max_dl_id.saturating_add(1).max(1), Ordering::Relaxed);
     let restored_tabs = if start_incognito {
         Vec::new()
     } else {
@@ -2171,6 +2751,7 @@ fn main() {
                 event: WindowEvent::CloseRequested,
                 ..
             } => {
+                cleanup_window_download_ops(window_id);
                 if let Some(ctrl) = controllers.remove(&window_id) {
                     ctrl.prepare_exit();
                 }
@@ -2190,6 +2771,7 @@ fn main() {
             Event::UserEvent(user_event) => match user_event {
                 UserEvent::Window { window_id, kind } => {
                     if matches!(kind, WindowEventKind::CloseWindow) {
+                        cleanup_window_download_ops(window_id);
                         if let Some(ctrl) = controllers.remove(&window_id) {
                             ctrl.prepare_exit();
                         }
@@ -2493,5 +3075,72 @@ mod tests {
                 Some("https://github.com/rust-lang/rust".to_string())
             )
         );
+    }
+
+    #[test]
+    fn test_download_shortcuts_ipc_privileges_and_interrupt_labels() {
+        assert_eq!(
+            match_browser_shortcut(0x4A, true, false, false),
+            Some("open_downloads")
+        );
+        assert_eq!(match_browser_shortcut(0x4A, true, false, true), None);
+
+        assert_eq!(
+            parse_ipc_command(r#"{"kind":"open_downloads"}"#),
+            Some(IpcCommand::OpenDownloads)
+        );
+        assert_eq!(
+            parse_ipc_command(r#"{"kind":"pause_download","id":42}"#),
+            Some(IpcCommand::PauseDownload { id: 42 })
+        );
+        assert_eq!(
+            parse_ipc_command(r#"{"kind":"resume_download","id":42}"#),
+            Some(IpcCommand::ResumeDownload { id: 42 })
+        );
+        assert_eq!(
+            parse_ipc_command(r#"{"kind":"cancel_download","id":42}"#),
+            Some(IpcCommand::CancelDownload { id: 42 })
+        );
+        assert_eq!(
+            parse_ipc_command(r#"{"kind":"open_download","id":42}"#),
+            Some(IpcCommand::OpenDownload { id: 42 })
+        );
+        assert_eq!(
+            parse_ipc_command(r#"{"kind":"reveal_download","id":42}"#),
+            Some(IpcCommand::RevealDownload { id: 42 })
+        );
+        assert_eq!(
+            parse_ipc_command(r#"{"kind":"open_downloads_folder"}"#),
+            Some(IpcCommand::OpenDownloadsFolder)
+        );
+        assert_eq!(
+            parse_ipc_command(r#"{"kind":"remove_download","id":42}"#),
+            Some(IpcCommand::RemoveDownload { id: 42 })
+        );
+        assert_eq!(
+            parse_ipc_command(r#"{"kind":"clear_downloads"}"#),
+            Some(IpcCommand::ClearDownloads)
+        );
+
+        // External web pages cannot invoke download control IPCs
+        for cmd in [
+            IpcCommand::PauseDownload { id: 1 },
+            IpcCommand::ResumeDownload { id: 1 },
+            IpcCommand::CancelDownload { id: 1 },
+            IpcCommand::OpenDownload { id: 1 },
+            IpcCommand::RevealDownload { id: 1 },
+            IpcCommand::OpenDownloadsFolder,
+            IpcCommand::RemoveDownload { id: 1 },
+            IpcCommand::ClearDownloads,
+        ] {
+            assert!(!is_ipc_command_allowed(&cmd, Some(1), false));
+            assert!(is_ipc_command_allowed(&cmd, Some(1), true));
+            assert!(is_ipc_command_allowed(&cmd, None, false));
+        }
+
+        assert_eq!(format_interrupt_reason_code(3), "Disk full");
+        assert_eq!(format_interrupt_reason_code(14), "Network disconnected");
+        assert_eq!(format_interrupt_reason_code(6), "Blocked as malicious");
+        assert_eq!(format_interrupt_reason_code(9999), "Download interrupted");
     }
 }

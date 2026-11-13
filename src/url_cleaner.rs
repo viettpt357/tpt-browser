@@ -2,6 +2,7 @@ use url::Url;
 
 pub const NEWTAB_URL: &str = "velo://newtab";
 pub const HISTORY_URL: &str = "velo://history";
+pub const DOWNLOADS_URL: &str = "velo://downloads";
 
 const TRACKING_PARAMS: &[&str] = &[
     "utm_source",
@@ -23,7 +24,9 @@ const TRACKING_PARAMS: &[&str] = &[
 
 pub fn is_privileged_internal_url(raw_url: &str) -> bool {
     let trimmed = raw_url.trim();
-    trimmed.eq_ignore_ascii_case(NEWTAB_URL) || trimmed.eq_ignore_ascii_case(HISTORY_URL)
+    trimmed.eq_ignore_ascii_case(NEWTAB_URL)
+        || trimmed.eq_ignore_ascii_case(HISTORY_URL)
+        || trimmed.eq_ignore_ascii_case(DOWNLOADS_URL)
 }
 
 pub fn is_internal_url(raw_url: &str) -> bool {
@@ -166,6 +169,13 @@ pub fn resolve_input(input: &str) -> String {
         return HISTORY_URL.to_string();
     }
 
+    if trimmed.eq_ignore_ascii_case(DOWNLOADS_URL)
+        || trimmed.eq_ignore_ascii_case("tpt://downloads")
+        || trimmed.eq_ignore_ascii_case("about:downloads")
+    {
+        return DOWNLOADS_URL.to_string();
+    }
+
     if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
         if let Ok(parsed) = Url::parse(trimmed) {
             return clean_tracking_url(parsed.as_str());
@@ -194,7 +204,10 @@ mod tests {
         assert_eq!(resolve_input(""), NEWTAB_URL);
         assert_eq!(resolve_input("   "), NEWTAB_URL);
         assert_eq!(resolve_input("velo://newtab"), NEWTAB_URL);
+        assert_eq!(resolve_input("tpt://downloads"), DOWNLOADS_URL);
+        assert_eq!(resolve_input("velo://history"), HISTORY_URL);
         assert!(is_internal_url("velo://newtab"));
+        assert!(is_privileged_internal_url(DOWNLOADS_URL));
         assert!(!is_internal_url("https://github.com"));
     }
 

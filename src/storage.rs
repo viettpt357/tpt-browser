@@ -8,6 +8,36 @@ use crate::adblock::ShieldEngine;
 use crate::url_cleaner::{extract_host, is_http_or_https};
 
 const MAX_HISTORY_ENTRIES: usize = 500;
+const MAX_DOWNLOAD_ENTRIES: usize = 200;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DownloadState {
+    InProgress,
+    Paused,
+    Completed,
+    Interrupted,
+    Canceled,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DownloadEntry {
+    pub id: u64,
+    pub filename: String,
+    pub url: String,
+    pub path: String,
+    pub state: DownloadState,
+    pub bytes_received: u64,
+    pub total_bytes: i64,
+    #[serde(default)]
+    pub speed_bytes_per_sec: u64,
+    #[serde(default)]
+    pub can_resume: bool,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub started_at_unix: u64,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Bookmark {
@@ -60,6 +90,8 @@ pub struct BrowserState {
     pub history: Vec<HistoryEntry>,
     #[serde(default)]
     pub history_auto_delete: HistoryAutoDelete,
+    #[serde(default)]
+    pub downloads: Vec<DownloadEntry>,
 }
 
 impl Default for BrowserState {
@@ -87,6 +119,7 @@ impl Default for BrowserState {
             saved_tabs: Vec::new(),
             history: Vec::new(),
             history_auto_delete: HistoryAutoDelete::Never,
+            downloads: Vec::new(),
         }
     }
 }
@@ -119,6 +152,17 @@ impl BrowserState {
         loaded.bookmarks.retain(|b| is_http_or_https(&b.url));
         loaded.history.retain(|h| is_http_or_https(&h.url));
         loaded.prune_expired_history(Self::now_unix());
+        for dl in &mut loaded.downloads {
+            if matches!(dl.state, DownloadState::InProgress | DownloadState::Paused) {
+                dl.state = DownloadState::Interrupted;
+                dl.can_resume = false;
+                dl.speed_bytes_per_sec = 0;
+                if dl.error.is_none() {
+                    dl.error = Some("Browser closed before download finished".to_string());
+                }
+            }
+        }
+        loaded.downloads.truncate(MAX_DOWNLOAD_ENTRIES);
         loaded
     }
 
@@ -313,6 +357,32 @@ impl BrowserState {
         }
         changed
     }
+
+    pub fn upsert_download_in(list: &mut Vec<DownloadEntry>, entry: DownloadEntry) {
+        if let Some(existing) = list.iter_mut().find(|d| d.id == entry.id) {
+            *existing = entry;
+        } else {
+            list.insert(0, entry);
+            list.truncate(MAX_DOWNLOAD_ENTRIES);
+        }
+    }
+
+    pub fn upsert_download(&mut self, entry: DownloadEntry) {
+        Self::upsert_download_in(&mut self.downloads, entry);
+    }
+
+    pub fn remove_download(&mut self, id: u64) -> bool {
+        let before = self.downloads.len();
+        self.downloads.retain(|d| d.id != id);
+        self.downloads.len() != before
+    }
+
+    pub fn clear_finished_downloads(&mut self) -> bool {
+        let before = self.downloads.len();
+        self.downloads
+            .retain(|d| matches!(d.state, DownloadState::InProgress | DownloadState::Paused));
+        self.downloads.len() != before
+    }
 }
 
 #[cfg(test)]
@@ -391,5 +461,52 @@ mod tests {
         state.set_history_auto_delete(HistoryAutoDelete::OnExit, 2_000_000);
         assert!(state.apply_exit_auto_delete(2_000_010));
         assert!(state.history.is_empty());
+    }
+
+    #[test]
+    fn test_download_upsert_clear_and_restart_normalization() {
+        let temp_path =
+            std::env::temp_dir().join(format!("velo_dl_test_{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&temp_path);
+
+        let mut state = BrowserState::default();
+        state.upsert_download(DownloadEntry {
+            id: 10,
+            filename: "installer.exe".to_string(),
+            url: "https://example.com/installer.exe".to_string(),
+            path: "C:\\Downloads\\installer.exe".to_string(),
+            state: DownloadState::InProgress,
+            bytes_received: 512,
+            total_bytes: 1024,
+            speed_bytes_per_sec: 256,
+            can_resume: true,
+            error: None,
+            started_at_unix: 1000,
+        });
+        state.upsert_download(DownloadEntry {
+            id: 11,
+            filename: "readme.pdf".to_string(),
+            url: "https://example.com/readme.pdf".to_string(),
+            path: "C:\\Downloads\\readme.pdf".to_string(),
+            state: DownloadState::Completed,
+            bytes_received: 2048,
+            total_bytes: 2048,
+            speed_bytes_per_sec: 0,
+            can_resume: false,
+            error: None,
+            started_at_unix: 1005,
+        });
+        state.save_to(&temp_path).expect("save downloads");
+
+        let mut loaded = BrowserState::load_from(&temp_path);
+        assert_eq!(loaded.downloads.len(), 2);
+        // Stale active download from crashed/closed session must become Interrupted & non-resumable
+        let stale = loaded.downloads.iter().find(|d| d.id == 10).unwrap();
+        assert_eq!(stale.state, DownloadState::Interrupted);
+        assert!(!stale.can_resume);
+        assert!(loaded.clear_finished_downloads());
+        assert!(loaded.downloads.is_empty());
+
+        let _ = std::fs::remove_file(&temp_path);
     }
 }

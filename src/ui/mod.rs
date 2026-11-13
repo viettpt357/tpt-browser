@@ -1,14 +1,15 @@
 use serde::{Deserialize, Serialize};
 
-use crate::storage::{Bookmark, BrowserState, HistoryAutoDelete, HistoryEntry};
+use crate::storage::{Bookmark, BrowserState, DownloadEntry, DownloadState, HistoryAutoDelete, HistoryEntry};
 use crate::tab_manager::TabStateMachine;
-use crate::url_cleaner::{HISTORY_URL, NEWTAB_URL};
+use crate::url_cleaner::{DOWNLOADS_URL, HISTORY_URL, NEWTAB_URL};
 
 pub const CHROME_HEIGHT: f64 = 96.0;
 pub const CHROME_COMPACT_HEIGHT: f64 = 74.0;
 pub const CHROME_HTML: &str = include_str!("chrome.html");
 pub const NEWTAB_HTML: &str = include_str!("newtab.html");
 pub const HISTORY_HTML: &str = include_str!("history.html");
+pub const DOWNLOADS_HTML: &str = include_str!("downloads.html");
 
 /// Conservative average memory footprint of an active Chromium/WebView2 tab renderer process.
 const ESTIMATED_MB_PER_HIBERNATED_TAB: usize = 120;
@@ -26,6 +27,41 @@ pub struct UiTabItem {
     pub blocked_count: u64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiDownloadBadge {
+    pub id: u64,
+    pub filename: String,
+    pub state: DownloadState,
+    pub percent: Option<u8>,
+    pub bytes_received: u64,
+    pub total_bytes: i64,
+    pub speed_bytes_per_sec: u64,
+    pub can_resume: bool,
+    pub error: Option<String>,
+}
+
+impl From<&DownloadEntry> for UiDownloadBadge {
+    fn from(entry: &DownloadEntry) -> Self {
+        let percent = if entry.total_bytes > 0 {
+            let p = ((entry.bytes_received as u128 * 100) / (entry.total_bytes as u128)).min(100);
+            Some(p as u8)
+        } else {
+            None
+        };
+        Self {
+            id: entry.id,
+            filename: entry.filename.clone(),
+            state: entry.state,
+            percent,
+            bytes_received: entry.bytes_received,
+            total_bytes: entry.total_bytes,
+            speed_bytes_per_sec: entry.speed_bytes_per_sec,
+            can_resume: entry.can_resume,
+            error: entry.error.clone(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UiSyncPayload {
     pub is_incognito: bool,
@@ -38,7 +74,8 @@ pub struct UiSyncPayload {
     pub total_session_blocked: u64,
     pub shield_enabled_for_active: bool,
     pub active_bookmarked: bool,
-    pub download_status: Option<String>,
+    pub active_download: Option<UiDownloadBadge>,
+    pub active_downloads_count: usize,
     pub live_tabs_count: usize,
     pub hibernated_tabs_count: usize,
     pub estimated_ram_saved_mb: usize,
@@ -46,36 +83,79 @@ pub struct UiSyncPayload {
     pub bookmarks: Vec<Bookmark>,
     pub history: Vec<HistoryEntry>,
     pub history_auto_delete: HistoryAutoDelete,
+    pub downloads: Vec<DownloadEntry>,
+}
+
+pub fn select_active_download_badge(
+    downloads: &[DownloadEntry],
+    dismissed_id: Option<u64>,
+) -> (Option<UiDownloadBadge>, usize) {
+    let active_count = downloads
+        .iter()
+        .filter(|d| matches!(d.state, DownloadState::InProgress | DownloadState::Paused))
+        .count();
+
+    let badge = downloads
+        .iter()
+        .find(|d| d.state == DownloadState::InProgress)
+        .or_else(|| downloads.iter().find(|d| d.state == DownloadState::Paused))
+        .or_else(|| {
+            downloads
+                .first()
+                .filter(|d| Some(d.id) != dismissed_id)
+        })
+        .map(UiDownloadBadge::from);
+
+    (badge, active_count)
 }
 
 pub fn build_chrome_sync_payload(
     tabs: &TabStateMachine,
     state: &BrowserState,
     is_incognito: bool,
-    download_status: Option<&str>,
+    downloads: &[DownloadEntry],
+    dismissed_download_id: Option<u64>,
 ) -> UiSyncPayload {
-    build_sync_payload_inner(tabs, state, is_incognito, download_status, false)
+    build_sync_payload_inner(
+        tabs,
+        state,
+        is_incognito,
+        downloads,
+        dismissed_download_id,
+        false,
+        false,
+    )
 }
 
 pub fn build_ui_sync_payload(
     tabs: &TabStateMachine,
     state: &BrowserState,
     is_incognito: bool,
-    download_status: Option<&str>,
+    downloads: &[DownloadEntry],
+    dismissed_download_id: Option<u64>,
 ) -> UiSyncPayload {
-    let is_history_active = tabs
-        .active_tab()
-        .map(|t| t.url.eq_ignore_ascii_case(HISTORY_URL))
-        .unwrap_or(false);
-    build_sync_payload_inner(tabs, state, is_incognito, download_status, is_history_active)
+    let active_url = tabs.active_tab().map(|t| t.url.as_str()).unwrap_or("");
+    let is_history_active = active_url.eq_ignore_ascii_case(HISTORY_URL);
+    let is_downloads_active = active_url.eq_ignore_ascii_case(DOWNLOADS_URL);
+    build_sync_payload_inner(
+        tabs,
+        state,
+        is_incognito,
+        downloads,
+        dismissed_download_id,
+        is_history_active,
+        is_downloads_active,
+    )
 }
 
 fn build_sync_payload_inner(
     tabs: &TabStateMachine,
     state: &BrowserState,
     is_incognito: bool,
-    download_status: Option<&str>,
+    downloads: &[DownloadEntry],
+    dismissed_download_id: Option<u64>,
     include_history: bool,
+    include_downloads: bool,
 ) -> UiSyncPayload {
     let active_id = tabs.active_tab_id();
     let active_tab = tabs.active_tab();
@@ -97,6 +177,9 @@ fn build_sync_payload_inner(
 
     let hibernated_tabs_count = tabs.tabs().iter().filter(|t| t.hibernated).count();
     let live_tabs_count = tabs.tabs().len().saturating_sub(hibernated_tabs_count);
+
+    let (active_download, active_downloads_count) =
+        select_active_download_badge(downloads, dismissed_download_id);
 
     let tab_items = tabs
         .tabs()
@@ -125,7 +208,8 @@ fn build_sync_payload_inner(
         total_session_blocked: tabs.total_session_blocked(),
         shield_enabled_for_active,
         active_bookmarked,
-        download_status: download_status.map(str::to_string),
+        active_download,
+        active_downloads_count,
         live_tabs_count,
         hibernated_tabs_count,
         estimated_ram_saved_mb: hibernated_tabs_count * ESTIMATED_MB_PER_HIBERNATED_TAB,
@@ -137,6 +221,11 @@ fn build_sync_payload_inner(
             Vec::new()
         },
         history_auto_delete: state.history_auto_delete,
+        downloads: if include_downloads {
+            downloads.to_vec()
+        } else {
+            Vec::new()
+        },
     }
 }
 
@@ -155,7 +244,7 @@ mod tests {
         let mut state = BrowserState::default();
         state.toggle_shield_for_host("github.com");
 
-        let payload = build_ui_sync_payload(&sm, &state, false, None);
+        let payload = build_ui_sync_payload(&sm, &state, false, &[], None);
         assert!(!payload.is_incognito);
         assert_eq!(payload.active_tab_id, tab2);
         assert_eq!(payload.active_url, "https://github.com/");
@@ -169,12 +258,35 @@ mod tests {
         assert_eq!(payload.hibernated_tabs_count, 1);
         assert!(payload.estimated_ram_saved_mb >= 100);
         assert_eq!(payload.tabs.len(), 2);
-        // History is omitted unless active tab is velo://history
+        // History and downloads are omitted unless their internal page is active
         state.record_history("https://github.com/", "GitHub", 1000);
-        let nt_payload = build_ui_sync_payload(&sm, &state, true, Some("Saved file.zip"));
+        let dl = DownloadEntry {
+            id: 7,
+            filename: "file.zip".to_string(),
+            url: "https://example.com/file.zip".to_string(),
+            path: "C:\\Downloads\\file.zip".to_string(),
+            state: DownloadState::InProgress,
+            bytes_received: 50,
+            total_bytes: 200,
+            speed_bytes_per_sec: 100,
+            can_resume: true,
+            error: None,
+            started_at_unix: 1000,
+        };
+        let nt_payload = build_ui_sync_payload(&sm, &state, true, &[dl], None);
         assert!(nt_payload.is_incognito);
-        assert_eq!(nt_payload.download_status.as_deref(), Some("Saved file.zip"));
+        assert_eq!(nt_payload.active_downloads_count, 1);
+        assert_eq!(
+            nt_payload.active_download.as_ref().and_then(|d| d.percent),
+            Some(25)
+        );
         assert!(nt_payload.history.is_empty());
+        assert!(nt_payload.downloads.is_empty());
+
+        let dl_tab = sm.new_tab(DOWNLOADS_URL);
+        assert_eq!(sm.active_tab_id(), dl_tab);
+        assert!(DOWNLOADS_HTML.contains("__veloUpdateNewTab"));
+        assert!(!DOWNLOADS_HTML.contains("🕵️"));
     }
 
     #[test]

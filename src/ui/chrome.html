@@ -418,13 +418,15 @@
   }
   .download-pill {
     display: none;
+    position: relative;
+    overflow: hidden;
     align-items: center;
     gap: 5px;
-    height: 24px;
-    max-width: 210px;
-    padding: 0 8px;
+    height: 26px;
+    max-width: 265px;
+    padding: 0 7px 0 9px;
     border-radius: 999px;
-    background: rgba(56, 189, 248, 0.14);
+    background: rgba(56, 189, 248, 0.12);
     border: 1px solid rgba(56, 189, 248, 0.35);
     color: #bae6fd;
     font-size: 11px;
@@ -434,20 +436,78 @@
   .download-pill.visible {
     display: inline-flex;
   }
+  .download-pill.completed {
+    background: rgba(16, 185, 129, 0.12);
+    border-color: rgba(16, 185, 129, 0.38);
+    color: #a7f3d0;
+  }
+  .download-pill.paused {
+    background: rgba(245, 158, 11, 0.12);
+    border-color: rgba(245, 158, 11, 0.38);
+    color: #fde68a;
+  }
+  .download-pill.error {
+    background: rgba(239, 68, 68, 0.12);
+    border-color: rgba(239, 68, 68, 0.38);
+    color: #fca5a5;
+  }
   .download-pill-text {
     overflow: hidden;
     text-overflow: ellipsis;
+    cursor: pointer;
   }
-  .download-pill-close {
+  .download-pill-text:hover {
+    text-decoration: underline;
+  }
+  .download-pill-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    flex-shrink: 0;
+  }
+  .download-pill-btn {
     background: transparent;
     border: none;
     color: inherit;
     cursor: pointer;
-    font-size: 12px;
-    line-height: 1;
-    opacity: 0.75;
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    opacity: 0.8;
   }
-  .download-pill-close:hover { opacity: 1; }
+  .download-pill-btn:hover {
+    opacity: 1;
+    background: rgba(255, 255, 255, 0.14);
+  }
+  .download-progress-fill {
+    position: absolute;
+    left: 0;
+    bottom: 0;
+    height: 2px;
+    width: 0%;
+    background: var(--accent);
+    transition: width 0.15s ease;
+    pointer-events: none;
+  }
+  .dl-nav-btn {
+    position: relative;
+  }
+  .dl-active-dot {
+    display: none;
+    position: absolute;
+    top: 4px;
+    right: 4px;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--accent);
+  }
+  .dl-nav-btn.has-active .dl-active-dot {
+    display: block;
+  }
   .find-bar {
     display: none;
     align-items: center;
@@ -555,6 +615,11 @@
     <symbol id="icon-pin" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16h14v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6a1 1 0 0 1 1-1h1V3H7v2h1a1 1 0 0 1 1 1Z"/></symbol>
     <symbol id="icon-up" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="18 15 12 9 6 15"/></symbol>
     <symbol id="icon-down" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></symbol>
+    <symbol id="icon-downloads" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></symbol>
+    <symbol id="icon-pause" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="9" y1="5" x2="9" y2="19"/><line x1="15" y1="5" x2="15" y2="19"/></symbol>
+    <symbol id="icon-play" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="6 4 20 12 6 20 6 4"/></symbol>
+    <symbol id="icon-folder" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></symbol>
+    <symbol id="icon-file" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></symbol>
   </svg>
 
   <div class="title-tab-bar" id="title-tab-bar">
@@ -593,7 +658,8 @@
 
     <div class="download-pill" id="download-pill">
       <span class="download-pill-text" id="download-pill-text"></span>
-      <button class="download-pill-close" id="btn-download-dismiss" title="Dismiss" aria-label="Dismiss download status"><svg class="ui-svg" width="11" height="11" aria-hidden="true"><use href="#icon-close"/></svg></button>
+      <span class="download-pill-actions" id="download-pill-actions"></span>
+      <div class="download-progress-fill" id="download-progress-fill"></div>
     </div>
 
     <button class="icon-btn shield-btn" id="btn-shield" title="Click to toggle TPT Shield for this site">
@@ -606,6 +672,10 @@
       <span id="sleep-count">0</span>
     </button>
 
+    <button class="icon-btn dl-nav-btn" id="btn-downloads" title="Downloads (Ctrl+J)" aria-label="Downloads">
+      <svg class="ui-svg" width="14" height="14" aria-hidden="true"><use href="#icon-downloads"/></svg>
+      <span class="dl-active-dot" aria-hidden="true"></span>
+    </button>
     <button class="icon-btn" id="btn-history" title="Browsing History (Ctrl+H)" aria-label="Browsing History"><svg class="ui-svg" width="14" height="14" aria-hidden="true"><use href="#icon-history"/></svg></button>
     <button class="icon-btn" id="btn-incognito" title="New Incognito Window (Ctrl+Shift+N)" aria-label="New Incognito Window"><svg class="ui-svg" width="15" height="15" aria-hidden="true"><use href="#icon-incognito"/></svg></button>
   </div>
@@ -661,11 +731,12 @@
   document.getElementById('btn-reload').addEventListener('click', () => postIpc({ kind: 'reload' }));
   document.getElementById('btn-shield').addEventListener('click', () => postIpc({ kind: 'toggle_shield' }));
   document.getElementById('btn-sleep-all').addEventListener('click', () => postIpc({ kind: 'sleep_background' }));
+  document.getElementById('btn-downloads').addEventListener('click', () => postIpc({ kind: 'open_downloads' }));
   document.getElementById('btn-history').addEventListener('click', () => postIpc({ kind: 'open_history' }));
   document.getElementById('btn-incognito').addEventListener('click', () => postIpc({ kind: 'new_incognito_window' }));
   document.getElementById('btn-bookmark').addEventListener('click', () => postIpc({ kind: 'toggle_bookmark' }));
   document.getElementById('btn-zoom').addEventListener('click', () => postIpc({ kind: 'zoom_reset' }));
-  document.getElementById('btn-download-dismiss').addEventListener('click', () => postIpc({ kind: 'dismiss_download' }));
+  document.getElementById('download-pill-text').addEventListener('click', () => postIpc({ kind: 'open_downloads' }));
 
   const findBar = document.getElementById('find-bar');
   const findInput = document.getElementById('find-input');
@@ -818,15 +889,68 @@
       zoomBtn.classList.toggle('visible', zoomPct !== 100);
     }
 
+    const dlBtn = document.getElementById('btn-downloads');
+    if (dlBtn) {
+      dlBtn.classList.toggle('has-active', (state.active_downloads_count || 0) > 0);
+    }
     const dlPill = document.getElementById('download-pill');
     const dlText = document.getElementById('download-pill-text');
-    if (dlPill && dlText) {
-      if (state.download_status) {
-        dlText.textContent = state.download_status;
-        dlPill.title = state.download_status;
-        dlPill.classList.add('visible');
+    const dlActions = document.getElementById('download-pill-actions');
+    const dlFill = document.getElementById('download-progress-fill');
+    if (dlPill && dlText && dlActions && dlFill) {
+      const dl = state.active_download;
+      if (dl) {
+        dlPill.className = 'download-pill visible';
+        const makePillBtn = (label, iconId, payload) => {
+          const b = document.createElement('button');
+          b.className = 'download-pill-btn';
+          b.title = label;
+          b.setAttribute('aria-label', label);
+          b.appendChild(createSvgIcon(iconId, 11));
+          b.addEventListener('click', (e) => {
+            e.stopPropagation();
+            postIpc(payload);
+          });
+          return b;
+        };
+        dlActions.innerHTML = '';
+        if (dl.state === 'in_progress') {
+          const suffix = dl.percent !== null && dl.percent !== undefined
+            ? `${dl.percent}%`
+            : `${(dl.bytes_received / (1024 * 1024)).toFixed(1)} MB`;
+          dlText.textContent = `${dl.filename} · ${suffix}`;
+          dlPill.title = `${dl.filename} (${suffix}) — Click for Downloads (Ctrl+J)`;
+          dlFill.style.width = `${dl.percent !== null && dl.percent !== undefined ? dl.percent : 35}%`;
+          dlActions.appendChild(makePillBtn('Pause download', 'icon-pause', { kind: 'pause_download', id: dl.id }));
+          dlActions.appendChild(makePillBtn('Cancel download', 'icon-close', { kind: 'cancel_download', id: dl.id }));
+        } else if (dl.state === 'paused') {
+          dlPill.classList.add('paused');
+          dlText.textContent = `${dl.filename} · Paused`;
+          dlPill.title = `${dl.filename} (Paused) — Click for Downloads (Ctrl+J)`;
+          dlFill.style.width = `${dl.percent || 0}%`;
+          dlActions.appendChild(makePillBtn('Resume download', 'icon-play', { kind: 'resume_download', id: dl.id }));
+          dlActions.appendChild(makePillBtn('Cancel download', 'icon-close', { kind: 'cancel_download', id: dl.id }));
+        } else if (dl.state === 'completed') {
+          dlPill.classList.add('completed');
+          dlText.textContent = `Saved: ${dl.filename}`;
+          dlPill.title = `Downloaded ${dl.filename} — Click for Downloads (Ctrl+J)`;
+          dlFill.style.width = '0%';
+          dlActions.appendChild(makePillBtn('Open file', 'icon-file', { kind: 'open_download', id: dl.id }));
+          dlActions.appendChild(makePillBtn('Show in folder', 'icon-folder', { kind: 'reveal_download', id: dl.id }));
+          dlActions.appendChild(makePillBtn('Dismiss', 'icon-close', { kind: 'dismiss_download' }));
+        } else {
+          dlPill.classList.add('error');
+          dlText.textContent = `${dl.filename} · ${dl.state === 'canceled' ? 'Canceled' : (dl.error || 'Failed')}`;
+          dlPill.title = `${dl.filename} — Click for Downloads (Ctrl+J)`;
+          dlFill.style.width = '0%';
+          if (dl.can_resume) {
+            dlActions.appendChild(makePillBtn('Resume download', 'icon-play', { kind: 'resume_download', id: dl.id }));
+          }
+          dlActions.appendChild(makePillBtn('Dismiss', 'icon-close', { kind: 'dismiss_download' }));
+        }
       } else {
         dlPill.classList.remove('visible');
+        dlFill.style.width = '0%';
       }
     }
 
@@ -1031,6 +1155,7 @@
       else if (key === 'l' || code === 'KeyL') { e.preventDefault(); e.stopPropagation(); window.__veloFocusAddress(); }
       else if (key === 'f' || code === 'KeyF') { e.preventDefault(); e.stopPropagation(); window.__veloToggleFind(); }
       else if (key === 'h' || code === 'KeyH') fire('open_history');
+      else if (key === 'j' || code === 'KeyJ') fire('open_downloads');
       else if (key === 'r' || code === 'KeyR') fire('reload');
       else if (key === 'd' || code === 'KeyD') fire('toggle_bookmark');
       else if (key === '0' || code === 'Digit0' || code === 'Numpad0') fire('zoom_reset');

@@ -41,7 +41,8 @@ Injected via `with_initialization_script_for_main_only(..., false)` into every m
 - **Local History (`Ctrl+H` / `velo://history`):** Searchable local history with configurable auto-delete policies (`Keep`, `On Exit`, `24 Hours`, `7 Days`).
 - **Find-in-Page (`Ctrl+F`):** Inline find bar with Next/Previous match (`Enter` / `Shift+Enter`).
 - **Per-Tab Zoom & Live Page Spinner:** `Ctrl+=` / `Ctrl+-` / `Ctrl+0` with toolbar zoom badge; active loading spinner on tabs.
-- **Downloads & DevTools:** Built-in download status pill and `F12` / `Ctrl+Shift+I` Developer Tools support.
+- **Download Manager (`Ctrl+J` / `velo://downloads`):** Native WebView2 download pipeline (`ICoreWebView2_4`) with live percentage, speed, Pause/Resume/Cancel, Open/Show in Folder, toolbar progress pill, and ephemeral in-memory history in Incognito windows.
+- **DevTools:** Built-in `F12` / `Ctrl+Shift+I` Developer Tools support.
 
 ---
 
@@ -58,6 +59,7 @@ Injected via `with_initialization_script_for_main_only(..., false)` into every m
 | `Ctrl+L` | Focus address bar |
 | `Ctrl+F` | Find in page |
 | `Ctrl+H` | Open History (`velo://history`) |
+| `Ctrl+J` | Open Downloads (`velo://downloads`) |
 | `Ctrl+D` | Bookmark current site |
 | `Ctrl+R` / `F5` | Reload active tab |
 | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | Zoom In / Zoom Out / Reset Zoom |
@@ -86,7 +88,8 @@ tpt-browser/
         ├── mod.rs        # UI state synchronization payload builder
         ├── chrome.html   # Top chrome bar (tabs, nav, find bar, zoom, downloads, Incognito)
         ├── newtab.html   # Zero-network local New Tab dashboard with live privacy/RAM stats
-        └── history.html  # Local searchable History manager & auto-delete settings
+        ├── history.html  # Local searchable History manager & auto-delete settings
+        └── downloads.html # Searchable Download Manager with progress & Pause/Resume/Cancel controls
 ```
 
 ---
