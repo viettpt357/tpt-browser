@@ -476,6 +476,7 @@
     color: #fca5a5;
   }
   .download-pill-text {
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     cursor: pointer;
@@ -519,18 +520,26 @@
   .dl-nav-btn {
     position: relative;
   }
-  .dl-active-dot {
+  .dl-active-badge {
     display: none;
     position: absolute;
-    top: 4px;
-    right: 4px;
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
+    top: 2px;
+    right: 2px;
+    min-width: 14px;
+    height: 14px;
+    padding: 0 3px;
+    border-radius: 999px;
     background: var(--accent);
+    color: #0b111c;
+    font-size: 9.5px;
+    font-weight: 700;
+    line-height: 1;
+    align-items: center;
+    justify-content: center;
+    pointer-events: none;
   }
-  .dl-nav-btn.has-active .dl-active-dot {
-    display: block;
+  .dl-nav-btn.has-active .dl-active-badge {
+    display: inline-flex;
   }
   .find-bar {
     display: none;
@@ -698,7 +707,7 @@
 
     <button class="icon-btn dl-nav-btn" id="btn-downloads" title="Downloads (Ctrl+J)" aria-label="Downloads">
       <svg class="ui-svg" width="14" height="14" aria-hidden="true"><use href="#icon-downloads"/></svg>
-      <span class="dl-active-dot" aria-hidden="true"></span>
+      <span class="dl-active-badge" id="dl-active-badge" aria-hidden="true"></span>
     </button>
     <button class="icon-btn" id="btn-history" title="Browsing History (Ctrl+H)" aria-label="Browsing History"><svg class="ui-svg" width="14" height="14" aria-hidden="true"><use href="#icon-history"/></svg></button>
     <button class="icon-btn" id="btn-incognito" title="New Incognito Window (Ctrl+Shift+N)" aria-label="New Incognito Window"><svg class="ui-svg" width="15" height="15" aria-hidden="true"><use href="#icon-incognito"/></svg></button>
@@ -820,9 +829,23 @@
     addressInput.select();
   };
 
+  function formatSpeedCompact(bps) {
+    if (!bps || bps <= 0) return '';
+    if (bps < 1024 * 1024) return `${Math.round(bps / 1024)} KB/s`;
+    return `${(bps / (1024 * 1024)).toFixed(1)} MB/s`;
+  }
+
+  function formatEtaCompact(secs) {
+    if (!secs || secs <= 0) return '';
+    if (secs < 60) return `${secs}s left`;
+    if (secs < 3600) return `${Math.floor(secs / 60)}m ${secs % 60}s left`;
+    return `${Math.floor(secs / 3600)}h ${Math.floor((secs % 3600) / 60)}m left`;
+  }
+
   let dragState = null;
   let lastTabsSig = '';
   let lastBmSig = '';
+  let lastDownloadPillSig = '';
   let pendingChromeState = null;
 
   window.addEventListener('mousemove', (e) => {
@@ -914,8 +937,16 @@
     }
 
     const dlBtn = document.getElementById('btn-downloads');
+    const dlBadge = document.getElementById('dl-active-badge');
+    const activeCount = state.active_downloads_count || 0;
     if (dlBtn) {
-      dlBtn.classList.toggle('has-active', (state.active_downloads_count || 0) > 0);
+      dlBtn.classList.toggle('has-active', activeCount > 0);
+      dlBtn.title = activeCount > 0
+        ? `Downloads (${activeCount} active) — Ctrl+J`
+        : 'Downloads (Ctrl+J)';
+    }
+    if (dlBadge) {
+      dlBadge.textContent = activeCount > 9 ? '9+' : String(activeCount || '');
     }
     const dlPill = document.getElementById('download-pill');
     const dlText = document.getElementById('download-pill-text');
@@ -924,7 +955,7 @@
     if (dlPill && dlText && dlActions && dlFill) {
       const dl = state.active_download;
       if (dl) {
-        dlPill.className = 'download-pill visible';
+        const extra = activeCount > 1 ? ` (+${activeCount - 1})` : '';
         const makePillBtn = (label, iconId, payload) => {
           const b = document.createElement('button');
           b.className = 'download-pill-btn';
@@ -937,42 +968,59 @@
           });
           return b;
         };
-        dlActions.innerHTML = '';
+
+        const pillSig = `${dl.id}:${dl.state}:${dl.can_resume ? 1 : 0}`;
+        if (pillSig !== lastDownloadPillSig) {
+          lastDownloadPillSig = pillSig;
+          dlActions.innerHTML = '';
+          if (dl.state === 'in_progress') {
+            dlActions.appendChild(makePillBtn('Pause download', 'icon-pause', { kind: 'pause_download', id: dl.id }));
+            dlActions.appendChild(makePillBtn('Cancel download', 'icon-close', { kind: 'cancel_download', id: dl.id }));
+          } else if (dl.state === 'paused') {
+            dlActions.appendChild(makePillBtn('Resume download', 'icon-play', { kind: 'resume_download', id: dl.id }));
+            dlActions.appendChild(makePillBtn('Cancel download', 'icon-close', { kind: 'cancel_download', id: dl.id }));
+          } else if (dl.state === 'completed') {
+            dlActions.appendChild(makePillBtn('Open file', 'icon-file', { kind: 'open_download', id: dl.id }));
+            dlActions.appendChild(makePillBtn('Show in folder', 'icon-folder', { kind: 'reveal_download', id: dl.id }));
+            dlActions.appendChild(makePillBtn('Dismiss', 'icon-close', { kind: 'dismiss_download' }));
+          } else {
+            if (dl.can_resume) {
+              dlActions.appendChild(makePillBtn('Resume download', 'icon-play', { kind: 'resume_download', id: dl.id }));
+            }
+            dlActions.appendChild(makePillBtn('Dismiss', 'icon-close', { kind: 'dismiss_download' }));
+          }
+        }
+
+        dlPill.className = 'download-pill visible';
         if (dl.state === 'in_progress') {
-          const suffix = dl.percent !== null && dl.percent !== undefined
+          const pctPart = dl.percent !== null && dl.percent !== undefined
             ? `${dl.percent}%`
             : `${(dl.bytes_received / (1024 * 1024)).toFixed(1)} MB`;
-          dlText.textContent = `${dl.filename} · ${suffix}`;
-          dlPill.title = `${dl.filename} (${suffix}) — Click for Downloads (Ctrl+J)`;
+          const speedPart = formatSpeedCompact(dl.speed_bytes_per_sec);
+          const etaPart = formatEtaCompact(dl.eta_seconds);
+          const metaParts = [pctPart, speedPart, etaPart].filter(Boolean).join(' · ');
+          dlText.textContent = `${dl.filename} · ${pctPart}${extra}`;
+          dlPill.title = `${dl.filename} (${metaParts}) — Click for Downloads (Ctrl+J)`;
           dlFill.style.width = `${dl.percent !== null && dl.percent !== undefined ? dl.percent : 35}%`;
-          dlActions.appendChild(makePillBtn('Pause download', 'icon-pause', { kind: 'pause_download', id: dl.id }));
-          dlActions.appendChild(makePillBtn('Cancel download', 'icon-close', { kind: 'cancel_download', id: dl.id }));
         } else if (dl.state === 'paused') {
           dlPill.classList.add('paused');
-          dlText.textContent = `${dl.filename} · Paused`;
+          dlText.textContent = `${dl.filename} · Paused${extra}`;
           dlPill.title = `${dl.filename} (Paused) — Click for Downloads (Ctrl+J)`;
           dlFill.style.width = `${dl.percent || 0}%`;
-          dlActions.appendChild(makePillBtn('Resume download', 'icon-play', { kind: 'resume_download', id: dl.id }));
-          dlActions.appendChild(makePillBtn('Cancel download', 'icon-close', { kind: 'cancel_download', id: dl.id }));
         } else if (dl.state === 'completed') {
           dlPill.classList.add('completed');
           dlText.textContent = `Saved: ${dl.filename}`;
           dlPill.title = `Downloaded ${dl.filename} — Click for Downloads (Ctrl+J)`;
           dlFill.style.width = '0%';
-          dlActions.appendChild(makePillBtn('Open file', 'icon-file', { kind: 'open_download', id: dl.id }));
-          dlActions.appendChild(makePillBtn('Show in folder', 'icon-folder', { kind: 'reveal_download', id: dl.id }));
-          dlActions.appendChild(makePillBtn('Dismiss', 'icon-close', { kind: 'dismiss_download' }));
         } else {
           dlPill.classList.add('error');
           dlText.textContent = `${dl.filename} · ${dl.state === 'canceled' ? 'Canceled' : (dl.error || 'Failed')}`;
           dlPill.title = `${dl.filename} — Click for Downloads (Ctrl+J)`;
           dlFill.style.width = '0%';
-          if (dl.can_resume) {
-            dlActions.appendChild(makePillBtn('Resume download', 'icon-play', { kind: 'resume_download', id: dl.id }));
-          }
-          dlActions.appendChild(makePillBtn('Dismiss', 'icon-close', { kind: 'dismiss_download' }));
         }
       } else {
+        lastDownloadPillSig = '';
+        dlActions.innerHTML = '';
         dlPill.classList.remove('visible');
         dlFill.style.width = '0%';
       }

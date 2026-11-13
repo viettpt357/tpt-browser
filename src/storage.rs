@@ -92,6 +92,8 @@ pub struct BrowserState {
     pub history_auto_delete: HistoryAutoDelete,
     #[serde(default)]
     pub downloads: Vec<DownloadEntry>,
+    #[serde(default)]
+    pub download_dir: Option<String>,
 }
 
 impl Default for BrowserState {
@@ -120,6 +122,7 @@ impl Default for BrowserState {
             history: Vec::new(),
             history_auto_delete: HistoryAutoDelete::Never,
             downloads: Vec::new(),
+            download_dir: None,
         }
     }
 }
@@ -383,6 +386,66 @@ impl BrowserState {
             .retain(|d| matches!(d.state, DownloadState::InProgress | DownloadState::Paused));
         self.downloads.len() != before
     }
+
+    pub fn set_download_dir(&mut self, dir: Option<String>) {
+        self.download_dir = dir
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty() && Path::new(s).is_dir());
+    }
+
+    /// Build a collision-free save path inside `dir` while stripping path traversal and
+    /// Windows-disallowed filename characters.
+    pub fn resolve_unique_download_path(dir: &Path, filename: &str) -> Option<PathBuf> {
+        if !dir.is_dir() {
+            return None;
+        }
+        let base_name = Path::new(filename)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("download");
+        let sanitized: String = base_name
+            .chars()
+            .map(|c| {
+                if c.is_control() || matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')
+                {
+                    '_'
+                } else {
+                    c
+                }
+            })
+            .collect();
+        let trimmed = sanitized.trim_matches(|c: char| c == ' ' || c == '.');
+        let clean_name = if trimmed.is_empty() {
+            "download".to_string()
+        } else {
+            trimmed.to_string()
+        };
+
+        let candidate = dir.join(&clean_name);
+        if !candidate.exists() {
+            return Some(candidate);
+        }
+
+        let clean_path = Path::new(&clean_name);
+        let stem = clean_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("download");
+        let ext = clean_path.extension().and_then(|e| e.to_str());
+
+        for idx in 1..=10_000u32 {
+            let next_name = match ext {
+                Some(e) if !e.is_empty() => format!("{stem} ({idx}).{e}"),
+                _ => format!("{stem} ({idx})"),
+            };
+            let next_path = dir.join(next_name);
+            if !next_path.exists() {
+                return Some(next_path);
+            }
+        }
+        None
+    }
 }
 
 #[cfg(test)]
@@ -507,6 +570,21 @@ mod tests {
         assert!(loaded.clear_finished_downloads());
         assert!(loaded.downloads.is_empty());
 
+        let dl_dir = std::env::temp_dir().join(format!("tpt_dl_dir_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dl_dir);
+        std::fs::create_dir_all(&dl_dir).unwrap();
+        state.set_download_dir(Some(dl_dir.to_string_lossy().to_string()));
+        assert!(state.download_dir.is_some());
+
+        let first = BrowserState::resolve_unique_download_path(&dl_dir, "../../evil:file?.zip").unwrap();
+        assert_eq!(first.file_name().unwrap().to_string_lossy(), "evil_file_.zip");
+        std::fs::write(&first, b"test").unwrap();
+        let second = BrowserState::resolve_unique_download_path(&dl_dir, "../../evil:file?.zip").unwrap();
+        assert_eq!(second.file_name().unwrap().to_string_lossy(), "evil_file_ (1).zip");
+
+        state.set_download_dir(None);
+        assert!(state.download_dir.is_none());
+        let _ = std::fs::remove_dir_all(&dl_dir);
         let _ = std::fs::remove_file(&temp_path);
     }
 }

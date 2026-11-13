@@ -1,3 +1,6 @@
+use std::collections::HashSet;
+use std::path::Path;
+
 use serde::{Deserialize, Serialize};
 
 use crate::storage::{Bookmark, BrowserState, DownloadEntry, DownloadState, HistoryAutoDelete, HistoryEntry};
@@ -27,6 +30,31 @@ pub struct UiTabItem {
     pub blocked_count: u64,
 }
 
+fn compute_download_percent(bytes_received: u64, total_bytes: i64) -> Option<u8> {
+    if total_bytes > 0 {
+        let p = ((bytes_received as u128 * 100) / (total_bytes as u128)).min(100);
+        Some(p as u8)
+    } else {
+        None
+    }
+}
+
+fn compute_eta_seconds(
+    bytes_received: u64,
+    total_bytes: i64,
+    speed_bytes_per_sec: u64,
+) -> Option<u64> {
+    if speed_bytes_per_sec == 0 || total_bytes <= 0 {
+        return None;
+    }
+    let total = total_bytes as u64;
+    if bytes_received >= total {
+        return None;
+    }
+    let remaining = total - bytes_received;
+    Some((remaining / speed_bytes_per_sec).max(1))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UiDownloadBadge {
     pub id: u64,
@@ -36,15 +64,20 @@ pub struct UiDownloadBadge {
     pub bytes_received: u64,
     pub total_bytes: i64,
     pub speed_bytes_per_sec: u64,
+    pub eta_seconds: Option<u64>,
     pub can_resume: bool,
     pub error: Option<String>,
 }
 
 impl From<&DownloadEntry> for UiDownloadBadge {
     fn from(entry: &DownloadEntry) -> Self {
-        let percent = if entry.total_bytes > 0 {
-            let p = ((entry.bytes_received as u128 * 100) / (entry.total_bytes as u128)).min(100);
-            Some(p as u8)
+        let percent = compute_download_percent(entry.bytes_received, entry.total_bytes);
+        let eta_seconds = if entry.state == DownloadState::InProgress {
+            compute_eta_seconds(
+                entry.bytes_received,
+                entry.total_bytes,
+                entry.speed_bytes_per_sec,
+            )
         } else {
             None
         };
@@ -56,8 +89,41 @@ impl From<&DownloadEntry> for UiDownloadBadge {
             bytes_received: entry.bytes_received,
             total_bytes: entry.total_bytes,
             speed_bytes_per_sec: entry.speed_bytes_per_sec,
+            eta_seconds,
             can_resume: entry.can_resume,
             error: entry.error.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiDownloadItem {
+    #[serde(flatten)]
+    pub entry: DownloadEntry,
+    pub percent: Option<u8>,
+    pub eta_seconds: Option<u64>,
+    pub file_exists: bool,
+}
+
+impl From<&DownloadEntry> for UiDownloadItem {
+    fn from(entry: &DownloadEntry) -> Self {
+        let percent = compute_download_percent(entry.bytes_received, entry.total_bytes);
+        let eta_seconds = if entry.state == DownloadState::InProgress {
+            compute_eta_seconds(
+                entry.bytes_received,
+                entry.total_bytes,
+                entry.speed_bytes_per_sec,
+            )
+        } else {
+            None
+        };
+        let file_exists = entry.state != DownloadState::Completed
+            || (!entry.path.is_empty() && Path::new(&entry.path).is_file());
+        Self {
+            entry: entry.clone(),
+            percent,
+            eta_seconds,
+            file_exists,
         }
     }
 }
@@ -83,12 +149,14 @@ pub struct UiSyncPayload {
     pub bookmarks: Vec<Bookmark>,
     pub history: Vec<HistoryEntry>,
     pub history_auto_delete: HistoryAutoDelete,
-    pub downloads: Vec<DownloadEntry>,
+    pub downloads: Vec<UiDownloadItem>,
+    pub download_dir: Option<String>,
 }
 
 pub fn select_active_download_badge(
     downloads: &[DownloadEntry],
     dismissed_id: Option<u64>,
+    session_download_ids: Option<&HashSet<u64>>,
 ) -> (Option<UiDownloadBadge>, usize) {
     let active_count = downloads
         .iter()
@@ -100,9 +168,10 @@ pub fn select_active_download_badge(
         .find(|d| d.state == DownloadState::InProgress)
         .or_else(|| downloads.iter().find(|d| d.state == DownloadState::Paused))
         .or_else(|| {
-            downloads
-                .first()
-                .filter(|d| Some(d.id) != dismissed_id)
+            downloads.first().filter(|d| {
+                Some(d.id) != dismissed_id
+                    && session_download_ids.is_none_or(|ids| ids.contains(&d.id))
+            })
         })
         .map(UiDownloadBadge::from);
 
@@ -115,6 +184,7 @@ pub fn build_chrome_sync_payload(
     is_incognito: bool,
     downloads: &[DownloadEntry],
     dismissed_download_id: Option<u64>,
+    session_download_ids: Option<&HashSet<u64>>,
 ) -> UiSyncPayload {
     build_sync_payload_inner(
         tabs,
@@ -122,6 +192,7 @@ pub fn build_chrome_sync_payload(
         is_incognito,
         downloads,
         dismissed_download_id,
+        session_download_ids,
         false,
         false,
     )
@@ -133,6 +204,7 @@ pub fn build_ui_sync_payload(
     is_incognito: bool,
     downloads: &[DownloadEntry],
     dismissed_download_id: Option<u64>,
+    session_download_ids: Option<&HashSet<u64>>,
 ) -> UiSyncPayload {
     let active_url = tabs.active_tab().map(|t| t.url.as_str()).unwrap_or("");
     let is_history_active = active_url.eq_ignore_ascii_case(HISTORY_URL);
@@ -143,6 +215,7 @@ pub fn build_ui_sync_payload(
         is_incognito,
         downloads,
         dismissed_download_id,
+        session_download_ids,
         is_history_active,
         is_downloads_active,
     )
@@ -154,6 +227,7 @@ fn build_sync_payload_inner(
     is_incognito: bool,
     downloads: &[DownloadEntry],
     dismissed_download_id: Option<u64>,
+    session_download_ids: Option<&HashSet<u64>>,
     include_history: bool,
     include_downloads: bool,
 ) -> UiSyncPayload {
@@ -179,7 +253,7 @@ fn build_sync_payload_inner(
     let live_tabs_count = tabs.tabs().len().saturating_sub(hibernated_tabs_count);
 
     let (active_download, active_downloads_count) =
-        select_active_download_badge(downloads, dismissed_download_id);
+        select_active_download_badge(downloads, dismissed_download_id, session_download_ids);
 
     let tab_items = tabs
         .tabs()
@@ -222,9 +296,14 @@ fn build_sync_payload_inner(
         },
         history_auto_delete: state.history_auto_delete,
         downloads: if include_downloads {
-            downloads.to_vec()
+            downloads.iter().map(UiDownloadItem::from).collect()
         } else {
             Vec::new()
+        },
+        download_dir: if include_downloads {
+            state.download_dir.clone()
+        } else {
+            None
         },
     }
 }
@@ -244,7 +323,7 @@ mod tests {
         let mut state = BrowserState::default();
         state.toggle_shield_for_host("github.com");
 
-        let payload = build_ui_sync_payload(&sm, &state, false, &[], None);
+        let payload = build_ui_sync_payload(&sm, &state, false, &[], None, None);
         assert!(!payload.is_incognito);
         assert_eq!(payload.active_tab_id, tab2);
         assert_eq!(payload.active_url, "https://github.com/");
@@ -273,15 +352,34 @@ mod tests {
             error: None,
             started_at_unix: 1000,
         };
-        let nt_payload = build_ui_sync_payload(&sm, &state, true, &[dl], None);
+        let empty_session = HashSet::new();
+        let nt_payload = build_ui_sync_payload(&sm, &state, true, &[dl.clone()], None, Some(&empty_session));
         assert!(nt_payload.is_incognito);
         assert_eq!(nt_payload.active_downloads_count, 1);
         assert_eq!(
             nt_payload.active_download.as_ref().and_then(|d| d.percent),
             Some(25)
         );
+        assert_eq!(
+            nt_payload.active_download.as_ref().and_then(|d| d.eta_seconds),
+            Some(1)
+        );
         assert!(nt_payload.history.is_empty());
         assert!(nt_payload.downloads.is_empty());
+
+        // Old completed downloads from previous sessions do NOT pop up in toolbar badge on startup
+        let old_done = DownloadEntry {
+            state: DownloadState::Completed,
+            speed_bytes_per_sec: 0,
+            ..dl
+        };
+        assert_eq!(
+            select_active_download_badge(&[old_done.clone()], None, Some(&empty_session)).0,
+            None
+        );
+        let mut current_session = HashSet::new();
+        current_session.insert(old_done.id);
+        assert!(select_active_download_badge(&[old_done], None, Some(&current_session)).0.is_some());
 
         let dl_tab = sm.new_tab(DOWNLOADS_URL);
         assert_eq!(sm.active_tab_id(), dl_tab);

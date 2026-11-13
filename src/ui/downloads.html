@@ -116,6 +116,87 @@
   .btn.danger:hover {
     background: rgba(239, 68, 68, 0.28);
   }
+  .btn.subtle {
+    background: rgba(255, 255, 255, 0.05);
+    border-color: var(--border);
+    color: var(--text);
+  }
+  .btn.subtle:hover {
+    background: rgba(255, 255, 255, 0.11);
+  }
+  .subbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    margin-bottom: 14px;
+  }
+  .filter-tabs {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .filter-tab {
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid var(--border);
+    color: var(--muted);
+    border-radius: 999px;
+    padding: 5px 12px;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .filter-tab:hover {
+    color: var(--text);
+    background: rgba(255, 255, 255, 0.08);
+  }
+  .filter-tab.active {
+    background: rgba(56, 189, 248, 0.16);
+    border-color: rgba(56, 189, 248, 0.45);
+    color: #bae6fd;
+  }
+  .filter-count {
+    font-size: 11px;
+    opacity: 0.8;
+  }
+  .save-dir-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    color: var(--muted);
+    min-width: 0;
+    max-width: 100%;
+  }
+  .save-dir-path {
+    color: var(--text);
+    max-width: 280px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .link-btn {
+    background: transparent;
+    border: 1px solid var(--border);
+    color: #bae6fd;
+    border-radius: 6px;
+    padding: 3px 8px;
+    font-size: 11.5px;
+    font-weight: 500;
+    cursor: pointer;
+  }
+  .link-btn:hover {
+    background: rgba(56, 189, 248, 0.14);
+    border-color: rgba(56, 189, 248, 0.4);
+  }
+  body.incognito .non-incognito-only {
+    display: none;
+  }
   .downloads-card {
     background: var(--card);
     border: 1px solid var(--border);
@@ -165,12 +246,20 @@
     min-width: 0;
   }
   .dl-name {
+    display: flex;
+    white-space: nowrap;
     font-size: 14px;
     font-weight: 600;
     color: var(--text);
-    white-space: nowrap;
+    min-width: 0;
+  }
+  .dl-name-stem {
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+  .dl-name.missing {
+    opacity: 0.62;
+    text-decoration: line-through;
   }
   .dl-url {
     font-size: 11.5px;
@@ -290,11 +379,26 @@
 
     <div class="controls">
       <input class="search-input" id="dl-filter" type="text" placeholder="Search downloads by file name or source URL..." autofocus />
-      <button class="btn" id="dl-open-folder-btn">
+      <button class="btn subtle" id="dl-open-folder-btn">
         <svg class="ui-svg" width="14" height="14" aria-hidden="true"><use href="#icon-folder"/></svg>
-        <span>Open Downloads Folder</span>
+        <span>Open Folder</span>
       </button>
       <button class="btn danger" id="dl-clear-btn">Clear Finished</button>
+    </div>
+
+    <div class="subbar">
+      <div class="filter-tabs" id="dl-filter-tabs">
+        <button class="filter-tab active" data-filter="all">All <span class="filter-count" id="cnt-all">0</span></button>
+        <button class="filter-tab" data-filter="active">Active <span class="filter-count" id="cnt-active">0</span></button>
+        <button class="filter-tab" data-filter="completed">Completed <span class="filter-count" id="cnt-completed">0</span></button>
+        <button class="filter-tab" data-filter="interrupted">Interrupted <span class="filter-count" id="cnt-interrupted">0</span></button>
+      </div>
+      <div class="save-dir-bar">
+        <span>Save to:</span>
+        <span class="save-dir-path" id="dl-save-dir">Default (Downloads)</span>
+        <button class="link-btn non-incognito-only" id="dl-change-dir-btn">Change</button>
+        <button class="link-btn non-incognito-only" id="dl-reset-dir-btn" style="display:none">Reset</button>
+      </div>
     </div>
 
     <div class="downloads-card" id="dl-list"></div>
@@ -336,21 +440,144 @@
     return `${Math.floor(diff / 86400)}d ago`;
   }
 
+  function formatEta(secs) {
+    if (!secs || secs <= 0) return '';
+    if (secs < 60) return `~${secs}s left`;
+    if (secs < 3600) return `~${Math.floor(secs / 60)}m ${secs % 60}s left`;
+    return `~${Math.floor(secs / 3600)}h ${Math.floor((secs % 3600) / 60)}m left`;
+  }
+
+  function isHttpUrl(url) {
+    return typeof url === 'string' && /^https?:\/\//i.test(url.trim());
+  }
+
+  function formatDisplayUrl(url) {
+    if (!url) return '';
+    if (url.startsWith('blob:') || url.startsWith('data:')) {
+      return 'Generated file (browser download)';
+    }
+    return url;
+  }
+
+  function appendFilenameSplit(nameEl, filename) {
+    const raw = filename || 'download';
+    const dot = raw.lastIndexOf('.');
+    const hasExt = dot > 0 && dot < raw.length - 1 && (raw.length - dot) <= 10;
+    const stemSpan = document.createElement('span');
+    stemSpan.className = 'dl-name-stem';
+    if (hasExt) {
+      stemSpan.textContent = raw.slice(0, dot);
+      nameEl.appendChild(stemSpan);
+      nameEl.appendChild(document.createTextNode(raw.slice(dot)));
+    } else {
+      stemSpan.textContent = raw;
+      nameEl.appendChild(stemSpan);
+    }
+    nameEl.title = raw;
+  }
+
+  function computeMetaText(dl) {
+    const hasTotal = dl.total_bytes && dl.total_bytes > 0;
+    const pct = dl.percent !== null && dl.percent !== undefined
+      ? dl.percent
+      : (hasTotal ? Math.min(100, Math.round((dl.bytes_received * 100) / dl.total_bytes)) : null);
+
+    if (dl.state === 'in_progress') {
+      const sizeStr = hasTotal
+        ? `${formatBytes(dl.bytes_received)} / ${formatBytes(dl.total_bytes)} (${pct}%)`
+        : formatBytes(dl.bytes_received);
+      const speedStr = dl.speed_bytes_per_sec > 0 ? ` • ${formatBytes(dl.speed_bytes_per_sec)}/s` : '';
+      const etaStr = dl.eta_seconds ? ` • ${formatEta(dl.eta_seconds)}` : '';
+      return { text: `Downloading • ${sizeStr}${speedStr}${etaStr}`, isError: false, pct };
+    }
+    if (dl.state === 'paused') {
+      const sizeStr = hasTotal
+        ? `${formatBytes(dl.bytes_received)} / ${formatBytes(dl.total_bytes)} (${pct}%)`
+        : formatBytes(dl.bytes_received);
+      return { text: `Paused • ${sizeStr}`, isError: false, pct };
+    }
+    if (dl.state === 'completed') {
+      if (dl.file_exists === false) {
+        return { text: 'Removed from disk', isError: true, pct: 100 };
+      }
+      const sizeVal = dl.bytes_received || (hasTotal ? dl.total_bytes : 0);
+      const t = formatTime(dl.started_at_unix);
+      return { text: `Completed • ${formatBytes(sizeVal)}${t ? ` • ${t}` : ''}`, isError: false, pct: 100 };
+    }
+    if (dl.state === 'canceled') {
+      return { text: 'Canceled', isError: true, pct: null };
+    }
+    return { text: dl.error || 'Interrupted', isError: true, pct: null };
+  }
+
   let latestDownloads = [];
+  let activeFilter = 'all';
+  let lastStructureSig = '';
+
+  function matchesCategory(dl, filter) {
+    if (filter === 'active') return dl.state === 'in_progress' || dl.state === 'paused';
+    if (filter === 'completed') return dl.state === 'completed';
+    if (filter === 'interrupted') return dl.state === 'interrupted' || dl.state === 'canceled';
+    return true;
+  }
+
+  function updateFilterCounts() {
+    let active = 0, completed = 0, interrupted = 0;
+    for (const d of latestDownloads) {
+      if (d.state === 'in_progress' || d.state === 'paused') active++;
+      else if (d.state === 'completed') completed++;
+      else interrupted++;
+    }
+    document.getElementById('cnt-all').textContent = String(latestDownloads.length);
+    document.getElementById('cnt-active').textContent = String(active);
+    document.getElementById('cnt-completed').textContent = String(completed);
+    document.getElementById('cnt-interrupted').textContent = String(interrupted);
+  }
 
   function renderDownloads() {
+    updateFilterCounts();
     const list = document.getElementById('dl-list');
     const q = (document.getElementById('dl-filter').value || '').trim().toLowerCase();
-    const filtered = q
-      ? latestDownloads.filter((d) =>
-          (d.filename || '').toLowerCase().includes(q) || (d.url || '').toLowerCase().includes(q))
-      : latestDownloads;
+    const filtered = latestDownloads.filter((d) => {
+      if (!matchesCategory(d, activeFilter)) return false;
+      if (!q) return true;
+      return (d.filename || '').toLowerCase().includes(q) || (d.url || '').toLowerCase().includes(q);
+    });
 
+    const sig = `${activeFilter}:${q}::` + filtered
+      .map((d) => `${d.id}|${d.state}|${d.can_resume ? 1 : 0}|${d.file_exists !== false ? 1 : 0}|${d.error || ''}`)
+      .join(';');
+
+    // Update live progress/speed/ETA in place when row structure & actions have not changed
+    if (sig === lastStructureSig && filtered.length > 0) {
+      for (const dl of filtered) {
+        const row = list.querySelector(`.dl-item[data-dl-id="${dl.id}"]`);
+        if (!row) continue;
+        const meta = computeMetaText(dl);
+        const metaEl = row.querySelector('.dl-meta');
+        if (metaEl) metaEl.textContent = meta.text;
+        const bar = row.querySelector('.dl-progress-bar');
+        if (bar) {
+          bar.className = 'dl-progress-bar' + (dl.state === 'paused' ? ' paused' : '');
+          if (meta.pct !== null) {
+            bar.style.width = `${meta.pct}%`;
+          } else if (dl.state === 'in_progress') {
+            bar.classList.add('indeterminate');
+            bar.style.width = '';
+          } else {
+            bar.style.width = '100%';
+          }
+        }
+      }
+      return;
+    }
+
+    lastStructureSig = sig;
     list.innerHTML = '';
     if (!filtered.length) {
       const empty = document.createElement('div');
       empty.className = 'empty-state';
-      empty.textContent = latestDownloads.length ? 'No matching downloads.' : 'No downloads yet.';
+      empty.textContent = latestDownloads.length ? 'No downloads match this filter.' : 'No downloads yet.';
       list.appendChild(empty);
       return;
     }
@@ -358,12 +585,13 @@
     filtered.forEach((dl) => {
       const row = document.createElement('div');
       row.className = 'dl-item';
+      row.dataset.dlId = String(dl.id);
 
       const iconWrap = document.createElement('div');
       iconWrap.className = 'dl-icon';
-      if (dl.state === 'completed') iconWrap.classList.add('completed');
+      if (dl.state === 'completed' && dl.file_exists !== false) iconWrap.classList.add('completed');
       else if (dl.state === 'paused') iconWrap.classList.add('paused');
-      else if (dl.state === 'interrupted' || dl.state === 'canceled') iconWrap.classList.add('error');
+      else if (dl.state === 'interrupted' || dl.state === 'canceled' || (dl.state === 'completed' && dl.file_exists === false)) iconWrap.classList.add('error');
       iconWrap.appendChild(createSvgIcon(dl.state === 'completed' ? 'icon-file' : 'icon-downloads', 17));
       row.appendChild(iconWrap);
 
@@ -371,43 +599,20 @@
       main.className = 'dl-main';
 
       const nameEl = document.createElement('div');
-      nameEl.className = 'dl-name';
-      nameEl.textContent = dl.filename || 'download';
+      nameEl.className = 'dl-name' + (dl.state === 'completed' && dl.file_exists === false ? ' missing' : '');
+      appendFilenameSplit(nameEl, dl.filename);
       main.appendChild(nameEl);
 
       const urlEl = document.createElement('div');
       urlEl.className = 'dl-url';
-      urlEl.textContent = dl.url || '';
+      urlEl.textContent = formatDisplayUrl(dl.url);
       urlEl.title = dl.path || dl.url || '';
       main.appendChild(urlEl);
 
+      const meta = computeMetaText(dl);
       const metaEl = document.createElement('div');
-      metaEl.className = 'dl-meta';
-      const hasTotal = dl.total_bytes && dl.total_bytes > 0;
-      const pct = hasTotal ? Math.min(100, Math.round((dl.bytes_received * 100) / dl.total_bytes)) : null;
-
-      if (dl.state === 'in_progress') {
-        const sizeStr = hasTotal
-          ? `${formatBytes(dl.bytes_received)} / ${formatBytes(dl.total_bytes)} (${pct}%)`
-          : formatBytes(dl.bytes_received);
-        const speedStr = dl.speed_bytes_per_sec > 0 ? ` • ${formatBytes(dl.speed_bytes_per_sec)}/s` : '';
-        metaEl.textContent = `Downloading • ${sizeStr}${speedStr}`;
-      } else if (dl.state === 'paused') {
-        const sizeStr = hasTotal
-          ? `${formatBytes(dl.bytes_received)} / ${formatBytes(dl.total_bytes)} (${pct}%)`
-          : formatBytes(dl.bytes_received);
-        metaEl.textContent = `Paused • ${sizeStr}`;
-      } else if (dl.state === 'completed') {
-        const sizeVal = dl.bytes_received || (hasTotal ? dl.total_bytes : 0);
-        const t = formatTime(dl.started_at_unix);
-        metaEl.textContent = `Completed • ${formatBytes(sizeVal)}${t ? ` • ${t}` : ''}`;
-      } else if (dl.state === 'canceled') {
-        metaEl.classList.add('error');
-        metaEl.textContent = 'Canceled';
-      } else {
-        metaEl.classList.add('error');
-        metaEl.textContent = dl.error || 'Interrupted';
-      }
+      metaEl.className = 'dl-meta' + (meta.isError ? ' error' : '');
+      metaEl.textContent = meta.text;
       main.appendChild(metaEl);
 
       if (dl.state === 'in_progress' || dl.state === 'paused') {
@@ -415,8 +620,8 @@
         track.className = 'dl-progress-track';
         const bar = document.createElement('div');
         bar.className = 'dl-progress-bar' + (dl.state === 'paused' ? ' paused' : '');
-        if (pct !== null) {
-          bar.style.width = `${pct}%`;
+        if (meta.pct !== null) {
+          bar.style.width = `${meta.pct}%`;
         } else if (dl.state === 'in_progress') {
           bar.classList.add('indeterminate');
         } else {
@@ -452,12 +657,12 @@
       } else if (dl.state === 'paused' || (dl.state === 'interrupted' && dl.can_resume)) {
         actions.appendChild(makeBtn('Resume', 'icon-play', () => postIpc({ kind: 'resume_download', id: dl.id })));
         actions.appendChild(makeBtn('Cancel download', 'icon-close', () => postIpc({ kind: 'cancel_download', id: dl.id }), 'danger', true));
-      } else if (dl.state === 'completed') {
+      } else if (dl.state === 'completed' && dl.file_exists !== false) {
         actions.appendChild(makeBtn('Open', 'icon-file', () => postIpc({ kind: 'open_download', id: dl.id })));
         actions.appendChild(makeBtn('Show in folder', 'icon-folder', () => postIpc({ kind: 'reveal_download', id: dl.id }), '', true));
         actions.appendChild(makeBtn('Remove from list', 'icon-close', () => postIpc({ kind: 'remove_download', id: dl.id }), 'danger', true));
       } else {
-        if (dl.url) {
+        if (isHttpUrl(dl.url)) {
           actions.appendChild(makeBtn('Retry', 'icon-reload', () => postIpc({ kind: 'navigate', input: dl.url })));
         }
         actions.appendChild(makeBtn('Remove from list', 'icon-close', () => postIpc({ kind: 'remove_download', id: dl.id }), 'danger', true));
@@ -469,8 +674,23 @@
   }
 
   document.getElementById('dl-filter').addEventListener('input', renderDownloads);
+  document.getElementById('dl-filter-tabs').addEventListener('click', (e) => {
+    const btn = e.target.closest('.filter-tab');
+    if (!btn) return;
+    activeFilter = btn.dataset.filter || 'all';
+    document.querySelectorAll('.filter-tab').forEach((el) => {
+      el.classList.toggle('active', el === btn);
+    });
+    renderDownloads();
+  });
   document.getElementById('dl-open-folder-btn').addEventListener('click', () => {
     postIpc({ kind: 'open_downloads_folder' });
+  });
+  document.getElementById('dl-change-dir-btn').addEventListener('click', () => {
+    postIpc({ kind: 'pick_downloads_folder' });
+  });
+  document.getElementById('dl-reset-dir-btn').addEventListener('click', () => {
+    postIpc({ kind: 'reset_downloads_folder' });
   });
   document.getElementById('dl-clear-btn').addEventListener('click', () => {
     postIpc({ kind: 'clear_downloads' });
@@ -479,6 +699,15 @@
   window.__veloUpdateNewTab = function(state) {
     if (!state) return;
     document.body.classList.toggle('incognito', Boolean(state.is_incognito));
+    const saveDirEl = document.getElementById('dl-save-dir');
+    const resetBtn = document.getElementById('dl-reset-dir-btn');
+    if (saveDirEl) {
+      saveDirEl.textContent = state.download_dir || 'Default (Downloads)';
+      saveDirEl.title = state.download_dir || 'Default Windows Downloads folder';
+    }
+    if (resetBtn) {
+      resetBtn.style.display = state.download_dir && !state.is_incognito ? 'inline-block' : 'none';
+    }
     latestDownloads = state.downloads || [];
     renderDownloads();
   };

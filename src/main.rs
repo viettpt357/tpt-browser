@@ -1,7 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
@@ -652,8 +652,9 @@ struct DownloadProgressTracker {
     filename: String,
     started_at_unix: u64,
     last_emit_at: Instant,
-    last_emit_bytes: u64,
     last_emit_pct: i64,
+    speed_sample_at: Instant,
+    speed_sample_bytes: u64,
     smoothed_speed: u64,
 }
 
@@ -731,17 +732,29 @@ fn snapshot_download_entry(
     }
 
     let speed_bytes_per_sec = if state == DownloadState::InProgress {
-        let elapsed_secs = now.saturating_duration_since(tracker.last_emit_at).as_secs_f64();
-        let delta = bytes_received.saturating_sub(tracker.last_emit_bytes);
-        if elapsed_secs >= 0.05 && delta > 0 {
-            let inst = (delta as f64 / elapsed_secs) as u64;
-            let smoothed = if tracker.smoothed_speed == 0 {
-                inst
+        let elapsed_secs = now
+            .saturating_duration_since(tracker.speed_sample_at)
+            .as_secs_f64();
+        let delta = bytes_received.saturating_sub(tracker.speed_sample_bytes);
+        if elapsed_secs >= 0.25 {
+            if delta > 0 {
+                let inst = (delta as f64 / elapsed_secs) as u64;
+                let smoothed = if tracker.smoothed_speed == 0 {
+                    inst
+                } else {
+                    (tracker.smoothed_speed * 3 + inst) / 4
+                };
+                tracker.smoothed_speed = smoothed;
             } else {
-                (tracker.smoothed_speed * 3 + inst) / 4
-            };
-            tracker.smoothed_speed = smoothed;
-            smoothed
+                tracker.smoothed_speed = 0;
+            }
+            tracker.speed_sample_at = now;
+            tracker.speed_sample_bytes = bytes_received;
+            tracker.smoothed_speed
+        } else if tracker.smoothed_speed == 0 && elapsed_secs >= 0.05 && delta > 0 {
+            let inst = (delta as f64 / elapsed_secs) as u64;
+            tracker.smoothed_speed = inst;
+            inst
         } else {
             tracker.smoothed_speed
         }
@@ -751,7 +764,6 @@ fn snapshot_download_entry(
     };
 
     tracker.last_emit_at = now;
-    tracker.last_emit_bytes = bytes_received;
     tracker.last_emit_pct = pct;
 
     Some(DownloadEntry {
@@ -770,13 +782,18 @@ fn snapshot_download_entry(
 }
 
 #[cfg(target_os = "windows")]
-fn install_native_downloads(wv: &WebView, window_id: WindowId, proxy: EventLoopProxy<UserEvent>) {
+fn install_native_downloads(
+    wv: &WebView,
+    window_id: WindowId,
+    state: Arc<RwLock<BrowserState>>,
+    proxy: EventLoopProxy<UserEvent>,
+) {
     use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_4;
     use webview2_com::{
         take_pwstr, BytesReceivedChangedEventHandler, DownloadStartingEventHandler,
         StateChangedEventHandler,
     };
-    use windows_core::{Interface, PWSTR};
+    use windows_core::{HSTRING, Interface, PWSTR};
     use wry::WebViewExtWindows;
 
     let Ok(core) = (unsafe { wv.controller().CoreWebView2() }) else {
@@ -799,7 +816,9 @@ fn install_native_downloads(wv: &WebView, window_id: WindowId, proxy: EventLoopP
         };
 
         let mut path_raw = PWSTR::null();
-        let path_str = if unsafe { args.ResultFilePath(&mut path_raw) }.is_ok() && !path_raw.is_null() {
+        let default_path_str = if unsafe { args.ResultFilePath(&mut path_raw) }.is_ok()
+            && !path_raw.is_null()
+        {
             take_pwstr(path_raw)
         } else {
             let mut op_path = PWSTR::null();
@@ -808,6 +827,38 @@ fn install_native_downloads(wv: &WebView, window_id: WindowId, proxy: EventLoopP
             } else {
                 String::new()
             }
+        };
+
+        let mut filename = Path::new(&default_path_str)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("download")
+            .to_string();
+
+        let custom_dir = state.read().ok().and_then(|s| s.download_dir.clone());
+        let path_str = if let Some(dir) = custom_dir {
+            if let Some(target_path) =
+                BrowserState::resolve_unique_download_path(Path::new(&dir), &filename)
+            {
+                if let Some(target_s) = target_path.to_str() {
+                    let htarget = HSTRING::from(target_s);
+                    if unsafe { args.SetResultFilePath(&htarget) }.is_ok() {
+                        if let Some(name) = target_path.file_name().and_then(|n| n.to_str()) {
+                            filename = name.to_string();
+                        }
+                        target_s.to_string()
+                    } else {
+                        default_path_str
+                    }
+                } else {
+                    default_path_str
+                }
+            } else {
+                default_path_str
+            }
+        } else {
+            default_path_str
         };
 
         let mut uri_raw = PWSTR::null();
@@ -822,13 +873,7 @@ fn install_native_downloads(wv: &WebView, window_id: WindowId, proxy: EventLoopP
             .take(2048)
             .collect::<String>();
 
-        let filename = Path::new(&path_str)
-            .file_name()
-            .and_then(|n| n.to_str())
-            .filter(|s| !s.is_empty())
-            .unwrap_or("download")
-            .to_string();
-
+        let now = Instant::now();
         let id = NEXT_DOWNLOAD_ID.fetch_add(1, Ordering::Relaxed);
         let tracker = Arc::new(Mutex::new(DownloadProgressTracker {
             id,
@@ -836,9 +881,10 @@ fn install_native_downloads(wv: &WebView, window_id: WindowId, proxy: EventLoopP
             path: path_str,
             filename,
             started_at_unix: BrowserState::now_unix(),
-            last_emit_at: Instant::now(),
-            last_emit_bytes: 0,
+            last_emit_at: now,
             last_emit_pct: -1,
+            speed_sample_at: now,
+            speed_sample_bytes: 0,
             smoothed_speed: 0,
         }));
 
@@ -907,7 +953,13 @@ fn install_native_downloads(wv: &WebView, window_id: WindowId, proxy: EventLoopP
 }
 
 #[cfg(not(target_os = "windows"))]
-fn install_native_downloads(_wv: &WebView, _window_id: WindowId, _proxy: EventLoopProxy<UserEvent>) {}
+fn install_native_downloads(
+    _wv: &WebView,
+    _window_id: WindowId,
+    _state: Arc<RwLock<BrowserState>>,
+    _proxy: EventLoopProxy<UserEvent>,
+) {
+}
 
 #[cfg(target_os = "windows")]
 fn pause_download_op(id: u64) -> bool {
@@ -1023,6 +1075,39 @@ fn user_downloads_dir() -> Option<PathBuf> {
 
 #[cfg(not(target_os = "windows"))]
 fn user_downloads_dir() -> Option<PathBuf> {
+    None
+}
+
+#[cfg(target_os = "windows")]
+fn pick_folder_dialog() -> Option<String> {
+    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+    use windows::Win32::UI::Shell::{
+        FileOpenDialog, IFileOpenDialog, FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS,
+        SIGDN_FILESYSPATH,
+    };
+
+    unsafe {
+        let dialog: IFileOpenDialog =
+            CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        let opts = dialog.GetOptions().ok()?;
+        dialog
+            .SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST)
+            .ok()?;
+        if dialog.Show(None).is_err() {
+            return None;
+        }
+        let item = dialog.GetResult().ok()?;
+        let pwstr = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        if pwstr.is_null() {
+            return None;
+        }
+        let chosen = webview2_com::take_pwstr(pwstr);
+        (!chosen.is_empty() && Path::new(&chosen).is_dir()).then_some(chosen)
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn pick_folder_dialog() -> Option<String> {
     None
 }
 
@@ -1235,6 +1320,8 @@ pub enum IpcCommand {
         id: u64,
     },
     OpenDownloadsFolder,
+    PickDownloadsFolder,
+    ResetDownloadsFolder,
     RemoveDownload {
         id: u64,
     },
@@ -1308,6 +1395,8 @@ pub fn is_ipc_command_allowed(
                 | IpcCommand::OpenDownload { .. }
                 | IpcCommand::RevealDownload { .. }
                 | IpcCommand::OpenDownloadsFolder
+                | IpcCommand::PickDownloadsFolder
+                | IpcCommand::ResetDownloadsFolder
                 | IpcCommand::RemoveDownload { .. }
                 | IpcCommand::ClearDownloads
                 | IpcCommand::Shortcut { .. }
@@ -1477,6 +1566,7 @@ struct BrowserController {
     is_incognito: bool,
     incognito_downloads: Vec<DownloadEntry>,
     dismissed_download_id: Option<u64>,
+    session_download_ids: HashSet<u64>,
 }
 
 impl BrowserController {
@@ -1570,6 +1660,7 @@ impl BrowserController {
             is_incognito,
             incognito_downloads: Vec::new(),
             dismissed_download_id: None,
+            session_download_ids: HashSet::new(),
         };
 
         let active_id = controller.tabs.active_tab_id();
@@ -1757,7 +1848,7 @@ impl BrowserController {
             configure_webview_client_hints(&wv);
             install_native_shortcuts(&wv, window_id, self.proxy.clone());
             install_favicon_listener(&wv, window_id, tab_id, self.proxy.clone());
-            install_native_downloads(&wv, window_id, self.proxy.clone());
+            install_native_downloads(&wv, window_id, Arc::clone(&self.state), self.proxy.clone());
             if (tab_info.zoom_factor - 1.0).abs() > f64::EPSILON {
                 let _ = wv.zoom(tab_info.zoom_factor);
             }
@@ -2025,6 +2116,7 @@ impl BrowserController {
     }
 
     fn upsert_download_entry(&mut self, entry: DownloadEntry, force_save: bool) {
+        self.session_download_ids.insert(entry.id);
         let should_persist = force_save || !matches!(entry.state, DownloadState::InProgress);
         if self.is_incognito {
             let is_new = !self.incognito_downloads.iter().any(|d| d.id == entry.id);
@@ -2073,6 +2165,12 @@ impl BrowserController {
     }
 
     fn open_downloads_folder(&self) {
+        let custom_dir = self
+            .state
+            .read()
+            .ok()
+            .and_then(|st| st.download_dir.as_deref().map(PathBuf::from))
+            .filter(|p| p.is_dir());
         let dir_from_entry = if self.is_incognito {
             self.incognito_downloads
                 .iter()
@@ -2084,9 +2182,35 @@ impl BrowserController {
                     .find_map(|d| Path::new(&d.path).parent().filter(|p| p.is_dir()).map(Path::to_path_buf))
             })
         };
-        if let Some(dir) = dir_from_entry.or_else(user_downloads_dir) {
+        if let Some(dir) = custom_dir.or(dir_from_entry).or_else(user_downloads_dir) {
             shell_open_path(&dir);
         }
+    }
+
+    fn pick_downloads_folder(&mut self) {
+        if self.is_incognito {
+            return;
+        }
+        if let Some(dir) = pick_folder_dialog() {
+            if let Ok(mut st) = self.state.write() {
+                st.set_download_dir(Some(dir));
+                let _ = st.save();
+            }
+            self.sync_ui();
+        }
+    }
+
+    fn reset_downloads_folder(&mut self) {
+        if self.is_incognito {
+            return;
+        }
+        if let Ok(mut st) = self.state.write() {
+            if st.download_dir.is_some() {
+                st.set_download_dir(None);
+                let _ = st.save();
+            }
+        }
+        self.sync_ui();
     }
 
     fn remove_download_by_id(&mut self, id: u64) {
@@ -2414,6 +2538,8 @@ impl BrowserController {
             IpcCommand::OpenDownload { id } => self.open_download_by_id(id),
             IpcCommand::RevealDownload { id } => self.reveal_download_by_id(id),
             IpcCommand::OpenDownloadsFolder => self.open_downloads_folder(),
+            IpcCommand::PickDownloadsFolder => self.pick_downloads_folder(),
+            IpcCommand::ResetDownloadsFolder => self.reset_downloads_folder(),
             IpcCommand::RemoveDownload { id } => self.remove_download_by_id(id),
             IpcCommand::ClearDownloads => self.clear_finished_downloads(),
             IpcCommand::FindInPage { query, forward } => {
@@ -2431,13 +2557,21 @@ impl BrowserController {
             IpcCommand::ZoomReset => self.apply_zoom_action("zoom_reset"),
             IpcCommand::DismissDownload => {
                 let active_id = if self.is_incognito {
-                    tpt_browser::ui::select_active_download_badge(&self.incognito_downloads, None)
-                        .0
-                        .map(|b| b.id)
+                    tpt_browser::ui::select_active_download_badge(
+                        &self.incognito_downloads,
+                        None,
+                        Some(&self.session_download_ids),
+                    )
+                    .0
+                    .map(|b| b.id)
                 } else if let Ok(st) = self.state.read() {
-                    tpt_browser::ui::select_active_download_badge(&st.downloads, None)
-                        .0
-                        .map(|b| b.id)
+                    tpt_browser::ui::select_active_download_badge(
+                        &st.downloads,
+                        None,
+                        Some(&self.session_download_ids),
+                    )
+                    .0
+                    .map(|b| b.id)
                 } else {
                     None
                 };
@@ -2612,6 +2746,7 @@ impl BrowserController {
             self.is_incognito,
             downloads_slice,
             self.dismissed_download_id,
+            Some(&self.session_download_ids),
         );
         let Ok(raw_chrome_json) = serde_json::to_string(&chrome_payload) else {
             return;
@@ -2632,6 +2767,7 @@ impl BrowserController {
                         self.is_incognito,
                         downloads_slice,
                         self.dismissed_download_id,
+                        Some(&self.session_download_ids),
                     );
                     if let Ok(raw_nt_json) = serde_json::to_string(&internal_payload) {
                         let nt_json = Self::escape_script_json(&raw_nt_json);
@@ -3114,6 +3250,14 @@ mod tests {
             Some(IpcCommand::OpenDownloadsFolder)
         );
         assert_eq!(
+            parse_ipc_command(r#"{"kind":"pick_downloads_folder"}"#),
+            Some(IpcCommand::PickDownloadsFolder)
+        );
+        assert_eq!(
+            parse_ipc_command(r#"{"kind":"reset_downloads_folder"}"#),
+            Some(IpcCommand::ResetDownloadsFolder)
+        );
+        assert_eq!(
             parse_ipc_command(r#"{"kind":"remove_download","id":42}"#),
             Some(IpcCommand::RemoveDownload { id: 42 })
         );
@@ -3130,6 +3274,8 @@ mod tests {
             IpcCommand::OpenDownload { id: 1 },
             IpcCommand::RevealDownload { id: 1 },
             IpcCommand::OpenDownloadsFolder,
+            IpcCommand::PickDownloadsFolder,
+            IpcCommand::ResetDownloadsFolder,
             IpcCommand::RemoveDownload { id: 1 },
             IpcCommand::ClearDownloads,
         ] {
