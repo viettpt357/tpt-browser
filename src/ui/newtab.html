@@ -2,16 +2,21 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<title>New Tab — TPT Browser</title>
+<title>New Tab</title>
 <style>
   :root {
-    --bg: #0b0f17;
-    --card: #131a27;
-    --border: #233047;
+    --bg: #090d16;
+    --glow: #131f33;
+    --surface: rgba(17, 24, 39, 0.78);
+    --surface-hover: rgba(30, 41, 59, 0.9);
+    --border: rgba(148, 163, 184, 0.16);
+    --border-focus: rgba(56, 189, 248, 0.65);
     --text: #e5ecf6;
-    --muted: #8a99b5;
+    --icon: #94a3b8;
     --accent: #38bdf8;
     --indigo: #818cf8;
+    --incognito-glow: #1c1430;
+    --incognito-accent: #a78bfa;
   }
   * {
     box-sizing: border-box;
@@ -21,160 +26,230 @@
   }
   body {
     min-height: 100vh;
-    background: radial-gradient(circle at top, #152238 0%, var(--bg) 65%);
+    background: radial-gradient(ellipse 80% 55% at 50% 28%, var(--glow) 0%, var(--bg) 72%);
     color: var(--text);
     display: flex;
     flex-direction: column;
     align-items: center;
-    padding: 64px 24px;
+    justify-content: center;
+    padding: 32px 24px 64px;
+    gap: 26px;
+  }
+  body.incognito {
+    background: radial-gradient(ellipse 80% 55% at 50% 28%, var(--incognito-glow) 0%, #07060d 72%);
   }
   .hero {
-    text-align: center;
-    margin-bottom: 28px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 14px;
   }
-  .logo {
-    font-size: 38px;
-    font-weight: 800;
-    letter-spacing: -0.5px;
-    background: linear-gradient(90deg, #38bdf8, #818cf8);
-    -webkit-background-clip: text;
-    -webkit-text-fill-color: transparent;
+  .brand-mark {
+    width: 56px;
+    height: 56px;
+    display: block;
+    filter: drop-shadow(0 8px 24px rgba(56, 189, 248, 0.18));
   }
-  .subtitle {
-    color: var(--muted);
-    font-size: 13px;
-    margin-top: 6px;
+  body.incognito .brand-mark {
+    filter: drop-shadow(0 8px 24px rgba(167, 139, 250, 0.24));
+  }
+  .brand-stop-a { stop-color: var(--accent); }
+  .brand-stop-b { stop-color: var(--indigo); }
+  body.incognito .brand-stop-a { stop-color: #c084fc; }
+  body.incognito .brand-stop-b { stop-color: var(--incognito-accent); }
+  .incognito-badge {
+    display: none;
+    width: 36px;
+    height: 36px;
+    border-radius: 999px;
+    background: rgba(139, 92, 246, 0.14);
+    border: 1px solid rgba(167, 139, 250, 0.35);
+    color: #ddd6fe;
+    align-items: center;
+    justify-content: center;
+  }
+  body.incognito .incognito-badge {
+    display: inline-flex;
   }
   .search-box {
     width: 100%;
-    max-width: 600px;
-    background: var(--card);
+    max-width: 520px;
+    height: 48px;
+    background: var(--surface);
     border: 1px solid var(--border);
-    border-radius: 12px;
-    padding: 12px 16px;
+    border-radius: 999px;
+    padding: 0 8px 0 18px;
     display: flex;
     align-items: center;
-    gap: 10px;
-    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
-    margin-bottom: 32px;
+    gap: 12px;
+    box-shadow: 0 16px 40px rgba(0, 0, 0, 0.38);
+    transition: border-color 140ms ease, box-shadow 140ms ease, background 140ms ease;
   }
   .search-box:focus-within {
-    border-color: var(--accent);
+    border-color: var(--border-focus);
+    box-shadow: 0 16px 42px rgba(0, 0, 0, 0.45), 0 0 0 3px rgba(56, 189, 248, 0.12);
+  }
+  body.incognito .search-box:focus-within {
+    border-color: rgba(167, 139, 250, 0.65);
+    box-shadow: 0 16px 42px rgba(0, 0, 0, 0.45), 0 0 0 3px rgba(167, 139, 250, 0.14);
   }
   .search-box input {
     flex: 1;
+    min-width: 0;
     background: transparent;
     border: none;
     outline: none;
     color: var(--text);
-    font-size: 15px;
+    font-size: 14px;
+    caret-color: var(--accent);
   }
-  .sleep-action {
-    margin-bottom: 32px;
-  }
-  .sleep-btn {
-    background: rgba(129, 140, 248, 0.14);
-    border: 1px solid rgba(129, 140, 248, 0.4);
-    color: #c7d2fe;
-    padding: 9px 18px;
-    border-radius: 8px;
-    font-size: 13px;
-    font-weight: 600;
-    cursor: pointer;
-    display: inline-flex;
-    align-items: center;
-    gap: 7px;
+  body.incognito .search-box input {
+    caret-color: var(--incognito-accent);
   }
   .ui-svg {
     display: block;
     flex-shrink: 0;
     pointer-events: none;
-    color: var(--muted);
-  }
-  .sleep-btn .ui-svg,
-  .incognito-banner .ui-svg {
     color: currentColor;
   }
-  .sleep-btn:hover {
-    background: rgba(129, 140, 248, 0.25);
+  .search-icon {
+    color: var(--icon);
+  }
+  .icon-btn {
+    width: 40px;
+    height: 40px;
+    border-radius: 999px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    color: var(--icon);
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    transition: background 140ms ease, border-color 140ms ease, color 140ms ease, transform 120ms ease;
+  }
+  .icon-btn-sm {
+    width: 32px;
+    height: 32px;
+    border: none;
+    background: transparent;
+    color: var(--icon);
+    border-radius: 999px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    transition: background 140ms ease, color 140ms ease;
+  }
+  .icon-btn:hover,
+  .icon-btn-sm:hover {
+    background: var(--surface-hover);
+    color: var(--text);
+  }
+  .icon-btn:hover {
+    border-color: var(--border-focus);
+    transform: translateY(-1px);
+  }
+  body.incognito .icon-btn:hover {
+    border-color: rgba(167, 139, 250, 0.55);
+  }
+  .icon-btn:focus-visible,
+  .icon-btn-sm:focus-visible,
+  .bm-card:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+  .quick-actions {
+    display: flex;
+    gap: 12px;
+    align-items: center;
+    justify-content: center;
   }
   .bookmarks-grid {
     display: flex;
     flex-wrap: wrap;
-    gap: 10px;
+    gap: 8px;
     justify-content: center;
-    max-width: 680px;
+    max-width: 560px;
+  }
+  .bookmarks-grid:empty {
+    display: none;
   }
   .bm-card {
-    background: var(--card);
+    background: var(--surface);
     border: 1px solid var(--border);
     color: var(--text);
-    padding: 10px 16px;
-    border-radius: 8px;
-    font-size: 13px;
+    padding: 7px 12px;
+    border-radius: 999px;
+    font-size: 12px;
     cursor: pointer;
-    text-decoration: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    max-width: 180px;
+    transition: border-color 140ms ease, background 140ms ease;
   }
   .bm-card:hover {
-    border-color: var(--accent);
+    border-color: var(--border-focus);
+    background: var(--surface-hover);
   }
-  .incognito-banner {
-    display: none;
-    max-width: 600px;
-    margin-bottom: 24px;
-    padding: 12px 16px;
-    border-radius: 10px;
-    background: rgba(139, 92, 246, 0.14);
-    border: 1px solid rgba(139, 92, 246, 0.4);
-    color: #ddd6fe;
-    font-size: 13px;
-    text-align: center;
-    line-height: 1.45;
+  .bm-card .ui-svg {
+    color: var(--icon);
   }
-  body.incognito {
-    background: radial-gradient(circle at top, #1f1733 0%, #0b0a12 65%);
-  }
-  body.incognito .incognito-banner {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: 8px;
-  }
-  .sleep-action {
-    display: flex;
-    gap: 10px;
-    flex-wrap: wrap;
-    justify-content: center;
-    margin-bottom: 32px;
+  .bm-title {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 </style>
 </head>
 <body>
   <svg xmlns="http://www.w3.org/2000/svg" style="display:none" aria-hidden="true">
     <symbol id="icon-search" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></symbol>
-    <symbol id="icon-sleep" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></symbol>
-    <symbol id="icon-history" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 15"/></symbol>
+    <symbol id="icon-go" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="13 6 19 12 13 18"/></symbol>
+    <symbol id="icon-sleep" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></symbol>
+    <symbol id="icon-history" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 15"/></symbol>
+    <symbol id="icon-downloads" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11"/><polyline points="7 11 12 16 17 11"/><path d="M5 20h14"/></symbol>
     <symbol id="icon-incognito" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11h18"/><path d="M5 11l2-6h10l2 6"/><circle cx="8.5" cy="16" r="2.5"/><circle cx="15.5" cy="16" r="2.5"/><path d="M11 16h2"/></symbol>
+    <symbol id="icon-globe" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8"/><path d="M12 3a13.5 13.5 0 0 0 0 18 13.5 13.5 0 0 0 0-18Z"/></symbol>
   </svg>
 
   <div class="hero">
-    <div class="logo">TPT Browser</div>
-    <div class="subtitle">Ultra-Low RAM • Native Ad & Tracker Shield • Native Privacy Mode</div>
+    <svg class="brand-mark" viewBox="0 0 64 64" fill="none" role="img" aria-label="TPT Browser">
+      <defs>
+        <linearGradient id="brand-grad" x1="10" y1="8" x2="54" y2="56" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" class="brand-stop-a"/>
+          <stop offset="100%" class="brand-stop-b"/>
+        </linearGradient>
+      </defs>
+      <circle cx="32" cy="32" r="24" stroke="url(#brand-grad)" stroke-width="2" stroke-opacity="0.32"/>
+      <path d="M32 10L48 47L32 39L16 47L32 10Z" fill="url(#brand-grad)" fill-opacity="0.16" stroke="url(#brand-grad)" stroke-width="2.2" stroke-linejoin="round"/>
+      <circle cx="32" cy="30" r="3" fill="url(#brand-grad)"/>
+    </svg>
+
+    <div class="incognito-badge" id="nt-incognito-banner" role="status" aria-label="Incognito Window — Browsing history, cookies, and site storage are not saved after you close this window." title="Incognito Window">
+      <svg class="ui-svg" width="16" height="16" aria-hidden="true"><use href="#icon-incognito"/></svg>
+    </div>
   </div>
 
-  <div class="incognito-banner" id="nt-incognito-banner">
-    <svg class="ui-svg" width="16" height="16" aria-hidden="true"><use href="#icon-incognito"/></svg>
-    <span><strong>Incognito Window</strong> — Browsing history, cookies, and site storage are not saved after you close this window.</span>
-  </div>
+  <form class="search-box" id="nt-search-form" role="search">
+    <svg class="ui-svg search-icon" width="16" height="16" aria-hidden="true"><use href="#icon-search"/></svg>
+    <input id="nt-search" type="text" inputmode="search" autocomplete="off" aria-label="Search or enter web address" autofocus />
+    <button type="submit" class="icon-btn-sm" id="nt-go-btn" aria-label="Search or navigate" title="Search or navigate">
+      <svg class="ui-svg" width="15" height="15" aria-hidden="true"><use href="#icon-go"/></svg>
+    </button>
+  </form>
 
-  <div class="search-box">
-    <svg class="ui-svg" width="16" height="16" aria-hidden="true"><use href="#icon-search"/></svg>
-    <input id="nt-search" type="text" placeholder="Search Google or enter a web address..." autofocus />
-  </div>
-
-  <div class="sleep-action">
-    <button class="sleep-btn" id="nt-sleep-btn"><svg class="ui-svg" width="14" height="14" aria-hidden="true"><use href="#icon-sleep"/></svg><span>Hibernate Background Tabs (Alt+S)</span></button>
-    <button class="sleep-btn" id="nt-history-btn"><svg class="ui-svg" width="14" height="14" aria-hidden="true"><use href="#icon-history"/></svg><span>Browsing History (Ctrl+H)</span></button>
+  <div class="quick-actions">
+    <button type="button" class="icon-btn" id="nt-sleep-btn" aria-label="Hibernate Background Tabs (Alt+S)" title="Hibernate Background Tabs (Alt+S)">
+      <svg class="ui-svg" width="17" height="17" aria-hidden="true"><use href="#icon-sleep"/></svg>
+    </button>
+    <button type="button" class="icon-btn" id="nt-history-btn" aria-label="Browsing History (Ctrl+H)" title="Browsing History (Ctrl+H)">
+      <svg class="ui-svg" width="17" height="17" aria-hidden="true"><use href="#icon-history"/></svg>
+    </button>
+    <button type="button" class="icon-btn" id="nt-downloads-btn" aria-label="Downloads (Ctrl+J)" title="Downloads (Ctrl+J)">
+      <svg class="ui-svg" width="17" height="17" aria-hidden="true"><use href="#icon-downloads"/></svg>
+    </button>
   </div>
 
   <div class="bookmarks-grid" id="nt-bookmarks"></div>
@@ -186,11 +261,13 @@
     }
   }
 
+  const searchForm = document.getElementById('nt-search-form');
   const searchInput = document.getElementById('nt-search');
-  searchInput.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' && searchInput.value.trim()) {
-      e.preventDefault();
-      postIpc({ kind: 'navigate', input: searchInput.value.trim() });
+  searchForm.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const query = searchInput.value.trim();
+    if (query) {
+      postIpc({ kind: 'navigate', input: query });
     }
   });
 
@@ -199,6 +276,9 @@
   });
   document.getElementById('nt-history-btn').addEventListener('click', () => {
     postIpc({ kind: 'navigate', input: 'velo://history' });
+  });
+  document.getElementById('nt-downloads-btn').addEventListener('click', () => {
+    postIpc({ kind: 'navigate', input: 'velo://downloads' });
   });
 
   window.__veloUpdateNewTab = function(state) {
@@ -209,8 +289,25 @@
     grid.innerHTML = '';
     (state.bookmarks || []).forEach((bm) => {
       const btn = document.createElement('button');
+      btn.type = 'button';
       btn.className = 'bm-card';
-      btn.textContent = bm.title;
+      btn.title = bm.title ? `${bm.title} (${bm.url})` : bm.url;
+      btn.setAttribute('aria-label', bm.title || bm.url);
+
+      const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      svg.setAttribute('class', 'ui-svg');
+      svg.setAttribute('width', '13');
+      svg.setAttribute('height', '13');
+      svg.setAttribute('aria-hidden', 'true');
+      const use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
+      use.setAttribute('href', '#icon-globe');
+      svg.appendChild(use);
+
+      const label = document.createElement('span');
+      label.className = 'bm-title';
+      label.textContent = bm.title || bm.url;
+
+      btn.append(svg, label);
       btn.addEventListener('click', () => postIpc({ kind: 'navigate', input: bm.url }));
       grid.appendChild(btn);
     });

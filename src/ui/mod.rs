@@ -406,6 +406,9 @@ mod tests {
 
         assert!(NEWTAB_HTML.contains("__veloUpdateNewTab"));
         assert!(NEWTAB_HTML.contains("Hibernate Background Tabs"));
+        assert!(NEWTAB_HTML.contains("brand-mark"));
+        assert!(NEWTAB_HTML.contains("icon-downloads"));
+        assert!(!NEWTAB_HTML.contains("Ultra-Low RAM"));
         assert!(!NEWTAB_HTML.contains("Ads & Trackers Blocked"));
         assert!(HISTORY_HTML.contains("__veloUpdateNewTab"));
     }
