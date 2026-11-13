@@ -2,7 +2,7 @@ use std::time::{Duration, Instant};
 
 use crate::url_cleaner::{extract_host, is_internal_url, HISTORY_URL, NEWTAB_URL};
 
-pub const IDLE_HIBERNATE_DURATION: Duration = Duration::from_secs(300);
+pub const IDLE_HIBERNATE_DURATION: Duration = Duration::from_secs(120);
 
 #[derive(Debug, Clone)]
 pub struct TabInfo {
@@ -434,13 +434,22 @@ mod tests {
         assert!(!sm.hibernate_tab(tab3));
         assert!(!sm.hibernate_tab(tab1));
 
-        // Backdate tab1 and tab2 by 6 minutes
-        let six_mins_ago = Instant::now() - Duration::from_secs(360);
-        sm.set_last_active_for_test(tab1, six_mins_ago);
-        sm.set_last_active_for_test(tab2, six_mins_ago);
+        assert_eq!(IDLE_HIBERNATE_DURATION, Duration::from_secs(120));
+
+        // Tab idle for 90s should remain awake (< 2 minutes)
+        let now = Instant::now();
+        sm.set_last_active_for_test(tab2, now - Duration::from_secs(90));
+        assert!(sm
+            .collect_idle_tabs_for_hibernation(now, IDLE_HIBERNATE_DURATION)
+            .is_empty());
+
+        // Backdate tab1 and tab2 beyond 2 minutes
+        let over_two_mins_ago = now - Duration::from_secs(130);
+        sm.set_last_active_for_test(tab1, over_two_mins_ago);
+        sm.set_last_active_for_test(tab2, over_two_mins_ago);
 
         let idle_hibernated =
-            sm.collect_idle_tabs_for_hibernation(Instant::now(), IDLE_HIBERNATE_DURATION);
+            sm.collect_idle_tabs_for_hibernation(now, IDLE_HIBERNATE_DURATION);
         assert_eq!(idle_hibernated, vec![tab2]);
         assert!(sm.get_tab(tab2).unwrap().hibernated);
         assert!(!sm.get_tab(tab1).unwrap().hibernated);

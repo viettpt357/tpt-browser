@@ -18,7 +18,7 @@ Mainstream browsers bundle background telemetry, sync engines, heavy extension r
 - **Instant Tab Switching & Privacy-Safe Local Favicons:** Live tabs switch instantaneously by toggling child WebView bounds and visibility. Tab favicons are extracted locally from WebView2 (`ICoreWebView2_15` `FaviconChanged` + PNG stream) with zero external favicon API requests.
 - **Crash-Safe Tab Session & Closed-Tab Recovery:** Session tabs save automatically on tab/navigation changes, and closed tabs can be reopened with `Ctrl+Shift+T`.
 - **Zero-RAM Tab Hibernation:**
-  - Automatically checks every **15 seconds** and hibernates any non-active, non-pinned tab idle for **>= 5 minutes**.
+  - Automatically checks every **15 seconds** and hibernates any non-active, non-pinned tab idle for **>= 2 minutes**.
   - Click the sleep icon on any background tab or press `Alt+S` ("Sleep All Background Tabs") to free RAM immediately.
   - Hibernating a tab drops its `wry::WebView` instance (**0 MB RAM**) while keeping the tab in the tab strip.
 
