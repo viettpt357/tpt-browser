@@ -195,6 +195,32 @@ pub fn resolve_input(input: &str) -> String {
     )
 }
 
+/// Resolves dragged words/URLs dropped on the tab bar into a safe HTTP/HTTPS search or target URL.
+pub fn resolve_quick_find_url(raw_input: &str) -> Option<String> {
+    let normalized: String = raw_input
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let clipped: String = normalized.chars().take(2000).collect();
+    let trimmed = clipped.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let resolved = resolve_input(trimmed);
+    if is_http_or_https(&resolved) {
+        Some(resolved)
+    } else {
+        Some(format!(
+            "https://www.google.com/search?q={}",
+            urlencoding::encode(trimmed)
+        ))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -320,5 +346,26 @@ mod tests {
         assert!(is_internal_url("about:blank"));
         assert!(!is_internal_url("velo://evil"));
         assert!(!resolve_input("velo://evil").starts_with("velo://"));
+    }
+
+    #[test]
+    fn test_resolve_quick_find_url_searches_words_and_opens_urls_safely() {
+        assert_eq!(resolve_quick_find_url("   \n\t  "), None);
+        assert_eq!(
+            resolve_quick_find_url("rust  async\nruntime"),
+            Some("https://www.google.com/search?q=rust%20async%20runtime".to_string())
+        );
+        assert_eq!(
+            resolve_quick_find_url("github.com"),
+            Some("https://github.com/".to_string())
+        );
+        assert_eq!(
+            resolve_quick_find_url("https://example.com/page?utm_source=x&id=2"),
+            Some("https://example.com/page?id=2".to_string())
+        );
+        assert_eq!(
+            resolve_quick_find_url("velo://history"),
+            Some("https://www.google.com/search?q=velo%3A%2F%2Fhistory".to_string())
+        );
     }
 }

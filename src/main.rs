@@ -25,8 +25,8 @@ use tpt_browser::ui::{
 };
 use tpt_browser::url_cleaner::{
     clean_tracking_url, extract_host, is_http_or_https, is_internal_url,
-    is_privileged_internal_url, is_safe_navigation_url, resolve_input, DOWNLOADS_URL, HISTORY_URL,
-    NEWTAB_URL,
+    is_privileged_internal_url, is_safe_navigation_url, resolve_input, resolve_quick_find_url,
+    DOWNLOADS_URL, HISTORY_URL, NEWTAB_URL,
 };
 
 #[cfg(target_os = "windows")]
@@ -1343,6 +1343,9 @@ pub enum IpcCommand {
         input: String,
     },
     NewTab,
+    QuickFindTab {
+        input: String,
+    },
     NewIncognitoWindow,
     ReopenClosedTab,
     SelectTab {
@@ -2562,6 +2565,16 @@ impl BrowserController {
                 self.navigate_tab(target_tab, &input);
             }
             IpcCommand::NewTab => self.handle_shortcut("new_tab"),
+            IpcCommand::QuickFindTab { input } => {
+                if let Some(target_url) = resolve_quick_find_url(&input) {
+                    let new_id = self.tabs.new_tab(&target_url);
+                    self.spawn_or_rebuild_tab_webview(new_id);
+                    self.update_visibility_and_bounds();
+                    self.focus_active_content();
+                    self.persist_session_tabs();
+                    self.sync_ui();
+                }
+            }
             IpcCommand::NewIncognitoWindow => self.handle_shortcut("new_incognito_window"),
             IpcCommand::ReopenClosedTab => self.handle_shortcut("reopen_closed_tab"),
             IpcCommand::SelectTab { id } => self.activate_tab(id),
@@ -3232,7 +3245,27 @@ mod tests {
             parse_ipc_command(r#"{"kind":"dismiss_download"}"#),
             Some(IpcCommand::DismissDownload)
         );
+        assert_eq!(
+            parse_ipc_command(r#"{"kind":"quick_find_tab","input":"rust async"}"#),
+            Some(IpcCommand::QuickFindTab {
+                input: "rust async".to_string()
+            })
+        );
 
+        assert!(is_ipc_command_allowed(
+            &IpcCommand::QuickFindTab {
+                input: "rust".to_string()
+            },
+            None,
+            false
+        ));
+        assert!(!is_ipc_command_allowed(
+            &IpcCommand::QuickFindTab {
+                input: "rust".to_string()
+            },
+            Some(1),
+            false
+        ));
         assert!(!is_ipc_command_allowed(&IpcCommand::NewIncognitoWindow, Some(1), false));
         assert!(!is_ipc_command_allowed(&IpcCommand::ReopenClosedTab, Some(1), false));
         assert!(!is_ipc_command_allowed(

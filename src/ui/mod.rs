@@ -393,6 +393,8 @@ mod tests {
         assert!(CHROME_HTML.contains("sleep_background"));
         assert!(CHROME_HTML.contains("toggle_shield"));
         assert!(CHROME_HTML.contains("toggle_bookmark"));
+        assert!(CHROME_HTML.contains("quick_find_tab"));
+        assert!(CHROME_HTML.contains("quickfind-drop-hint"));
         assert!(CHROME_HTML.contains("icon-sleep"));
         assert!(CHROME_HTML.contains("icon-shield"));
         assert!(CHROME_HTML.contains("<svg"));
