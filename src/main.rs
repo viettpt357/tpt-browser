@@ -33,7 +33,7 @@ use tpt_browser::url_cleaner::{
 use wry::WebViewBuilderExtWindows;
 
 const DARK_BG: (u8, u8, u8, u8) = (24, 25, 28, 255);
-const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disable-blink-features=AutomationControlled --force-webrtc-ip-handling-policy=disable_non_proxied_udp --enable-features=CalculateNativeWinOcclusion,IntensiveWakeUpThrottling,QuickIntensiveTimerThrottlingAfterLoading --enable-gpu-rasterization --enable-zero-copy --ignore-gpu-blocklist";
+const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,BackForwardCache,SpareRendererForSitePerProcess,Prerender2,OptimizationHints,Translate,AutofillServerCommunication --disable-blink-features=AutomationControlled --force-webrtc-ip-handling-policy=disable_non_proxied_udp --enable-features=CalculateNativeWinOcclusion,IntensiveWakeUpThrottling,QuickIntensiveTimerThrottlingAfterLoading --renderer-process-limit=4 --disable-background-networking --disable-component-update --disable-domain-reliability --disable-breakpad --disable-sync --no-pings --disk-cache-size=67108864 --media-cache-size=33554432 --enable-gpu-rasterization --enable-zero-copy --ignore-gpu-blocklist";
 
 pub fn parse_chromium_version(browser_version_json: &str) -> (String, String) {
     if let Ok(val) = serde_json::from_str::<serde_json::Value>(browser_version_json) {
@@ -294,11 +294,34 @@ fn is_non_default_desktop() -> bool {
 fn apply_core_security_settings(
     core: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2,
     zoom_enabled: bool,
+    is_web_content: bool,
 ) -> Option<webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Settings> {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2Settings4, ICoreWebView2Settings5, ICoreWebView2Settings6,
+        ICoreWebView2Settings8,
+    };
+    use windows_core::Interface;
+
     let settings = unsafe { core.Settings() }.ok()?;
     let _ = unsafe { settings.SetAreHostObjectsAllowed(false) };
     let _ = unsafe { settings.SetIsStatusBarEnabled(false) };
     let _ = unsafe { settings.SetIsZoomControlEnabled(zoom_enabled) };
+    if let Ok(s8) = settings.cast::<ICoreWebView2Settings8>() {
+        let _ = unsafe { s8.SetIsReputationCheckingRequired(false) };
+    }
+    if !is_web_content {
+        let _ = unsafe { settings.SetIsBuiltInErrorPageEnabled(false) };
+        if let Ok(s4) = settings.cast::<ICoreWebView2Settings4>() {
+            let _ = unsafe { s4.SetIsPasswordAutosaveEnabled(false) };
+            let _ = unsafe { s4.SetIsGeneralAutofillEnabled(false) };
+        }
+        if let Ok(s5) = settings.cast::<ICoreWebView2Settings5>() {
+            let _ = unsafe { s5.SetIsPinchZoomEnabled(false) };
+        }
+        if let Ok(s6) = settings.cast::<ICoreWebView2Settings6>() {
+            let _ = unsafe { s6.SetIsSwipeNavigationEnabled(false) };
+        }
+    }
     Some(settings)
 }
 
@@ -307,14 +330,69 @@ fn harden_chrome_webview(wv: &WebView) {
     use wry::WebViewExtWindows;
 
     if let Ok(core) = unsafe { wv.controller().CoreWebView2() } {
-        let _ = apply_core_security_settings(&core, false);
+        if let Some(settings) = apply_core_security_settings(&core, false, false) {
+            let _ = unsafe { settings.SetAreDefaultContextMenusEnabled(false) };
+            let _ = unsafe { settings.SetAreDevToolsEnabled(false) };
+        }
     }
 }
 
 #[cfg(not(target_os = "windows"))]
 fn harden_chrome_webview(_wv: &WebView) {}
 
-static CACHED_CHROMIUM_VERSION: OnceLock<(String, String)> = OnceLock::new();
+#[cfg(target_os = "windows")]
+fn harden_internal_webview(wv: &WebView) {
+    use wry::WebViewExtWindows;
+
+    if let Ok(core) = unsafe { wv.controller().CoreWebView2() } {
+        if let Some(settings) = apply_core_security_settings(&core, true, false) {
+            let _ = unsafe { settings.SetAreDevToolsEnabled(false) };
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn harden_internal_webview(_wv: &WebView) {}
+
+#[cfg(target_os = "windows")]
+fn set_webview_memory_level(wv: &WebView, low: bool) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
+        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+    };
+    use windows_core::Interface;
+    use wry::WebViewExtWindows;
+
+    if let Ok(core) = unsafe { wv.controller().CoreWebView2() } {
+        if let Ok(core19) = core.cast::<ICoreWebView2_19>() {
+            let level = if low {
+                COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+            } else {
+                COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
+            };
+            let _ = unsafe { core19.SetMemoryUsageTargetLevel(level) };
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn set_webview_memory_level(_wv: &WebView, _low: bool) {}
+
+#[cfg(target_os = "windows")]
+fn trim_process_working_set() {
+    extern "system" {
+        fn GetCurrentProcess() -> isize;
+        fn K32EmptyWorkingSet(process: isize) -> i32;
+    }
+    unsafe {
+        let _ = K32EmptyWorkingSet(GetCurrentProcess());
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn trim_process_working_set() {}
+
+static CACHED_CLIENT_HINTS: OnceLock<(String, String)> = OnceLock::new();
 
 fn encode_base64(bytes: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -351,7 +429,7 @@ fn configure_webview_client_hints(wv: &WebView) {
         return;
     };
 
-    let (major, full_ver) = CACHED_CHROMIUM_VERSION
+    let (ua, cdp_params) = CACHED_CLIENT_HINTS
         .get_or_init(|| {
             let version_json = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
             let version_json_out = std::rc::Rc::clone(&version_json);
@@ -371,58 +449,49 @@ fn configure_webview_client_hints(wv: &WebView) {
                     e
                 }),
             );
-            let parsed = parse_chromium_version(&version_json.borrow());
-            parsed
-        })
-        .clone();
-    let ua = format!(
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{major}.0.0.0 Safari/537.36"
-    );
+            let (major, full_ver) = parse_chromium_version(&version_json.borrow());
+            let ua = format!(
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{major}.0.0.0 Safari/537.36"
+            );
+            let cdp_params = serde_json::json!({
+                "userAgent": ua,
+                "platform": "Win32",
+                "userAgentMetadata": {
+                    "brands": [
+                        {"brand": "Chromium", "version": major},
+                        {"brand": "Not-A.Brand", "version": "99"},
+                        {"brand": "Google Chrome", "version": major}
+                    ],
+                    "fullVersionList": [
+                        {"brand": "Chromium", "version": full_ver},
+                        {"brand": "Not-A.Brand", "version": "99.0.0.0"},
+                        {"brand": "Google Chrome", "version": full_ver}
+                    ],
+                    "fullVersion": full_ver,
+                    "platform": "Windows",
+                    "platformVersion": "15.0.0",
+                    "architecture": "x86",
+                    "model": "",
+                    "mobile": false,
+                    "bitness": "64",
+                    "wow64": false
+                }
+            })
+            .to_string();
+            (ua, cdp_params)
+        });
 
-    if let Some(settings) = apply_core_security_settings(&core, true) {
+    if let Some(settings) = apply_core_security_settings(&core, true, true) {
         if let Ok(settings2) = settings.cast::<ICoreWebView2Settings2>() {
             let _ = unsafe { settings2.SetUserAgent(&HSTRING::from(ua.as_str())) };
         }
     }
 
-    let cdp_params = serde_json::json!({
-        "userAgent": ua,
-        "platform": "Win32",
-        "userAgentMetadata": {
-            "brands": [
-                {"brand": "Chromium", "version": major},
-                {"brand": "Not-A.Brand", "version": "99"},
-                {"brand": "Google Chrome", "version": major}
-            ],
-            "fullVersionList": [
-                {"brand": "Chromium", "version": full_ver},
-                {"brand": "Not-A.Brand", "version": "99.0.0.0"},
-                {"brand": "Google Chrome", "version": full_ver}
-            ],
-            "fullVersion": full_ver,
-            "platform": "Windows",
-            "platformVersion": "15.0.0",
-            "architecture": "x86",
-            "model": "",
-            "mobile": false,
-            "bitness": "64",
-            "wow64": false
-        }
-    })
-    .to_string();
-
-    for method in [
-        "Network.enable",
-        "Emulation.setUserAgentOverride",
-        "Network.setUserAgentOverride",
-    ] {
+    // Apply UA + Client Hints without enabling DevTools Network domain buffering (~100MB/tab overhead)
+    for method in ["Emulation.setUserAgentOverride", "Network.setUserAgentOverride"] {
         let core_clone = core.clone();
         let method_hs = HSTRING::from(method);
-        let params_hs = HSTRING::from(if method == "Network.enable" {
-            "{}"
-        } else {
-            cdp_params.as_str()
-        });
+        let params_hs = HSTRING::from(cdp_params.as_str());
         let _ = CallDevToolsProtocolMethodCompletedHandler::wait_for_async_operation(
             Box::new(move |handler| unsafe {
                 core_clone
@@ -513,12 +582,12 @@ fn install_native_adblocker(
             }
         }
 
-        let disabled_hosts = state
+        let blocked = state
             .read()
-            .map(|s| s.disabled_shield_hosts.clone())
-            .unwrap_or_default();
+            .map(|s| shield.should_block_url(&uri, tab_host.as_deref(), &s.disabled_shield_hosts))
+            .unwrap_or(false);
 
-        if shield.should_block_url(&uri, tab_host.as_deref(), &disabled_hosts) {
+        if blocked {
             if let Ok(resp) = unsafe {
                 env.CreateWebResourceResponse(
                     None,
@@ -594,7 +663,7 @@ fn install_favicon_listener(
                 if hr.is_err() || read == 0 {
                     break;
                 }
-                if png.len() + read as usize > 65_536 {
+                if png.len() + read as usize > 16_384 {
                     png.clear();
                     break;
                 }
@@ -1615,6 +1684,7 @@ impl BrowserController {
             .with_bounds(chrome_rect)
             .with_background_color(DARK_BG)
             .with_additional_browser_args(BROWSER_ARGS)
+            .with_devtools(false)
             .with_html(CHROME_HTML)
             .with_ipc_handler(move |req| {
                 let _ = chrome_proxy.send_event(UserEvent::Window {
@@ -1721,7 +1791,7 @@ impl BrowserController {
             .with_bounds(rect)
             .with_background_color(DARK_BG)
             .with_additional_browser_args(BROWSER_ARGS)
-            .with_devtools(true)
+            .with_devtools(!is_internal_tab)
             .with_visible(is_active)
             .with_ipc_handler(move |req| {
                 let _ = ipc_proxy.send_event(UserEvent::Window {
@@ -1764,17 +1834,19 @@ impl BrowserController {
                     return false;
                 }
 
-                let disabled_hosts = nav_state
+                let blocked = nav_state
                     .read()
-                    .map(|s| s.disabled_shield_hosts.clone())
-                    .unwrap_or_default();
+                    .map(|s| {
+                        should_block_navigation(
+                            &nav_shield,
+                            &nav_url,
+                            initial_host.as_deref(),
+                            &s.disabled_shield_hosts,
+                        )
+                    })
+                    .unwrap_or(false);
 
-                if should_block_navigation(
-                    &nav_shield,
-                    &nav_url,
-                    initial_host.as_deref(),
-                    &disabled_hosts,
-                ) {
+                if blocked {
                     let _ = nav_proxy.send_event(UserEvent::Window {
                         window_id,
                         kind: WindowEventKind::AdBlocked { tab_id },
@@ -1808,13 +1880,18 @@ impl BrowserController {
                     return NewWindowResponse::Deny;
                 }
 
-                let disabled_hosts = popup_state
+                let blocked = popup_state
                     .read()
-                    .map(|s| s.disabled_shield_hosts.clone())
-                    .unwrap_or_default();
+                    .map(|s| {
+                        popup_shield.should_block_url(
+                            &popup_url,
+                            popup_host.as_deref(),
+                            &s.disabled_shield_hosts,
+                        )
+                    })
+                    .unwrap_or(false);
 
-                if popup_shield.should_block_url(&popup_url, popup_host.as_deref(), &disabled_hosts)
-                {
+                if blocked {
                     let _ = popup_proxy.send_event(UserEvent::Window {
                         window_id,
                         kind: WindowEventKind::AdBlocked { tab_id },
@@ -1845,14 +1922,17 @@ impl BrowserController {
         }
 
         if let Ok(wv) = builder.build_as_child(&self.window) {
-            configure_webview_client_hints(&wv);
-            install_native_shortcuts(&wv, window_id, self.proxy.clone());
-            install_favicon_listener(&wv, window_id, tab_id, self.proxy.clone());
-            install_native_downloads(&wv, window_id, Arc::clone(&self.state), self.proxy.clone());
-            if (tab_info.zoom_factor - 1.0).abs() > f64::EPSILON {
-                let _ = wv.zoom(tab_info.zoom_factor);
-            }
-            if !is_internal_tab {
+            if is_internal_tab {
+                harden_internal_webview(&wv);
+            } else {
+                configure_webview_client_hints(&wv);
+                install_favicon_listener(&wv, window_id, tab_id, self.proxy.clone());
+                install_native_downloads(
+                    &wv,
+                    window_id,
+                    Arc::clone(&self.state),
+                    self.proxy.clone(),
+                );
                 install_native_adblocker(
                     &wv,
                     window_id,
@@ -1861,6 +1941,11 @@ impl BrowserController {
                     Arc::clone(&self.state),
                     self.proxy.clone(),
                 );
+            }
+            install_native_shortcuts(&wv, window_id, self.proxy.clone());
+            set_webview_memory_level(&wv, !is_active);
+            if (tab_info.zoom_factor - 1.0).abs() > f64::EPSILON {
+                let _ = wv.zoom(tab_info.zoom_factor);
             }
             self.content_webviews.insert(tab_id, wv);
         }
@@ -1876,14 +1961,18 @@ impl BrowserController {
     fn update_visibility_and_bounds(&self) {
         if self.window.is_minimized() {
             let _ = self.chrome_webview.set_visible(false);
+            set_webview_memory_level(&self.chrome_webview, true);
             for wv in self.content_webviews.values() {
                 let _ = wv.set_visible(false);
+                set_webview_memory_level(wv, true);
             }
+            trim_process_working_set();
             return;
         }
         ensure_parent_clip_children(&self.window);
         let show_bookmarks = self.show_bookmarks_bar();
         let _ = self.chrome_webview.set_visible(!self.is_fullscreen);
+        set_webview_memory_level(&self.chrome_webview, self.is_fullscreen);
         if self.is_fullscreen {
             // Move chrome off-screen when in fullscreen to ensure no mouse input blocking at top edge
             let off_screen_rect = Rect {
@@ -1903,6 +1992,7 @@ impl BrowserController {
         if let Some(active_wv) = self.content_webviews.get(&active_id) {
             let _ = active_wv.set_bounds(content_rect);
             let _ = active_wv.set_visible(true);
+            set_webview_memory_level(active_wv, false);
             if self.is_fullscreen {
                 let _ = active_wv.focus();
             }
@@ -1910,6 +2000,7 @@ impl BrowserController {
         for (&tab_id, wv) in &self.content_webviews {
             if tab_id != active_id {
                 let _ = wv.set_visible(false);
+                set_webview_memory_level(wv, true);
             }
         }
     }
@@ -2004,6 +2095,7 @@ impl BrowserController {
         if self.tabs.hibernate_tab(tab_id) {
             // Destroy the child WebView completely so its renderer RAM drops to 0 MB
             self.content_webviews.remove(&tab_id);
+            trim_process_working_set();
             self.sync_ui();
         }
     }
@@ -2014,6 +2106,7 @@ impl BrowserController {
             for id in slept_ids {
                 self.content_webviews.remove(&id);
             }
+            trim_process_working_set();
             self.sync_ui();
         }
     }
@@ -2027,6 +2120,7 @@ impl BrowserController {
             for id in idle_ids {
                 self.content_webviews.remove(&id);
             }
+            trim_process_working_set();
             changed = true;
         }
         if !self.is_incognito {
@@ -2605,15 +2699,15 @@ impl BrowserController {
                 let tab_host = source_tab_id
                     .and_then(|id| self.tabs.get_tab(id))
                     .and_then(|t| extract_host(&t.url));
-                let disabled_hosts = self
+                let blocked = self
                     .state
                     .read()
-                    .map(|s| s.disabled_shield_hosts.clone())
-                    .unwrap_or_default();
-                if self
-                    .shield
-                    .should_block_url(&url, tab_host.as_deref(), &disabled_hosts)
-                {
+                    .map(|s| {
+                        self.shield
+                            .should_block_url(&url, tab_host.as_deref(), &s.disabled_shield_hosts)
+                    })
+                    .unwrap_or(false);
+                if blocked {
                     let tid = source_tab_id.unwrap_or_else(|| self.tabs.active_tab_id());
                     self.tabs.record_blocked(tid, 1);
                     self.sync_ui();
@@ -3159,6 +3253,9 @@ mod tests {
         assert!(BROWSER_ARGS.contains("--enable-gpu-rasterization"));
         assert!(BROWSER_ARGS.contains("--enable-zero-copy"));
         assert!(BROWSER_ARGS.contains("--ignore-gpu-blocklist"));
+        assert!(BROWSER_ARGS.contains("BackForwardCache"));
+        assert!(BROWSER_ARGS.contains("SpareRendererForSitePerProcess"));
+        assert!(BROWSER_ARGS.contains("--renderer-process-limit=4"));
         assert!(!BROWSER_ARGS.contains("--disable-gpu"));
     }
 
