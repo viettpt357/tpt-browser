@@ -3,6 +3,7 @@ use url::Url;
 pub const NEWTAB_URL: &str = "velo://newtab";
 pub const HISTORY_URL: &str = "velo://history";
 pub const DOWNLOADS_URL: &str = "velo://downloads";
+pub const SETTINGS_URL: &str = "velo://settings";
 
 const TRACKING_PARAMS: &[&str] = &[
     "utm_source",
@@ -10,16 +11,65 @@ const TRACKING_PARAMS: &[&str] = &[
     "utm_campaign",
     "utm_term",
     "utm_content",
+    "utm_id",
     "fbclid",
     "gclid",
+    "gclsrc",
     "dclid",
+    "wbraid",
+    "gbraid",
+    "gad_source",
+    "gad_campaignid",
+    "srsltid",
     "msclkid",
+    "mc_cid",
     "mc_eid",
     "_ga",
     "_gl",
+    "_gac",
     "twclid",
+    "ttclid",
     "yclid",
+    "ymclid",
+    "_openstat",
     "igshid",
+    "igsh",
+    "fb_action_ids",
+    "fb_action_types",
+    "fb_source",
+    "fb_ref",
+    "li_fat_id",
+    "trk",
+    "trkinfo",
+    "sccid",
+    "epik",
+    "rdt_cid",
+    "_ke",
+    "_kx",
+    "mkt_tok",
+    "hsctatracking",
+    "s_kwcid",
+    "ef_id",
+    "rb_clickid",
+    "wickedid",
+    "nb_klid",
+    "oft_id",
+    "oft_k",
+    "oft_lk",
+    "oft_d",
+    "oft_c",
+    "oft_ck",
+    "oft_ids",
+    "oft_sk",
+    "ss_source",
+    "ss_campaign_id",
+    "ss_email_id",
+    "pk_campaign",
+    "pk_source",
+    "pk_medium",
+    "pk_kwd",
+    "pk_content",
+    "pk_cid",
 ];
 
 pub fn is_privileged_internal_url(raw_url: &str) -> bool {
@@ -27,6 +77,7 @@ pub fn is_privileged_internal_url(raw_url: &str) -> bool {
     trimmed.eq_ignore_ascii_case(NEWTAB_URL)
         || trimmed.eq_ignore_ascii_case(HISTORY_URL)
         || trimmed.eq_ignore_ascii_case(DOWNLOADS_URL)
+        || trimmed.eq_ignore_ascii_case(SETTINGS_URL)
 }
 
 pub fn is_internal_url(raw_url: &str) -> bool {
@@ -41,7 +92,15 @@ pub fn is_http_or_https(raw_url: &str) -> bool {
     matches!(parsed.scheme(), "http" | "https") && parsed.host_str().is_some()
 }
 
+pub fn is_file_url(raw_url: &str) -> bool {
+    Url::parse(raw_url.trim()).is_ok_and(|parsed| parsed.scheme().eq_ignore_ascii_case("file"))
+}
+
 pub fn is_safe_navigation_url(raw_url: &str) -> bool {
+    is_safe_navigation_url_for_tab(raw_url, false)
+}
+
+pub fn is_safe_navigation_url_for_tab(raw_url: &str, allow_file: bool) -> bool {
     let trimmed = raw_url.trim();
     if trimmed.eq_ignore_ascii_case("about:blank") {
         return true;
@@ -49,7 +108,7 @@ pub fn is_safe_navigation_url(raw_url: &str) -> bool {
     if trimmed.len() >= 5 && trimmed[..5].eq_ignore_ascii_case("blob:") {
         return true;
     }
-    is_http_or_https(trimmed)
+    is_http_or_https(trimmed) || (allow_file && is_file_url(trimmed))
 }
 
 pub fn extract_host(raw_url: &str) -> Option<String> {
@@ -62,7 +121,13 @@ pub fn extract_host(raw_url: &str) -> Option<String> {
 
 fn is_tracking_param(key: &str) -> bool {
     let lower = key.to_ascii_lowercase();
-    lower.starts_with("utm_") || TRACKING_PARAMS.iter().any(|&p| p == lower)
+    lower.starts_with("utm_")
+        || lower.starts_with("mtm_")
+        || lower.starts_with("hsa_")
+        || lower.starts_with("_hs")
+        || lower.starts_with("vero_")
+        || lower.starts_with("oly_")
+        || TRACKING_PARAMS.iter().any(|&p| p == lower)
 }
 
 pub fn clean_tracking_url(raw_url: &str) -> String {
@@ -110,9 +175,24 @@ fn looks_like_host_or_domain(input: &str) -> bool {
         return false;
     }
 
-    let (host, port_opt) = match authority.rsplit_once(':') {
-        Some((h, p)) => (h, Some(p)),
-        None => (authority, None),
+    let (host, port_opt) = if let Some(rest) = authority.strip_prefix('[') {
+        let Some((ip_part, after_bracket)) = rest.split_once(']') else {
+            return false;
+        };
+        if ip_part.parse::<std::net::Ipv6Addr>().is_err() {
+            return false;
+        }
+        return match after_bracket {
+            "" => true,
+            port_part => port_part
+                .strip_prefix(':')
+                .is_some_and(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit())),
+        };
+    } else {
+        match authority.rsplit_once(':') {
+            Some((h, p)) => (h, Some(p)),
+            None => (authority, None),
+        }
     };
 
     if let Some(port) = port_opt {
@@ -152,6 +232,95 @@ fn looks_like_host_or_domain(input: &str) -> bool {
     false
 }
 
+fn percent_encode_query(input: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut out = String::with_capacity(input.len() * 3);
+    for &b in input.as_bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push('%');
+            out.push(HEX[(b >> 4) as usize] as char);
+            out.push(HEX[(b & 0x0F) as usize] as char);
+        }
+    }
+    out
+}
+
+fn strip_matching_quotes(s: &str) -> &str {
+    let bytes = s.as_bytes();
+    if bytes.len() >= 2
+        && ((bytes[0] == b'"' && bytes[bytes.len() - 1] == b'"')
+            || (bytes[0] == b'\'' && bytes[bytes.len() - 1] == b'\''))
+    {
+        &s[1..s.len() - 1]
+    } else {
+        s
+    }
+}
+
+fn looks_like_windows_path(s: &str) -> bool {
+    let b = s.as_bytes();
+    (b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/'))
+        || s.starts_with(r"\\")
+}
+
+fn path_to_file_url(path: &std::path::Path) -> Option<String> {
+    let normalized = path
+        .to_str()
+        .and_then(|s| s.strip_prefix(r"\\?\"))
+        .map(std::path::Path::new)
+        .unwrap_or(path);
+    if normalized.is_dir() {
+        Url::from_directory_path(normalized)
+            .ok()
+            .map(|u| u.to_string())
+    } else {
+        Url::from_file_path(normalized)
+            .ok()
+            .map(|u| u.to_string())
+    }
+}
+
+fn resolve_local_path_to_file_url(trimmed: &str) -> Option<String> {
+    let unquoted = strip_matching_quotes(trimmed).trim();
+    if unquoted.is_empty() {
+        return None;
+    }
+
+    if unquoted
+        .get(..7)
+        .is_some_and(|s| s.eq_ignore_ascii_case("file://"))
+    {
+        if let Ok(parsed) = Url::parse(unquoted) {
+            if parsed.scheme().eq_ignore_ascii_case("file") {
+                return Some(parsed.to_string());
+            }
+        }
+        let rest = &unquoted[7..];
+        let win_rest = rest.strip_prefix('/').unwrap_or(rest);
+        if looks_like_windows_path(win_rest) {
+            return path_to_file_url(std::path::Path::new(win_rest));
+        }
+        return None;
+    }
+
+    if looks_like_windows_path(unquoted) {
+        return path_to_file_url(std::path::Path::new(unquoted));
+    }
+
+    if unquoted.contains(['/', '\\']) {
+        let p = std::path::Path::new(unquoted);
+        if p.exists() {
+            if let Ok(abs) = std::fs::canonicalize(p) {
+                return path_to_file_url(&abs);
+            }
+        }
+    }
+
+    None
+}
+
 pub fn resolve_input(input: &str) -> String {
     let trimmed = input.trim();
     if trimmed.is_empty()
@@ -176,6 +345,10 @@ pub fn resolve_input(input: &str) -> String {
         return DOWNLOADS_URL.to_string();
     }
 
+    if let Some(file_url) = resolve_local_path_to_file_url(trimmed) {
+        return file_url;
+    }
+
     if trimmed.get(..7).is_some_and(|s| s.eq_ignore_ascii_case("http://"))
         || trimmed.get(..8).is_some_and(|s| s.eq_ignore_ascii_case("https://"))
     {
@@ -193,7 +366,7 @@ pub fn resolve_input(input: &str) -> String {
 
     format!(
         "https://www.google.com/search?q={}",
-        urlencoding::encode(trimmed)
+        percent_encode_query(trimmed)
     )
 }
 
@@ -218,7 +391,7 @@ pub fn resolve_quick_find_url(raw_input: &str) -> Option<String> {
     } else {
         Some(format!(
             "https://www.google.com/search?q={}",
-            urlencoding::encode(trimmed)
+            percent_encode_query(trimmed)
         ))
     }
 }
@@ -296,6 +469,12 @@ mod tests {
             clean_tracking_url(dirty),
             "https://example.com/article?id=42&page=2#section-3"
         );
+
+        let modern_dirty = "https://shop.example.com/item?sku=99&ttclid=t1&wbraid=w2&gbraid=g3&gad_source=1&srsltid=s4&mtm_campaign=spring&hsa_acc=h5&_hsenc=h6&mkt_tok=m7&epik=p8&rdt_cid=r9&sort=asc";
+        assert_eq!(
+            clean_tracking_url(modern_dirty),
+            "https://shop.example.com/item?sku=99&sort=asc"
+        );
     }
 
     #[test]
@@ -348,11 +527,13 @@ mod tests {
     fn test_internal_and_privileged_url_checks_are_strict() {
         assert!(is_privileged_internal_url("velo://newtab"));
         assert!(is_privileged_internal_url("VELO://HISTORY"));
+        assert!(is_privileged_internal_url("velo://settings"));
         assert!(!is_privileged_internal_url("about:blank"));
         assert!(!is_privileged_internal_url("velo://evil"));
 
         assert!(is_internal_url("velo://newtab"));
         assert!(is_internal_url("velo://history"));
+        assert!(is_internal_url("velo://settings"));
         assert!(is_internal_url("about:blank"));
         assert!(!is_internal_url("velo://evil"));
         assert!(!resolve_input("velo://evil").starts_with("velo://"));
@@ -377,5 +558,49 @@ mod tests {
             resolve_quick_find_url("velo://history"),
             Some("https://www.google.com/search?q=velo%3A%2F%2Fhistory".to_string())
         );
+    }
+
+    #[test]
+    fn test_resolve_ipv6_hosts_and_ports() {
+        assert_eq!(resolve_input("[::1]"), "https://[::1]/");
+        assert_eq!(resolve_input("[::1]:3000"), "https://[::1]:3000/");
+        assert_eq!(
+            resolve_input("[2001:db8::1]:8080/health"),
+            "https://[2001:db8::1]:8080/health"
+        );
+        assert_eq!(
+            resolve_input("[::zzz]"),
+            "https://www.google.com/search?q=%5B%3A%3Azzz%5D"
+        );
+    }
+
+    #[test]
+    fn test_resolve_local_paths_and_file_urls() {
+        assert_eq!(
+            resolve_input(r"C:\Users\viett\index.html"),
+            "file:///C:/Users/viett/index.html"
+        );
+        assert_eq!(
+            resolve_input(r#""C:\My Docs\my page.html""#),
+            "file:///C:/My%20Docs/my%20page.html"
+        );
+        assert_eq!(
+            resolve_input("D:/docs/guide.htm"),
+            "file:///D:/docs/guide.htm"
+        );
+        assert_eq!(
+            resolve_input("file:///C:/Users/viett/index.html#top"),
+            "file:///C:/Users/viett/index.html#top"
+        );
+        assert!(is_file_url("file:///C:/Users/viett/index.html"));
+        assert!(!is_file_url("https://example.com"));
+        assert!(!is_safe_navigation_url_for_tab(
+            "file:///C:/Users/viett/index.html",
+            false
+        ));
+        assert!(is_safe_navigation_url_for_tab(
+            "file:///C:/Users/viett/index.html",
+            true
+        ));
     }
 }

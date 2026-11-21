@@ -1,0 +1,333 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Select Area — Visual Search</title>
+<style>
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    user-select: none;
+    font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
+  }
+  html, body {
+    width: 100vw;
+    height: 100vh;
+    overflow: hidden;
+    background: #0d0e11;
+    cursor: crosshair;
+  }
+  #capture-img {
+    position: fixed;
+    inset: 0;
+    width: 100vw;
+    height: 100vh;
+    object-fit: fill;
+    pointer-events: none;
+    -webkit-user-drag: none;
+  }
+  .scrim {
+    position: fixed;
+    background: rgba(0, 0, 0, 0.44);
+    pointer-events: none;
+  }
+  #scrim-full {
+    inset: 0;
+  }
+  #scrim-top, #scrim-bottom, #scrim-left, #scrim-right {
+    display: none;
+  }
+  .sel-box {
+    position: fixed;
+    display: none;
+    border: 1.5px solid rgba(255, 255, 255, 0.92);
+    box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.55), 0 8px 28px rgba(0, 0, 0, 0.45);
+    pointer-events: none;
+  }
+  .corner {
+    position: absolute;
+    width: 14px;
+    height: 14px;
+    border-color: #38bdf8;
+    border-style: solid;
+  }
+  .corner.tl { top: -2px; left: -2px; border-width: 3px 0 0 3px; border-top-left-radius: 4px; }
+  .corner.tr { top: -2px; right: -2px; border-width: 3px 3px 0 0; border-top-right-radius: 4px; }
+  .corner.bl { bottom: -2px; left: -2px; border-width: 0 0 3px 3px; border-bottom-left-radius: 4px; }
+  .corner.br { bottom: -2px; right: -2px; border-width: 0 3px 3px 0; border-bottom-right-radius: 4px; }
+  .sel-dims {
+    position: absolute;
+    right: 0;
+    bottom: -24px;
+    padding: 2px 7px;
+    border-radius: 6px;
+    background: rgba(24, 25, 28, 0.88);
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    color: #e0f2fe;
+    font-size: 11px;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .toolbar {
+    position: fixed;
+    top: 16px;
+    left: 50%;
+    transform: translateX(-50%);
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    height: 40px;
+    padding: 0 8px 0 14px;
+    border-radius: 999px;
+    background: rgba(24, 25, 28, 0.88);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
+    color: #f2f3f5;
+    cursor: default;
+    z-index: 10;
+  }
+  .toolbar-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 12.5px;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .toolbar-label svg {
+    color: #38bdf8;
+    flex: none;
+  }
+  .pill-btn {
+    height: 28px;
+    padding: 0 11px;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    background: rgba(255, 255, 255, 0.08);
+    color: #f2f3f5;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    white-space: nowrap;
+  }
+  .pill-btn:hover {
+    background: rgba(255, 255, 255, 0.16);
+  }
+  .pill-btn.cancel:hover {
+    background: rgba(239, 68, 68, 0.24);
+    border-color: rgba(239, 68, 68, 0.5);
+    color: #fecaca;
+  }
+</style>
+</head>
+<body>
+  <img id="capture-img" alt="" />
+  <div class="scrim" id="scrim-full"></div>
+  <div class="scrim" id="scrim-top"></div>
+  <div class="scrim" id="scrim-bottom"></div>
+  <div class="scrim" id="scrim-left"></div>
+  <div class="scrim" id="scrim-right"></div>
+
+  <div class="sel-box" id="sel-box">
+    <div class="corner tl"></div>
+    <div class="corner tr"></div>
+    <div class="corner bl"></div>
+    <div class="corner br"></div>
+    <div class="sel-dims" id="sel-dims">0 × 0</div>
+  </div>
+
+  <div class="toolbar" id="toolbar">
+    <span class="toolbar-label">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 8V6a2 2 0 0 1 2-2h2"/><path d="M4 16v2a2 2 0 0 0 2 2h2"/><path d="M16 4h2a2 2 0 0 1 2 2v2"/><path d="M16 20h2a2 2 0 0 0 2-2v-2"/><circle cx="12" cy="12" r="3.2"/></svg>
+      <span>Drag to select an area to search</span>
+    </span>
+    <button class="pill-btn" id="btn-upload" type="button">Upload image</button>
+    <button class="pill-btn cancel" id="btn-cancel" type="button">Cancel (Esc)</button>
+  </div>
+
+<script>
+  function postIpc(payload) {
+    if (window.ipc && typeof window.ipc.postMessage === 'function') {
+      window.ipc.postMessage(JSON.stringify(payload));
+    }
+  }
+
+  const captureImg = document.getElementById('capture-img');
+  const toolbar = document.getElementById('toolbar');
+  const scrimFull = document.getElementById('scrim-full');
+  const scrimTop = document.getElementById('scrim-top');
+  const scrimBottom = document.getElementById('scrim-bottom');
+  const scrimLeft = document.getElementById('scrim-left');
+  const scrimRight = document.getElementById('scrim-right');
+  const selBox = document.getElementById('sel-box');
+  const selDims = document.getElementById('sel-dims');
+
+  let drag = null;
+
+  function resetSelection() {
+    scrimFull.style.display = 'block';
+    scrimTop.style.display = 'none';
+    scrimBottom.style.display = 'none';
+    scrimLeft.style.display = 'none';
+    scrimRight.style.display = 'none';
+    selBox.style.display = 'none';
+  }
+
+  function updateSelectionRect(x1, y1, x2, y2) {
+    const left = Math.max(0, Math.min(x1, x2));
+    const top = Math.max(0, Math.min(y1, y2));
+    const right = Math.min(window.innerWidth, Math.max(x1, x2));
+    const bottom = Math.min(window.innerHeight, Math.max(y1, y2));
+    const width = Math.max(0, right - left);
+    const height = Math.max(0, bottom - top);
+
+    if (width < 4 || height < 4) {
+      resetSelection();
+      return { left, top, width, height };
+    }
+
+    scrimFull.style.display = 'none';
+    scrimTop.style.display = 'block';
+    scrimTop.style.left = '0px';
+    scrimTop.style.top = '0px';
+    scrimTop.style.right = '0px';
+    scrimTop.style.height = top + 'px';
+
+    scrimBottom.style.display = 'block';
+    scrimBottom.style.left = '0px';
+    scrimBottom.style.top = bottom + 'px';
+    scrimBottom.style.right = '0px';
+    scrimBottom.style.bottom = '0px';
+
+    scrimLeft.style.display = 'block';
+    scrimLeft.style.left = '0px';
+    scrimLeft.style.top = top + 'px';
+    scrimLeft.style.width = left + 'px';
+    scrimLeft.style.height = height + 'px';
+
+    scrimRight.style.display = 'block';
+    scrimRight.style.left = right + 'px';
+    scrimRight.style.top = top + 'px';
+    scrimRight.style.right = '0px';
+    scrimRight.style.height = height + 'px';
+
+    selBox.style.display = 'block';
+    selBox.style.left = left + 'px';
+    selBox.style.top = top + 'px';
+    selBox.style.width = width + 'px';
+    selBox.style.height = height + 'px';
+
+    selDims.textContent = `${Math.round(width)} × ${Math.round(height)}`;
+    return { left, top, width, height };
+  }
+
+  function submitSelection(rect) {
+    if (!captureImg.complete || captureImg.naturalWidth <= 0 || captureImg.naturalHeight <= 0) {
+      postIpc({ kind: 'cancel' });
+      return;
+    }
+    const vw = Math.max(1, window.innerWidth);
+    const vh = Math.max(1, window.innerHeight);
+    const scaleX = captureImg.naturalWidth / vw;
+    const scaleY = captureImg.naturalHeight / vh;
+
+    const sx = Math.max(0, Math.min(captureImg.naturalWidth - 1, Math.round(rect.left * scaleX)));
+    const sy = Math.max(0, Math.min(captureImg.naturalHeight - 1, Math.round(rect.top * scaleY)));
+    const sw = Math.max(1, Math.min(captureImg.naturalWidth - sx, Math.round(rect.width * scaleX)));
+    const sh = Math.max(1, Math.min(captureImg.naturalHeight - sy, Math.round(rect.height * scaleY)));
+
+    const maxDim = 1600;
+    let outW = sw;
+    let outH = sh;
+    if (outW > maxDim || outH > maxDim) {
+      const k = maxDim / Math.max(outW, outH);
+      outW = Math.max(1, Math.round(outW * k));
+      outH = Math.max(1, Math.round(outH * k));
+    }
+
+    const canvas = document.createElement('canvas');
+    canvas.width = outW;
+    canvas.height = outH;
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(captureImg, sx, sy, sw, sh, 0, 0, outW, outH);
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.90);
+    postIpc({ kind: 'submit_crop', data_url: dataUrl });
+  }
+
+  document.getElementById('btn-upload').addEventListener('click', () => {
+    postIpc({ kind: 'pick_file' });
+  });
+  document.getElementById('btn-cancel').addEventListener('click', () => {
+    postIpc({ kind: 'cancel' });
+  });
+
+  window.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
+    if (toolbar.contains(e.target)) return;
+    e.preventDefault();
+    drag = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      curX: e.clientX,
+      curY: e.clientY
+    };
+    try { document.documentElement.setPointerCapture(e.pointerId); } catch (_) {}
+    updateSelectionRect(drag.startX, drag.startY, drag.curX, drag.curY);
+  });
+
+  window.addEventListener('pointermove', (e) => {
+    if (!drag || e.pointerId !== drag.pointerId) return;
+    drag.curX = e.clientX;
+    drag.curY = e.clientY;
+    updateSelectionRect(drag.startX, drag.startY, drag.curX, drag.curY);
+  });
+
+  window.addEventListener('pointerup', (e) => {
+    if (!drag || e.pointerId !== drag.pointerId) return;
+    const rect = updateSelectionRect(drag.startX, drag.startY, e.clientX, e.clientY);
+    drag = null;
+    try { document.documentElement.releasePointerCapture(e.pointerId); } catch (_) {}
+    if (rect.width >= 12 && rect.height >= 12) {
+      submitSelection(rect);
+    } else {
+      resetSelection();
+    }
+  });
+
+  window.addEventListener('pointercancel', () => {
+    drag = null;
+    resetSelection();
+  });
+
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      postIpc({ kind: 'cancel' });
+    }
+  }, true);
+
+  window.addEventListener('contextmenu', (e) => {
+    e.preventDefault();
+    postIpc({ kind: 'cancel' });
+  });
+
+  window.__veloSetCapture = function(dataUrl) {
+    if (typeof dataUrl === 'string' && dataUrl.startsWith('data:image/')) {
+      captureImg.src = dataUrl;
+      resetSelection();
+    }
+  };
+
+  window.addEventListener('DOMContentLoaded', () => {
+    postIpc({ kind: 'ready' });
+  });
+</script>
+</body>
+</html>

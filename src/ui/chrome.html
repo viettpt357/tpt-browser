@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<title>TPT Browser</title>
+<title>TPT</title>
 <style>
   :root {
     --bg-titlebar: #1a1b1e;
@@ -29,7 +29,7 @@
   }
   html, body {
     width: 100%;
-    height: 96px;
+    height: 106px;
     margin: 0;
     padding: 0;
     overflow: hidden;
@@ -37,6 +37,9 @@
     color: var(--text);
     border: none;
     display: block;
+  }
+  body.bookmarks-hidden {
+    height: 74px;
   }
   iframe, webview, embed, object {
     border: none;
@@ -155,15 +158,24 @@
   .tab-wrap {
     display: flex;
     align-items: stretch;
-    width: 196px;
+    width: 200px;
     min-width: 90px;
-    max-width: 196px;
-    flex: 0 1 196px;
+    max-width: 200px;
+    flex: 0 1 200px;
     height: 36px;
     padding-top: 4px;
     margin-top: 0;
     cursor: default;
     position: relative;
+    touch-action: none;
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-user-drag: none;
+  }
+  .tab-wrap.pinned {
+    flex: 0 0 112px;
+    min-width: 80px;
+    max-width: 120px;
   }
   .tab-wrap.dragging {
     z-index: 20;
@@ -175,6 +187,44 @@
   }
   .tab-wrap.drag-shift {
     transition: transform 0.12s ease;
+  }
+  @keyframes velo-tab-enter {
+    from {
+      opacity: 0;
+      transform: translateY(6px) scale(0.96);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+    }
+  }
+  .tab-wrap.tab-enter {
+    animation: velo-tab-enter 0.14s cubic-bezier(0.22, 1, 0.36, 1);
+    transform-origin: bottom center;
+  }
+  @keyframes velo-tab-exit {
+    from {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+    }
+    to {
+      opacity: 0;
+      transform: translateY(6px) scale(0.95);
+    }
+  }
+  .tab-wrap.tab-exit {
+    animation: velo-tab-exit 0.12s cubic-bezier(0.4, 0, 1, 1) forwards;
+    transform-origin: bottom center;
+    pointer-events: none;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .tab-wrap.drag-shift {
+      transition: none;
+    }
+    .tab-wrap.tab-enter,
+    .tab-wrap.tab-exit {
+      animation: none;
+    }
   }
   .tab-divider {
     width: 1px;
@@ -198,7 +248,7 @@
     width: 100%;
     min-width: 0;
     height: 32px;
-    padding: 0 26px 0 7px;
+    padding: 0 26px 0 8px;
     border-radius: 8px 8px 0 0;
     background: transparent;
     color: var(--text-dim);
@@ -323,9 +373,10 @@
   }
 
   .tab-drag-spacer {
-    flex: 1;
+    flex: 0 0 28px;
+    width: 28px;
     height: 36px;
-    min-width: 24px;
+    min-width: 28px;
   }
   .window-controls {
     display: flex;
@@ -420,6 +471,10 @@
     font-size: 12px;
     flex: none;
   }
+  .address-icon.secure,
+  .address-icon.warn {
+    cursor: pointer;
+  }
   #address-input {
     width: 100%;
     height: 100%;
@@ -431,33 +486,79 @@
     line-height: 28px;
     user-select: text;
   }
+  .address-action-btn {
+    width: 22px;
+    height: 22px;
+    border-radius: 999px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--text-dim);
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+  }
+  .address-action-btn:hover {
+    background: rgba(255, 255, 255, 0.1);
+    color: var(--text);
+  }
+  .address-action-btn.active {
+    background: rgba(56, 189, 248, 0.18);
+    border-color: rgba(56, 189, 248, 0.45);
+    color: var(--accent);
+  }
   .shield-btn span,
+  .yt-nonstop-btn span,
+  .default-browser-btn span,
   .sleep-all-btn span,
   .zoom-btn,
   .incognito-pill span {
     text-box: trim-both cap alphabetic;
   }
   .shield-btn {
-    font-weight: 600;
-    font-size: 11.5px;
     border: 1px solid rgba(16, 185, 129, 0.35);
     background: rgba(16, 185, 129, 0.12);
     color: var(--shield-on);
-    border-radius: 999px;
-    padding: 0 10px;
+    width: 28px;
+    padding: 0;
   }
   .shield-btn.paused {
     border-color: rgba(245, 158, 11, 0.35);
     background: rgba(245, 158, 11, 0.12);
     color: var(--shield-off);
   }
-  .sleep-all-btn {
+  .yt-nonstop-btn {
+    border: 1px solid rgba(244, 63, 94, 0.38);
+    background: rgba(244, 63, 94, 0.14);
+    color: #fb7185;
+    width: 28px;
+    padding: 0;
+  }
+  .yt-nonstop-btn.paused {
+    border-color: rgba(181, 186, 193, 0.25);
+    background: rgba(255, 255, 255, 0.05);
+    color: var(--text-dim);
+  }
+  .default-browser-btn {
+    font-weight: 600;
     font-size: 11.5px;
+    border: 1px solid rgba(56, 189, 248, 0.38);
+    background: rgba(56, 189, 248, 0.14);
+    color: #7dd3fc;
+    border-radius: 999px;
+    padding: 0 10px;
+  }
+  .default-browser-btn.hidden {
+    display: none;
+  }
+  .sleep-all-btn {
     border: 1px solid rgba(129, 140, 248, 0.35);
     background: rgba(129, 140, 248, 0.12);
     color: var(--sleep);
-    border-radius: 999px;
-    padding: 0 10px;
+    width: 28px;
+    padding: 0;
   }
   .star-btn.active {
     color: #fbbf24;
@@ -554,29 +655,28 @@
     transition: width 0.15s ease;
     pointer-events: none;
   }
-  .dl-nav-btn {
-    position: relative;
+  .shield-btn,
+  .yt-nonstop-btn,
+  .sleep-all-btn {
+    flex-shrink: 0;
   }
-  .dl-active-badge {
+  .app-menu-btn {
+    position: relative;
+    flex-shrink: 0;
+  }
+  .app-menu-btn .menu-active-dot {
     display: none;
     position: absolute;
-    top: 2px;
-    right: 2px;
-    min-width: 14px;
-    height: 14px;
-    padding: 0 3px;
-    border-radius: 999px;
+    top: 4px;
+    right: 4px;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
     background: var(--accent);
-    color: #0b111c;
-    font-size: 9.5px;
-    font-weight: 700;
-    line-height: 1;
-    align-items: center;
-    justify-content: center;
     pointer-events: none;
   }
-  .dl-nav-btn.has-active .dl-active-badge {
-    display: inline-flex;
+  .app-menu-btn.has-active .menu-active-dot {
+    display: block;
   }
   .find-bar {
     display: none;
@@ -619,20 +719,22 @@
     color: #fff;
   }
 
-  /* Row 3: Compact Bookmarks Bar (22px) */
+  /* Row 3: Bookmarks Bar (32px) */
   .btn-star-active svg,
   .star-btn.active svg {
     fill: currentColor;
   }
   .bookmarks-bar {
+    position: relative;
     display: flex;
     align-items: center;
-    height: 22px;
+    height: 32px;
     padding: 0 10px;
-    gap: 6px;
+    gap: 5px;
     background: var(--bg-bookmarks);
     border-bottom: 1px solid #151619;
     overflow-x: auto;
+    overflow-y: hidden;
     scrollbar-width: thin;
     scrollbar-color: rgba(255, 255, 255, 0.2) transparent;
   }
@@ -644,18 +746,70 @@
     display: none;
   }
   .bm-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 24px;
+    max-width: 170px;
+    padding: 0 9px;
+    border-radius: 6px;
+    border: 1px solid transparent;
     background: transparent;
-    border: none;
     color: var(--text-dim);
-    font-size: 11px;
-    padding: 2px 7px;
-    border-radius: 5px;
+    font-size: 12px;
+    line-height: 1;
     cursor: pointer;
     white-space: nowrap;
+    flex-shrink: 0;
+    transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
   }
   .bm-item:hover {
-    background: rgba(255, 255, 255, 0.08);
+    background: rgba(255, 255, 255, 0.09);
     color: var(--text);
+  }
+  .bm-item.icon-only {
+    padding: 0 6px;
+  }
+  .bm-item.icon-only .bm-title {
+    display: none;
+  }
+  .bm-item.dragging {
+    opacity: 0.45;
+  }
+  .bm-folder.drop-target {
+    background: rgba(56, 189, 248, 0.2);
+    border-color: rgba(56, 189, 248, 0.75);
+    color: #ffffff;
+  }
+  .bm-favicon {
+    width: 14px;
+    height: 14px;
+    border-radius: 2px;
+    flex: none;
+    object-fit: contain;
+    pointer-events: none;
+  }
+  .bm-title {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    text-box: trim-both cap alphabetic;
+    pointer-events: none;
+  }
+  .bm-drop-indicator {
+    display: none;
+    position: absolute;
+    top: 4px;
+    bottom: 4px;
+    width: 2px;
+    border-radius: 2px;
+    background: var(--accent);
+    pointer-events: none;
+    z-index: 5;
+  }
+  .bm-drop-indicator.visible {
+    display: block;
   }
 </style>
 </head>
@@ -674,6 +828,7 @@
     <symbol id="icon-internal" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="14" x="3" y="5" rx="2"/><line x1="3" y1="10" x2="21" y2="10"/></symbol>
     <symbol id="icon-globe" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><line x1="3" y1="12" x2="21" y2="12"/><path d="M12 3a14 14 0 0 1 0 18 14 14 0 0 1 0-18"/></symbol>
     <symbol id="icon-shield" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></symbol>
+    <symbol id="icon-yt-nonstop" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="10 8 16 12 10 16 10 8"/><circle cx="12" cy="12" r="9"/></symbol>
     <symbol id="icon-sleep" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></symbol>
     <symbol id="icon-history" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 15"/></symbol>
     <symbol id="icon-incognito" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11h18"/><path d="M5 11l2-6h10l2 6"/><circle cx="8.5" cy="16" r="2.5"/><circle cx="15.5" cy="16" r="2.5"/><path d="M11 16h2"/></symbol>
@@ -685,6 +840,9 @@
     <symbol id="icon-play" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="6 4 20 12 6 20 6 4"/></symbol>
     <symbol id="icon-folder" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></symbol>
     <symbol id="icon-file" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></symbol>
+    <symbol id="icon-sliders" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></symbol>
+    <symbol id="icon-visual-search" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8V6a2 2 0 0 1 2-2h2"/><path d="M4 16v2a2 2 0 0 0 2 2h2"/><path d="M16 4h2a2 2 0 0 1 2 2v2"/><path d="M16 20h2a2 2 0 0 0 2-2v-2"/><circle cx="12" cy="12" r="3.2"/></symbol>
+    <symbol id="icon-more-horiz" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></symbol>
   </svg>
 
   <div class="title-tab-bar" id="title-tab-bar">
@@ -711,6 +869,9 @@
     <div class="address-wrap">
       <span class="address-icon internal" id="addr-scheme-icon" title="Internal Browser Page"><svg class="ui-svg" width="13" height="13" aria-hidden="true"><use href="#icon-internal"/></svg></span>
       <input id="address-input" type="text" spellcheck="false" placeholder="Search Google or type a URL..." />
+      <button class="address-action-btn" id="btn-visual-search" type="button" title="Visual Search (Ctrl+Shift+S)" aria-label="Visual Search">
+        <svg class="ui-svg" width="14" height="14" aria-hidden="true"><use href="#icon-visual-search"/></svg>
+      </button>
     </div>
 
     <div class="find-bar" id="find-bar">
@@ -728,22 +889,27 @@
       <div class="download-progress-fill" id="download-progress-fill"></div>
     </div>
 
-    <button class="icon-btn shield-btn" id="btn-shield" title="Click to toggle TPT Shield for this site">
-      <svg class="ui-svg" width="13" height="13" aria-hidden="true"><use href="#icon-shield"/></svg>
-      <span id="shield-count">0</span>
+    <button class="icon-btn default-browser-btn hidden" id="btn-default-browser" title="Make TPT your default browser">
+      <svg class="ui-svg" width="13" height="13" aria-hidden="true"><use href="#icon-globe"/></svg>
+      <span id="default-browser-label">Set Default</span>
     </button>
 
-    <button class="icon-btn sleep-all-btn" id="btn-sleep-all" title="Hibernate all background tabs (Alt+S)">
-      <svg class="ui-svg" width="13" height="13" aria-hidden="true"><use href="#icon-sleep"/></svg>
-      <span id="sleep-count">0</span>
+    <button class="icon-btn shield-btn" id="btn-shield" title="Click to toggle TPT Shield for this site" aria-label="TPT Shield">
+      <svg class="ui-svg" width="14" height="14" aria-hidden="true"><use href="#icon-shield"/></svg>
     </button>
 
-    <button class="icon-btn dl-nav-btn" id="btn-downloads" title="Downloads (Ctrl+J)" aria-label="Downloads">
-      <svg class="ui-svg" width="14" height="14" aria-hidden="true"><use href="#icon-downloads"/></svg>
-      <span class="dl-active-badge" id="dl-active-badge" aria-hidden="true"></span>
+    <button class="icon-btn yt-nonstop-btn" id="btn-yt-nonstop" title="YouTube NonStop Extension ON — prevents YouTube from auto-pausing. Click to toggle." aria-label="YouTube NonStop">
+      <svg class="ui-svg" width="14" height="14" aria-hidden="true"><use href="#icon-yt-nonstop"/></svg>
     </button>
-    <button class="icon-btn" id="btn-history" title="Browsing History (Ctrl+H)" aria-label="Browsing History"><svg class="ui-svg" width="14" height="14" aria-hidden="true"><use href="#icon-history"/></svg></button>
-    <button class="icon-btn" id="btn-incognito" title="New Incognito Window (Ctrl+Shift+N)" aria-label="New Incognito Window"><svg class="ui-svg" width="15" height="15" aria-hidden="true"><use href="#icon-incognito"/></svg></button>
+
+    <button class="icon-btn sleep-all-btn" id="btn-sleep-all" title="Hibernate all background tabs (Alt+S)" aria-label="Hibernate all background tabs">
+      <svg class="ui-svg" width="14" height="14" aria-hidden="true"><use href="#icon-sleep"/></svg>
+    </button>
+
+    <button class="icon-btn app-menu-btn" id="btn-app-menu" title="Settings and more" aria-label="Settings and more">
+      <svg class="ui-svg" width="15" height="15" aria-hidden="true"><use href="#icon-more-horiz"/></svg>
+      <span class="menu-active-dot" aria-hidden="true"></span>
+    </button>
   </div>
 
   <div class="bookmarks-bar" id="bookmarks-bar"></div>
@@ -796,11 +962,25 @@
   document.getElementById('btn-forward').addEventListener('click', () => postIpc({ kind: 'forward' }));
   document.getElementById('btn-reload').addEventListener('click', () => postIpc({ kind: 'reload' }));
   document.getElementById('btn-shield').addEventListener('click', () => postIpc({ kind: 'toggle_shield' }));
+  document.getElementById('btn-yt-nonstop').addEventListener('click', () => postIpc({ kind: 'toggle_yt_nonstop' }));
+  document.getElementById('btn-default-browser').addEventListener('click', () => postIpc({ kind: 'set_default_browser' }));
   document.getElementById('btn-sleep-all').addEventListener('click', () => postIpc({ kind: 'sleep_background' }));
-  document.getElementById('btn-downloads').addEventListener('click', () => postIpc({ kind: 'open_downloads' }));
-  document.getElementById('btn-history').addEventListener('click', () => postIpc({ kind: 'open_history' }));
-  document.getElementById('btn-incognito').addEventListener('click', () => postIpc({ kind: 'new_incognito_window' }));
+  const appMenuBtn = document.getElementById('btn-app-menu');
+  appMenuBtn.addEventListener('click', (e) => {
+    const r = e.currentTarget.getBoundingClientRect();
+    postIpc({ kind: 'show_app_menu_popup', x: r.right, y: r.bottom + 4, anchor_height: r.height });
+  });
+  let currentActiveUrl = '';
+  document.getElementById('addr-scheme-icon').addEventListener('click', (e) => {
+    if (currentActiveUrl.startsWith('https://') || currentActiveUrl.startsWith('http://')) {
+      const r = e.currentTarget.getBoundingClientRect();
+      let host = null;
+      try { host = new URL(currentActiveUrl).hostname || null; } catch (_) {}
+      postIpc({ kind: 'show_settings_popup', site: host, x: r.left, y: r.bottom + 4, anchor_height: r.height });
+    }
+  });
   document.getElementById('btn-bookmark').addEventListener('click', () => postIpc({ kind: 'toggle_bookmark' }));
+  document.getElementById('btn-visual-search').addEventListener('click', () => postIpc({ kind: 'start_visual_search' }));
   document.getElementById('btn-zoom').addEventListener('click', () => postIpc({ kind: 'zoom_reset' }));
   document.getElementById('download-pill-text').addEventListener('click', () => postIpc({ kind: 'open_downloads' }));
 
@@ -813,23 +993,29 @@
     const q = findInput.value || '';
     if (q) postIpc({ kind: 'find_in_page', query: q, forward });
   }
+  function closeFindBar() {
+    if (findBar.classList.contains('open')) {
+      findBar.classList.remove('open');
+      postIpc({ kind: 'find_in_page', query: '', forward: true });
+    }
+  }
   findInput.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') {
       e.preventDefault();
       runFind(!e.shiftKey);
     } else if (e.key === 'Escape') {
       e.preventDefault();
-      findBar.classList.remove('open');
+      closeFindBar();
     }
   });
   document.getElementById('btn-find-prev').addEventListener('click', () => runFind(false));
   document.getElementById('btn-find-next').addEventListener('click', () => runFind(true));
-  document.getElementById('btn-find-close').addEventListener('click', () => {
-    findBar.classList.remove('open');
-  });
+  document.getElementById('btn-find-close').addEventListener('click', closeFindBar);
   window.__veloToggleFind = function() {
-    findBar.classList.toggle('open');
     if (findBar.classList.contains('open')) {
+      closeFindBar();
+    } else {
+      findBar.classList.add('open');
       findInput.focus();
       findInput.select();
     }
@@ -840,13 +1026,42 @@
   document.getElementById('btn-win-close').addEventListener('click', () => postIpc({ kind: 'window_close' }));
 
   const titleTabBar = document.getElementById('title-tab-bar');
+  const tabStrip = document.getElementById('tab-strip');
+  let firstTabId = null;
+
+  function isLeftCornerClick(e) {
+    const stripRect = tabStrip.getBoundingClientRect();
+    return e.clientX <= Math.max(8, stripRect.left);
+  }
+
+  function jumpToFirstTab() {
+    tabStrip.scrollLeft = 0;
+    if (firstTabId === null) return;
+    const firstTabEl = tabStrip.querySelector('.tab-wrap:not(.tab-exit) .tab');
+    if (firstTabEl) {
+      if (!firstTabEl.classList.contains('active')) {
+        tabStrip.querySelectorAll('.tab.active').forEach((t) => t.classList.remove('active'));
+        firstTabEl.classList.add('active');
+        postIpc({ kind: 'select_tab', id: firstTabId });
+      }
+    } else {
+      postIpc({ kind: 'select_tab', id: firstTabId });
+    }
+  }
+
+  titleTabBar.addEventListener('pointerdown', (e) => {
+    if (e.button === 0 && !e.target.closest('.tab-wrap, .new-tab-btn, .window-controls, button') && isLeftCornerClick(e)) {
+      e.preventDefault();
+      jumpToFirstTab();
+    }
+  });
   titleTabBar.addEventListener('dblclick', (e) => {
-    if (!e.target.closest('.tab-wrap, .new-tab-btn, .window-controls, button')) {
+    if (!e.target.closest('.tab-wrap, .new-tab-btn, .window-controls, button') && !isLeftCornerClick(e)) {
       postIpc({ kind: 'window_maximize' });
     }
   });
   titleTabBar.addEventListener('mousedown', (e) => {
-    if (e.button === 0 && e.detail === 1 && !e.target.closest('.tab-wrap, .new-tab-btn, .window-controls, button')) {
+    if (e.button === 0 && e.detail === 1 && !e.target.closest('.tab-wrap, .new-tab-btn, .window-controls, button') && !isLeftCornerClick(e)) {
       postIpc({ kind: 'drag_window' });
     }
   });
@@ -905,10 +1120,17 @@
       e.preventDefault();
     }
   }, { passive: false });
+  document.getElementById('tab-strip').addEventListener('dragstart', (e) => {
+    if (e.target.closest('.tab-wrap')) e.preventDefault();
+  });
 
   window.__veloFocusAddress = function() {
-    addressInput.focus();
-    addressInput.select();
+    if (document.activeElement !== addressInput) {
+      addressInput.focus();
+      addressInput.select();
+    } else if (addressInput.value.length > 0 && addressInput.selectionStart === addressInput.selectionEnd) {
+      addressInput.select();
+    }
   };
 
   function formatSpeedCompact(bps) {
@@ -926,6 +1148,8 @@
 
   let dragState = null;
   let lastTabsSig = '';
+  let lastTabsStructSig = '';
+  let lastActiveTabId = null;
   let lastBmSig = '';
   let lastDownloadPillSig = '';
   let pendingChromeState = null;
@@ -944,6 +1168,22 @@
       w.style.transform = '';
     });
     if (!cancelOnly && st.active && st.targetIdx !== st.startIdx) {
+      const strip = document.getElementById('tab-strip');
+      if (strip) {
+        const newBtn = strip.querySelector('.new-tab-btn');
+        const refNode = st.targetIdx < st.startIdx
+          ? st.wraps[st.targetIdx]
+          : (st.wraps[st.targetIdx + 1] || newBtn);
+        if (refNode !== st.wrapEl) {
+          if (typeof strip.moveBefore === 'function') {
+            strip.moveBefore(st.wrapEl, refNode);
+          } else {
+            strip.insertBefore(st.wrapEl, refNode);
+          }
+        }
+      }
+      lastTabsSig = '';
+      lastTabsStructSig = '';
       postIpc({ kind: 'move_tab', id: st.tabId, to_index: st.targetIdx });
     } else if (pendingChromeState) {
       const next = pendingChromeState;
@@ -951,6 +1191,9 @@
       window.__veloUpdateChrome(next);
     }
     pendingChromeState = null;
+    if (!cancelOnly && st.activatedOnDown) {
+      postIpc({ kind: 'focus_content' });
+    }
   }
 
   window.addEventListener('pointermove', (e) => {
@@ -959,9 +1202,11 @@
       finishTabDrag(true);
       return;
     }
-    const dx = e.clientX - dragState.startX;
+    const strip = document.getElementById('tab-strip');
+    const scrollDelta = strip ? (strip.scrollLeft - dragState.startScrollLeft) : 0;
+    const dx = (e.clientX - dragState.startX) + scrollDelta;
     if (!dragState.active) {
-      if (Math.abs(dx) <= 5) return;
+      if (Math.abs(dx) <= 4) return;
       dragState.active = true;
       try {
         dragState.wrapEl.setPointerCapture(e.pointerId);
@@ -971,14 +1216,27 @@
         if (w !== dragState.wrapEl) w.classList.add('drag-shift');
       });
     }
-    dragState.wrapEl.style.transform = `translateX(${dx}px)`;
+    const firstRect = dragState.rects[0];
+    const lastRect = dragState.rects[dragState.rects.length - 1];
+    const startRect = dragState.rects[dragState.startIdx];
+    const minDx = firstRect.left - startRect.left;
+    const maxDx = lastRect.right - startRect.right;
+    const clampedDx = Math.max(minDx, Math.min(maxDx, dx));
+    dragState.wrapEl.style.transform = `translateX(${clampedDx}px)`;
 
-    const dragCenter = dragState.rects[dragState.startIdx].left + dragState.width / 2 + dx;
+    // Swap positions when the dragged tab's leading side reaches the middle of another tab
+    const dragLeft = startRect.left + clampedDx;
+    const dragRight = startRect.right + clampedDx;
     let newIdx = 0;
     for (let i = 0; i < dragState.rects.length; i++) {
       if (i === dragState.startIdx) continue;
-      const center = dragState.rects[i].left + dragState.rects[i].width / 2;
-      if (dragCenter > center) newIdx++;
+      const r = dragState.rects[i];
+      const center = r.left + r.width / 2;
+      if (i > dragState.startIdx) {
+        if (dragRight >= center) newIdx++;
+      } else {
+        if (dragLeft > center) newIdx++;
+      }
     }
     dragState.targetIdx = newIdx;
 
@@ -1004,6 +1262,12 @@
       finishTabDrag(true);
     }
   });
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && dragState) {
+      e.preventDefault();
+      finishTabDrag(true);
+    }
+  });
   window.addEventListener('blur', () => finishTabDrag(true));
 
   window.__veloUpdateChrome = function(state) {
@@ -1012,6 +1276,7 @@
 
     // 1. Address bar & protocol indicator
     const activeUrl = state.active_url || '';
+    currentActiveUrl = activeUrl;
     if (!addressFocused) {
       addressInput.value = activeUrl === 'velo://newtab' ? '' : activeUrl;
     }
@@ -1022,11 +1287,14 @@
       if (activeUrl.startsWith('https://')) {
         iconId = 'icon-lock';
         schemeIcon.classList.add('secure');
-        schemeIcon.title = 'HTTPS Secure Connection';
+        schemeIcon.title = 'HTTPS Secure Connection — Click to manage cookies & permissions';
       } else if (activeUrl.startsWith('http://')) {
         iconId = 'icon-warn';
         schemeIcon.classList.add('warn');
-        schemeIcon.title = 'Not Encrypted (HTTP)';
+        schemeIcon.title = 'Not Encrypted (HTTP) — Click to manage cookies & permissions';
+      } else if (activeUrl.startsWith('file://')) {
+        schemeIcon.classList.add('internal');
+        schemeIcon.title = 'Local File';
       } else {
         schemeIcon.classList.add('internal');
         schemeIcon.title = 'Internal Browser Page';
@@ -1047,17 +1315,9 @@
       zoomBtn.classList.toggle('visible', zoomPct !== 100);
     }
 
-    const dlBtn = document.getElementById('btn-downloads');
-    const dlBadge = document.getElementById('dl-active-badge');
     const activeCount = state.active_downloads_count || 0;
-    if (dlBtn) {
-      dlBtn.classList.toggle('has-active', activeCount > 0);
-      dlBtn.title = activeCount > 0
-        ? `Downloads (${activeCount} active) — Ctrl+J`
-        : 'Downloads (Ctrl+J)';
-    }
-    if (dlBadge) {
-      dlBadge.textContent = activeCount > 9 ? '9+' : String(activeCount || '');
+    if (appMenuBtn) {
+      appMenuBtn.classList.toggle('has-active', activeCount > 0);
     }
     const dlPill = document.getElementById('download-pill');
     const dlText = document.getElementById('download-pill-text');
@@ -1139,227 +1399,560 @@
 
     // 2. Shield button
     const shieldBtn = document.getElementById('btn-shield');
-    const shieldCount = document.getElementById('shield-count');
-    shieldCount.textContent = String(state.active_tab_blocked || 0);
     if (state.shield_enabled_for_active) {
       shieldBtn.classList.remove('paused');
-      shieldBtn.title = `TPT Shield ON (${state.total_session_blocked || 0} blocked this session). Click to pause for this site.`;
+      shieldBtn.title = `TPT Shield ON (${state.active_tab_blocked || 0} blocked on tab, ${state.total_session_blocked || 0} this session). Click to pause for this site.`;
     } else {
       shieldBtn.classList.add('paused');
       shieldBtn.title = 'TPT Shield PAUSED for this site. Click to re-enable.';
     }
 
-    // 3. Hibernated count
-    document.getElementById('sleep-count').textContent = String(state.hibernated_tabs_count || 0);
+    const ytNonstopBtn = document.getElementById('btn-yt-nonstop');
+    if (ytNonstopBtn) {
+      const enabled = state.yt_nonstop_enabled !== false;
+      ytNonstopBtn.classList.toggle('paused', !enabled);
+      ytNonstopBtn.title = enabled
+        ? 'YouTube NonStop Extension ON — prevents YouTube from auto-pausing. Click to toggle.'
+        : 'YouTube NonStop Extension OFF — click to enable.';
+    }
 
-    // 4. Bookmark star
+    const defaultBrowserBtn = document.getElementById('btn-default-browser');
+    if (defaultBrowserBtn) {
+      defaultBrowserBtn.classList.toggle('hidden', Boolean(state.is_default_browser));
+    }
+
+    // 3. Hibernated tabs tooltip
+    const sleepBtn = document.getElementById('btn-sleep-all');
+    if (sleepBtn) {
+      const hibCount = state.hibernated_tabs_count || 0;
+      sleepBtn.title = `Hibernate all background tabs (Alt+S) — ${hibCount} hibernated`;
+    }
+
+    // 4. Bookmark star & visual search button
     const bmBtn = document.getElementById('btn-bookmark');
     bmBtn.classList.toggle('active', Boolean(state.active_bookmarked));
+    const vsBtn = document.getElementById('btn-visual-search');
+    if (vsBtn) vsBtn.classList.toggle('active', Boolean(state.visual_search_open));
 
-    // 5. Render Tabs only when tab strip data actually changes (avoid wiping DOM on adblock ticks or mid-drag)
+    // 5. Render Tabs incrementally without wiping existing DOM nodes on active-tab switch or new-tab append
     const tabs = state.tabs || [];
-    const tabsSig = `${state.is_incognito ? 1 : 0}::` + tabs.map((t) => `${t.id}|${t.title}|${t.url}|${t.active ? 1 : 0}|${t.hibernated ? 1 : 0}|${t.pinned ? 1 : 0}|${t.loading ? 1 : 0}|${t.favicon_data_url || ''}`).join(';');
+    firstTabId = tabs.length > 0 ? tabs[0].id : null;
+    const isIncognito = Boolean(state.is_incognito);
+    const tabRowSig = (t) => `${t.id}|${t.title}|${t.url}|${t.hibernated ? 1 : 0}|${t.pinned ? 1 : 0}|${t.loading ? 1 : 0}|${t.favicon_data_url || ''}`;
+    const tabsStructSig = `${isIncognito ? 1 : 0}::` + tabs.map(tabRowSig).join(';');
+    const activeTabObj = tabs.find((t) => t.active);
+    const activeTabId = activeTabObj ? activeTabObj.id : null;
+    const tabsSig = `${tabsStructSig}@@${activeTabId ?? ''}`;
+
     if (dragState) {
       pendingChromeState = state;
     } else if (tabsSig !== lastTabsSig) {
       lastTabsSig = tabsSig;
       const strip = document.getElementById('tab-strip');
-      strip.innerHTML = '';
-      tabs.forEach((tab, idx) => {
-        const wrap = document.createElement('div');
-        wrap.className = 'tab-wrap';
 
-        const el = document.createElement('div');
-        el.className = 'tab' + (tab.active ? ' active' : '') + (tab.hibernated ? ' hibernated' : '');
-        // Switch tab immediately on pointerdown (zero release delay) and support drag-to-reorder
-        wrap.addEventListener('pointerdown', (e) => {
-          if (e.button === 1) {
+      const updateActiveDividers = () => {
+        const wraps = strip.querySelectorAll('.tab-wrap:not(.tab-exit)');
+        wraps.forEach((wrap, idx) => {
+          const tab = tabs[idx];
+          const nextTab = tabs[idx + 1];
+          const tabEl = wrap.querySelector('.tab');
+          const divEl = wrap.querySelector('.tab-divider');
+          if (tab && tabEl) tabEl.classList.toggle('active', Boolean(tab.active));
+          if (tab && divEl) {
+            divEl.classList.toggle('hidden', Boolean(tab.active || (nextTab && nextTab.active)));
+          }
+        });
+      };
+
+      if (tabsStructSig === lastTabsStructSig && strip.querySelectorAll('.tab-wrap:not(.tab-exit)').length === tabs.length && !strip.querySelector('.tab-wrap.tab-exit')) {
+        // Fast path for Ctrl+Tab / tab click: toggle active/divider classes with 0 DOM churn
+        updateActiveDividers();
+      } else {
+        lastTabsStructSig = tabsStructSig;
+        const existingById = new Map();
+        strip.querySelectorAll('.tab-wrap:not(.tab-exit)').forEach((w) => {
+          if (w.dataset.tabId) existingById.set(w.dataset.tabId, w);
+        });
+        let newBtn = strip.querySelector('.new-tab-btn');
+        if (!newBtn) {
+          newBtn = document.createElement('button');
+          newBtn.className = 'new-tab-btn';
+          newBtn.title = 'New Tab (Ctrl+T)';
+          newBtn.setAttribute('aria-label', 'New Tab');
+          newBtn.appendChild(createSvgIcon('icon-plus', 15));
+          newBtn.addEventListener('click', () => postIpc({ kind: 'new_tab' }));
+        }
+
+        const createTabWrap = (tab, nextTab, rowSig) => {
+          const wrap = document.createElement('div');
+          wrap.className = 'tab-wrap' + (tab.pinned ? ' pinned' : '');
+          wrap.dataset.tabId = String(tab.id);
+          wrap._tabRowSig = `${isIncognito ? 1 : 0}:${rowSig}`;
+          wrap.addEventListener('contextmenu', (e) => {
             e.preventDefault();
+            e.stopPropagation();
+            postIpc({
+              kind: 'show_bookmark_popup',
+              mode: 'tab_context',
+              target_id: tab.id,
+              parent_folder_id: null,
+              x: e.clientX,
+              y: e.clientY,
+              anchor_height: 0,
+            });
+          });
+
+          const el = document.createElement('div');
+          el.className = 'tab' + (tab.active ? ' active' : '') + (tab.hibernated ? ' hibernated' : '');
+          // Switch tab immediately on pointerdown (zero release delay) and support drag-to-reorder
+          wrap.addEventListener('pointerdown', (e) => {
+            if (e.button === 1) {
+              e.preventDefault();
+              e.stopPropagation();
+              postIpc({ kind: 'close_tab', id: tab.id });
+            } else if (e.button === 0 && !e.target.closest('.tab-btn')) {
+              const wasActive = el.classList.contains('active');
+              if (!wasActive) {
+                strip.querySelectorAll('.tab.active').forEach((t) => t.classList.remove('active'));
+                el.classList.add('active');
+                // Defer HWND focus to pointerup/finishTabDrag so blur doesn't cancel dragging an inactive tab
+                postIpc({ kind: 'select_tab', id: tab.id, focus: false });
+              }
+              const wraps = Array.from(strip.querySelectorAll('.tab-wrap:not(.tab-exit)'));
+              const currentIdx = wraps.indexOf(wrap);
+              const rects = wraps.map((w) => w.getBoundingClientRect());
+              if (currentIdx !== -1 && rects[currentIdx]) {
+                dragState = {
+                  pointerId: e.pointerId,
+                  tabId: tab.id,
+                  startIdx: currentIdx,
+                  targetIdx: currentIdx,
+                  startX: e.clientX,
+                  startScrollLeft: strip.scrollLeft,
+                  activatedOnDown: !wasActive,
+                  wrapEl: wrap,
+                  wraps,
+                  rects,
+                  width: rects[currentIdx].width,
+                  active: false,
+                };
+              }
+            }
+          });
+          wrap.addEventListener('lostpointercapture', (e) => {
+            if (dragState && dragState.active && e.pointerId === dragState.pointerId) {
+              finishTabDrag(true);
+            }
+          });
+          wrap.addEventListener('auxclick', (e) => {
+            if (e.button === 1) {
+              e.preventDefault();
+              e.stopPropagation();
+            }
+          });
+
+          const favUrl = sanitizeFaviconDataUrl(tab.favicon_data_url);
+          if (tab.loading) {
+            const spin = document.createElement('span');
+            spin.className = 'tab-spinner';
+            el.appendChild(spin);
+          } else if (favUrl) {
+            const fav = document.createElement('img');
+            fav.className = 'tab-favicon';
+            fav.draggable = false;
+            fav.src = favUrl;
+            fav.alt = '';
+            fav.onerror = () => { fav.style.display = 'none'; };
+            el.appendChild(fav);
+          } else {
+            const fallback = document.createElement('span');
+            fallback.className = 'tab-favicon-fallback';
+            fallback.appendChild(createSvgIcon(isIncognito ? 'icon-incognito' : 'icon-globe', 13));
+            el.appendChild(fallback);
+          }
+
+          if (tab.hibernated) {
+            const badge = document.createElement('span');
+            badge.className = 'tab-badge';
+            badge.title = 'Hibernated (0 MB RAM)';
+            badge.appendChild(createSvgIcon('icon-sleep', 11));
+            el.appendChild(badge);
+          }
+
+          const title = document.createElement('span');
+          title.className = 'tab-title';
+          title.textContent = tab.title || 'New Tab';
+          el.appendChild(title);
+
+          const actions = document.createElement('div');
+          actions.className = 'tab-actions';
+
+          const pinBtn = document.createElement('button');
+          pinBtn.className = 'tab-btn' + (tab.pinned ? ' pinned' : '');
+          pinBtn.title = tab.pinned ? 'Unpin tab' : 'Pin tab (prevents auto-sleep)';
+          pinBtn.setAttribute('aria-label', pinBtn.title);
+          pinBtn.appendChild(createSvgIcon('icon-pin', 11));
+          pinBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            postIpc({ kind: 'toggle_pin', id: tab.id });
+          });
+          actions.appendChild(pinBtn);
+
+          const closeBtn = document.createElement('button');
+          closeBtn.className = 'tab-btn close-btn';
+          closeBtn.title = 'Close tab (Ctrl+W or Middle-Click)';
+          closeBtn.setAttribute('aria-label', 'Close tab');
+          closeBtn.appendChild(createSvgIcon('icon-close', 11));
+          closeBtn.addEventListener('click', (e) => {
             e.stopPropagation();
             postIpc({ kind: 'close_tab', id: tab.id });
-          } else if (e.button === 0 && !e.target.closest('.tab-btn')) {
-            if (!el.classList.contains('active')) {
-              strip.querySelectorAll('.tab.active').forEach((t) => t.classList.remove('active'));
-              el.classList.add('active');
-              postIpc({ kind: 'select_tab', id: tab.id });
-            }
-            const wraps = Array.from(strip.querySelectorAll('.tab-wrap'));
-            const rects = wraps.map((w) => w.getBoundingClientRect());
-            if (rects[idx]) {
-              dragState = {
-                pointerId: e.pointerId,
-                tabId: tab.id,
-                startIdx: idx,
-                targetIdx: idx,
-                startX: e.clientX,
-                wrapEl: wrap,
-                wraps,
-                rects,
-                width: rects[idx].width,
-                active: false,
-              };
+          });
+          actions.appendChild(closeBtn);
+
+          el.appendChild(actions);
+          wrap.appendChild(el);
+
+          const div = document.createElement('div');
+          div.className = 'tab-divider' + ((tab.active || (nextTab && nextTab.active)) ? ' hidden' : '');
+          wrap.appendChild(div);
+          return wrap;
+        };
+
+        const desiredIds = new Set(tabs.map((t) => String(t.id)));
+        strip.querySelectorAll('.tab-wrap.tab-exit').forEach((w) => w.remove());
+        const canAnimateExit = !document.body.classList.contains('app-unfocused')
+          && !(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+        existingById.forEach((w, idStr) => {
+          if (!desiredIds.has(idStr)) {
+            if (canAnimateExit) {
+              w.classList.remove('tab-enter');
+              w.classList.add('tab-exit');
+              const innerTab = w.querySelector('.tab');
+              if (innerTab) innerTab.classList.remove('active');
+              const innerDiv = w.querySelector('.tab-divider');
+              if (innerDiv) innerDiv.classList.add('hidden');
+              w.addEventListener('animationend', () => w.remove(), { once: true });
+              setTimeout(() => {
+                if (w.parentNode) w.remove();
+              }, 150);
+            } else {
+              w.remove();
             }
           }
         });
-        wrap.addEventListener('auxclick', (e) => {
-          if (e.button === 1) {
-            e.preventDefault();
-            e.stopPropagation();
+
+        const nextLiveCursor = (node) => {
+          let cur = node;
+          while (cur && cur.classList && cur.classList.contains('tab-exit')) {
+            cur = cur.nextElementSibling;
+          }
+          return cur;
+        };
+
+        let cursor = nextLiveCursor(strip.firstElementChild);
+        tabs.forEach((tab, idx) => {
+          const nextTab = tabs[idx + 1];
+          const rowSig = tabRowSig(tab);
+          const fullRowSig = `${isIncognito ? 1 : 0}:${rowSig}`;
+          let wrap = existingById.get(String(tab.id));
+          if (wrap && wrap._tabRowSig === fullRowSig) {
+            const tabEl = wrap.querySelector('.tab');
+            const divEl = wrap.querySelector('.tab-divider');
+            if (tabEl) tabEl.classList.toggle('active', Boolean(tab.active));
+            if (divEl) divEl.classList.toggle('hidden', Boolean(tab.active || (nextTab && nextTab.active)));
+            if (wrap !== cursor) {
+              strip.insertBefore(wrap, cursor);
+            } else {
+              cursor = nextLiveCursor(cursor.nextElementSibling);
+            }
+          } else {
+            const fresh = createTabWrap(tab, nextTab, rowSig);
+            if (wrap) {
+              if (wrap === cursor) cursor = nextLiveCursor(cursor.nextElementSibling);
+              wrap.replaceWith(fresh);
+            } else {
+              if (existingById.size > 0) {
+                fresh.classList.add('tab-enter');
+                fresh.addEventListener('animationend', () => {
+                  fresh.classList.remove('tab-enter');
+                }, { once: true });
+              }
+              strip.insertBefore(fresh, cursor);
+            }
           }
         });
 
-      const favUrl = sanitizeFaviconDataUrl(tab.favicon_data_url);
-      if (tab.loading) {
-        const spin = document.createElement('span');
-        spin.className = 'tab-spinner';
-        el.appendChild(spin);
-      } else if (favUrl) {
-        const fav = document.createElement('img');
-        fav.className = 'tab-favicon';
-        fav.src = favUrl;
-        fav.alt = '';
-        fav.onerror = () => { fav.style.display = 'none'; };
-        el.appendChild(fav);
-      } else {
-        const fallback = document.createElement('span');
-        fallback.className = 'tab-favicon-fallback';
-        fallback.appendChild(createSvgIcon(state.is_incognito ? 'icon-incognito' : 'icon-globe', 13));
-        el.appendChild(fallback);
+        if (newBtn.parentElement !== strip || newBtn.nextElementSibling !== null) {
+          strip.appendChild(newBtn);
+        }
       }
 
-      if (tab.hibernated) {
-        const badge = document.createElement('span');
-        badge.className = 'tab-badge';
-        badge.title = 'Hibernated (0 MB RAM)';
-        badge.appendChild(createSvgIcon('icon-sleep', 11));
-        el.appendChild(badge);
+      if (activeTabId !== lastActiveTabId) {
+        lastActiveTabId = activeTabId;
+        const activeTabEl = strip.querySelector('.tab.active');
+        if (activeTabEl) {
+          const sr = strip.getBoundingClientRect();
+          const tr = activeTabEl.getBoundingClientRect();
+          if ((tr.left < sr.left || tr.right > sr.right) && typeof activeTabEl.scrollIntoView === 'function') {
+            activeTabEl.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+          }
+        }
       }
-
-      const title = document.createElement('span');
-      title.className = 'tab-title';
-      title.textContent = tab.title || 'New Tab';
-      el.appendChild(title);
-
-      const actions = document.createElement('div');
-      actions.className = 'tab-actions';
-
-      const pinBtn = document.createElement('button');
-      pinBtn.className = 'tab-btn' + (tab.pinned ? ' pinned' : '');
-      pinBtn.title = tab.pinned ? 'Unpin tab' : 'Pin tab (prevents auto-sleep)';
-      pinBtn.setAttribute('aria-label', pinBtn.title);
-      pinBtn.appendChild(createSvgIcon('icon-pin', 11));
-      pinBtn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        postIpc({ kind: 'toggle_pin', id: tab.id });
-      });
-      actions.appendChild(pinBtn);
-
-      if (!tab.active && !tab.pinned && !tab.hibernated) {
-        const sleepBtn = document.createElement('button');
-        sleepBtn.className = 'tab-btn';
-        sleepBtn.title = 'Sleep this tab immediately (0 MB RAM)';
-        sleepBtn.setAttribute('aria-label', sleepBtn.title);
-        sleepBtn.appendChild(createSvgIcon('icon-sleep', 11));
-        sleepBtn.addEventListener('click', (e) => {
-          e.stopPropagation();
-          postIpc({ kind: 'sleep_tab', id: tab.id });
-        });
-        actions.appendChild(sleepBtn);
-      }
-
-      const closeBtn = document.createElement('button');
-      closeBtn.className = 'tab-btn close-btn';
-      closeBtn.title = 'Close tab (Ctrl+W or Middle-Click)';
-      closeBtn.setAttribute('aria-label', 'Close tab');
-      closeBtn.appendChild(createSvgIcon('icon-close', 11));
-      closeBtn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        postIpc({ kind: 'close_tab', id: tab.id });
-      });
-      actions.appendChild(closeBtn);
-
-      el.appendChild(actions);
-      wrap.appendChild(el);
-
-      const nextTab = tabs[idx + 1];
-      const div = document.createElement('div');
-      div.className = 'tab-divider' + ((tab.active || (nextTab && nextTab.active)) ? ' hidden' : '');
-      wrap.appendChild(div);
-
-      strip.appendChild(wrap);
-    });
-
-      const newBtn = document.createElement('button');
-      newBtn.className = 'new-tab-btn';
-      newBtn.title = 'New Tab (Ctrl+T)';
-      newBtn.setAttribute('aria-label', 'New Tab');
-      newBtn.appendChild(createSvgIcon('icon-plus', 15));
-      newBtn.addEventListener('click', () => postIpc({ kind: 'new_tab' }));
-      strip.appendChild(newBtn);
     }
 
-    // 6. Render Bookmarks (auto-hide when not on New Tab page)
+    // 6. Render Bookmarks
     const toolbar = document.querySelector('.toolbar');
     const bmBar = document.getElementById('bookmarks-bar');
-    const showBookmarks = (state.active_url || '').toLowerCase() === 'velo://newtab';
+    const vis = state.bookmark_bar_visibility || 'always';
+    const showBookmarks = vis === 'always'
+      || (vis === 'only_on_new_tabs' && activeUrl.toLowerCase() === 'velo://newtab');
+    document.body.classList.toggle('bookmarks-hidden', !showBookmarks);
     bmBar.classList.toggle('hidden', !showBookmarks);
     if (toolbar) toolbar.classList.toggle('compact', !showBookmarks);
     const bmSig = showBookmarks
-      ? (state.bookmarks || []).map((b) => `${b.title}|${b.url}`).join(';')
+      ? (state.bookmarks || []).map((b) => {
+          const kids = (b.children || []).map((c) => `${c.id}|${c.title}|${c.url || ''}|${c.favicon_data_url || ''}`).join(',');
+          return `${b.id}|${b.kind}|${b.title}|${b.url || ''}|${b.icon_only ? 1 : 0}|${b.favicon_data_url || ''}|[${kids}]`;
+        }).join(';')
       : '__hidden__';
     if (bmSig !== lastBmSig) {
       lastBmSig = bmSig;
       bmBar.innerHTML = '';
       if (showBookmarks) {
-        (state.bookmarks || []).forEach((bm) => {
+        (state.bookmarks || []).forEach((bm, idx) => {
+          const isFolder = bm.kind === 'folder';
           const btn = document.createElement('button');
-          btn.className = 'bm-item';
-          btn.textContent = bm.title;
-          btn.title = bm.url;
-          btn.addEventListener('click', () => postIpc({ kind: 'navigate', input: bm.url }));
+          btn.className = 'bm-item'
+            + (isFolder ? ' bm-folder' : '')
+            + (!isFolder && bm.icon_only ? ' icon-only' : '');
+          btn.dataset.bmId = String(bm.id);
+          btn.dataset.bmKind = bm.kind;
+          btn.dataset.bmIndex = String(idx);
+          btn.title = isFolder ? bm.title : `${bm.title}\n${bm.url}`;
+
+          if (isFolder) {
+            btn.appendChild(createSvgIcon('icon-folder', 14));
+          } else {
+            const fav = sanitizeFaviconDataUrl(bm.favicon_data_url);
+            if (fav) {
+              const img = document.createElement('img');
+              img.className = 'bm-favicon';
+              img.src = fav;
+              img.alt = '';
+              img.onerror = () => img.replaceWith(createSvgIcon('icon-globe', 14));
+              btn.appendChild(img);
+            } else {
+              btn.appendChild(createSvgIcon('icon-globe', 14));
+            }
+          }
+
+          const titleEl = document.createElement('span');
+          titleEl.className = 'bm-title';
+          titleEl.textContent = bm.title;
+          btn.appendChild(titleEl);
+
+          btn.addEventListener('pointerdown', (e) => {
+            if (e.button === 1) {
+              e.preventDefault();
+              return;
+            }
+            if (e.button === 0) {
+              startBmDrag(e, bm, idx, btn);
+            }
+          });
+          btn.addEventListener('click', () => {
+            if (suppressBmClick) return;
+            if (isFolder) {
+              const rect = btn.getBoundingClientRect();
+              postIpc({
+                kind: 'show_bookmark_popup',
+                mode: 'folder',
+                target_id: bm.id,
+                parent_folder_id: null,
+                x: rect.left,
+                y: rect.bottom,
+                anchor_height: rect.height,
+              });
+            } else {
+              postIpc({ kind: 'navigate', input: bm.url });
+            }
+          });
+          btn.addEventListener('auxclick', (e) => {
+            if (e.button === 1) {
+              e.preventDefault();
+              e.stopPropagation();
+              if (isFolder) {
+                postIpc({ kind: 'open_all_folder_new_tabs', folder_id: bm.id });
+              } else {
+                postIpc({ kind: 'open_bookmark_new_tab', url: bm.url, activate: false });
+              }
+            }
+          });
           bmBar.appendChild(btn);
         });
       }
+      bmBar.appendChild(bmDropIndicator);
     }
   };
 
-  window.addEventListener('keydown', (e) => {
-    const key = (e.key || '').toLowerCase();
-    const code = e.code || '';
-    const fire = (action) => {
-      e.preventDefault();
-      e.stopPropagation();
-      postIpc({ kind: 'shortcut', action });
+  const bmBarEl = document.getElementById('bookmarks-bar');
+  const bmDropIndicator = document.createElement('div');
+  bmDropIndicator.className = 'bm-drop-indicator';
+  bmBarEl.appendChild(bmDropIndicator);
+
+  let bmDragState = null;
+  let suppressBmClick = false;
+
+  function startBmDrag(e, bm, startIdx, btnEl) {
+    const items = Array.from(bmBarEl.querySelectorAll('.bm-item'));
+    const rects = items.map((el) => el.getBoundingClientRect());
+    bmDragState = {
+      pointerId: e.pointerId,
+      id: bm.id,
+      kind: bm.kind,
+      startIdx,
+      startX: e.clientX,
+      startY: e.clientY,
+      btnEl,
+      items,
+      rects,
+      active: false,
+      targetIdx: startIdx,
+      dropFolderId: null,
     };
-    if (e.ctrlKey && !e.altKey) {
-      if ((key === 't' || code === 'KeyT') && e.shiftKey) fire('reopen_closed_tab');
-      else if (key === 't' || code === 'KeyT') fire('new_tab');
-      else if ((key === 'n' || code === 'KeyN') && e.shiftKey) fire('new_incognito_window');
-      else if (key === 'w' || code === 'KeyW') fire('close_tab');
-      else if (key === 'l' || code === 'KeyL') { e.preventDefault(); e.stopPropagation(); window.__veloFocusAddress(); }
-      else if (key === 'f' || code === 'KeyF') { e.preventDefault(); e.stopPropagation(); window.__veloToggleFind(); }
-      else if (key === 'h' || code === 'KeyH') fire('open_history');
-      else if (key === 'j' || code === 'KeyJ') fire('open_downloads');
-      else if (key === 'r' || code === 'KeyR') fire('reload');
-      else if (key === 'd' || code === 'KeyD') fire('toggle_bookmark');
-      else if (key === '0' || code === 'Digit0' || code === 'Numpad0') fire('zoom_reset');
-      else if (key === '=' || key === '+' || code === 'Equal' || code === 'NumpadAdd') fire('zoom_in');
-      else if (key === '-' || code === 'Minus' || code === 'NumpadSubtract') fire('zoom_out');
-      else if ((key === 'i' || code === 'KeyI') && e.shiftKey) fire('toggle_devtools');
-      else if (e.key === 'Tab' || code === 'Tab') fire(e.shiftKey ? 'prev_tab' : 'next_tab');
-      else if (!e.shiftKey && key >= '1' && key <= '9') fire('tab_' + key);
-      else if (!e.shiftKey && /^Digit[1-9]$/.test(code)) fire('tab_' + code.slice(5));
-    } else if (e.altKey && !e.ctrlKey) {
-      if (key === 's' || code === 'KeyS') fire('sleep_background');
-      else if (e.key === 'ArrowLeft') fire('back');
-      else if (e.key === 'ArrowRight') fire('forward');
-    } else if (e.key === 'F5') {
-      fire('reload');
-    } else if (e.key === 'F11') {
-      fire('toggle_fullscreen');
-    } else if (e.key === 'F12') {
-      fire('toggle_devtools');
-    } else if (e.key === 'Escape' && !addressFocused && !findFocused) {
+  }
+
+  function clearBmDragUi() {
+    if (!bmDragState) return;
+    bmDragState.btnEl.classList.remove('dragging');
+    bmDragState.items.forEach((el) => el.classList.remove('drop-target'));
+    bmDropIndicator.classList.remove('visible');
+    try {
+      if (bmBarEl.hasPointerCapture && bmBarEl.hasPointerCapture(bmDragState.pointerId)) {
+        bmBarEl.releasePointerCapture(bmDragState.pointerId);
+      }
+    } catch (_) {}
+  }
+
+  window.addEventListener('pointermove', (e) => {
+    if (!bmDragState || e.pointerId !== bmDragState.pointerId) return;
+    if ((e.buttons & 1) === 0) {
+      clearBmDragUi();
+      bmDragState = null;
+      return;
+    }
+    const dx = e.clientX - bmDragState.startX;
+    const dy = e.clientY - bmDragState.startY;
+    if (!bmDragState.active) {
+      if (Math.hypot(dx, dy) <= 5) return;
+      bmDragState.active = true;
+      suppressBmClick = true;
+      bmDragState.btnEl.classList.add('dragging');
+      try { bmBarEl.setPointerCapture(e.pointerId); } catch (_) {}
+    }
+
+    const barRect = bmBarEl.getBoundingClientRect();
+    let hoveredFolderId = null;
+    bmDragState.items.forEach((el, i) => {
+      el.classList.remove('drop-target');
+      if (bmDragState.kind === 'link' && el.dataset.bmKind === 'folder' && i !== bmDragState.startIdx) {
+        const r = bmDragState.rects[i];
+        const margin = Math.min(6, r.width * 0.2);
+        if (e.clientX >= r.left + margin && e.clientX <= r.right - margin) {
+          hoveredFolderId = Number(el.dataset.bmId);
+          el.classList.add('drop-target');
+        }
+      }
+    });
+
+    bmDragState.dropFolderId = hoveredFolderId;
+    if (hoveredFolderId !== null) {
+      bmDropIndicator.classList.remove('visible');
+      return;
+    }
+
+    let toIdx = 0;
+    let markerLeft = 6;
+    const remaining = [];
+    for (let i = 0; i < bmDragState.rects.length; i++) {
+      if (i === bmDragState.startIdx) continue;
+      remaining.push(bmDragState.rects[i]);
+    }
+    for (let i = 0; i < remaining.length; i++) {
+      const r = remaining[i];
+      if (e.clientX > r.left + r.width / 2) {
+        toIdx = i + 1;
+      }
+    }
+    if (remaining.length === 0) {
+      markerLeft = 8;
+    } else if (toIdx === 0) {
+      markerLeft = remaining[0].left - barRect.left + bmBarEl.scrollLeft - 3;
+    } else {
+      markerLeft = remaining[toIdx - 1].right - barRect.left + bmBarEl.scrollLeft + 1;
+    }
+    bmDragState.targetIdx = toIdx;
+    bmDropIndicator.style.left = `${Math.max(2, markerLeft)}px`;
+    bmDropIndicator.classList.add('visible');
+  });
+
+  function finishBmDrag(cancelOnly) {
+    if (!bmDragState) return;
+    const st = bmDragState;
+    clearBmDragUi();
+    bmDragState = null;
+    if (!cancelOnly && st.active) {
+      if (st.dropFolderId !== null) {
+        postIpc({
+          kind: 'move_bookmark_node',
+          id: st.id,
+          target_folder_id: st.dropFolderId,
+          to_index: null,
+        });
+      } else if (st.targetIdx !== st.startIdx) {
+        postIpc({
+          kind: 'move_bookmark_node',
+          id: st.id,
+          target_folder_id: null,
+          to_index: st.targetIdx,
+        });
+      }
+    }
+    setTimeout(() => { suppressBmClick = false; }, 0);
+  }
+
+  window.addEventListener('pointerup', (e) => {
+    if (bmDragState && e.pointerId === bmDragState.pointerId) finishBmDrag(false);
+  });
+  window.addEventListener('pointercancel', (e) => {
+    if (bmDragState && e.pointerId === bmDragState.pointerId) finishBmDrag(true);
+  });
+  window.addEventListener('blur', () => finishBmDrag(true));
+
+  bmBarEl.addEventListener('contextmenu', (e) => {
+    e.preventDefault();
+    const itemEl = e.target.closest('.bm-item');
+    const targetId = itemEl ? Number(itemEl.dataset.bmId) : null;
+    postIpc({
+      kind: 'show_bookmark_popup',
+      mode: 'context',
+      target_id: Number.isFinite(targetId) ? targetId : null,
+      parent_folder_id: null,
+      x: e.clientX,
+      y: e.clientY,
+      anchor_height: 0,
+    });
+  });
+
+  bmBarEl.addEventListener('wheel', (e) => {
+    if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+      bmBarEl.scrollLeft += e.deltaY;
+      e.preventDefault();
+    }
+  }, { passive: false });
+
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !addressFocused && !findFocused) {
       postIpc({ kind: 'shortcut', action: 'exit_fullscreen' });
     }
   }, true);

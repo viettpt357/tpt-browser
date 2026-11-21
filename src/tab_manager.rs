@@ -87,7 +87,7 @@ pub struct ActivateOutcome {
 pub struct CloseOutcome {
     pub closed_id: u64,
     pub new_active_id: u64,
-    pub created_replacement_tab: bool,
+    pub closed_last_tab: bool,
     pub woke_active_from_hibernation: bool,
 }
 
@@ -273,9 +273,132 @@ impl TabStateMachine {
     }
 
     pub fn toggle_pin(&mut self, id: u64) -> Option<bool> {
-        let tab = self.get_tab_mut(id)?;
-        tab.pinned = !tab.pinned;
-        Some(tab.pinned)
+        let idx = self.tabs.iter().position(|t| t.id == id)?;
+        let new_pinned = !self.tabs[idx].pinned;
+        self.tabs[idx].pinned = new_pinned;
+        if new_pinned {
+            self.tabs[idx].hibernated = false;
+        }
+        // Keep pinned tabs grouped cleanly at the left edge of the tab strip.
+        let pinned_boundary = self
+            .tabs
+            .iter()
+            .enumerate()
+            .filter(|(i, t)| *i != idx && t.pinned)
+            .map(|(i, _)| i + if i < idx { 1 } else { 0 })
+            .last()
+            .unwrap_or(0);
+        let tab = self.tabs.remove(idx);
+        let insert_idx = if new_pinned {
+            pinned_boundary.min(self.tabs.len())
+        } else {
+            self.tabs.iter().take_while(|t| t.pinned).count()
+        };
+        self.tabs.insert(insert_idx, tab);
+        Some(new_pinned)
+    }
+
+    fn insert_tab_after(&mut self, after_id: u64, url: &str, make_active: bool) -> u64 {
+        let new_id = if make_active {
+            self.new_tab(url)
+        } else {
+            self.new_background_tab(url)
+        };
+        if let Some(pos) = self.tabs.iter().position(|t| t.id == after_id) {
+            if let Some(cur) = self.tabs.iter().position(|t| t.id == new_id) {
+                let target = if cur < pos { pos } else { pos + 1 };
+                self.move_tab(new_id, target);
+            }
+        }
+        new_id
+    }
+
+    pub fn new_tab_after(&mut self, after_id: u64, url: &str) -> u64 {
+        self.insert_tab_after(after_id, url, true)
+    }
+
+    pub fn new_background_tab_after(&mut self, after_id: u64, url: &str) -> u64 {
+        self.insert_tab_after(after_id, url, false)
+    }
+
+    pub fn duplicate_tab(&mut self, id: u64) -> Option<u64> {
+        let url = self.get_tab(id)?.url.clone();
+        Some(self.new_tab_after(id, &url))
+    }
+
+    pub fn close_other_tabs(&mut self, keep_id: u64) -> Vec<u64> {
+        let Some(_) = self.get_tab(keep_id) else {
+            return Vec::new();
+        };
+        let to_close: Vec<u64> = self
+            .tabs
+            .iter()
+            .filter(|t| t.id != keep_id && !t.pinned)
+            .map(|t| t.id)
+            .collect();
+        self.close_batch_tabs(&to_close, keep_id);
+        to_close
+    }
+
+    pub fn close_tabs_to_right(&mut self, id: u64) -> Vec<u64> {
+        let Some(pos) = self.tabs.iter().position(|t| t.id == id) else {
+            return Vec::new();
+        };
+        let to_close: Vec<u64> = self.tabs[pos + 1..]
+            .iter()
+            .filter(|t| !t.pinned)
+            .map(|t| t.id)
+            .collect();
+        self.close_batch_tabs(&to_close, id);
+        to_close
+    }
+
+    fn close_batch_tabs(&mut self, ids: &[u64], fallback_active_id: u64) {
+        if ids.is_empty() {
+            return;
+        }
+        let close_set: HashSet<u64> = ids.iter().copied().collect();
+        let mut active_closed = false;
+        let mut retained = Vec::with_capacity(self.tabs.len());
+        for tab in self.tabs.drain(..) {
+            if close_set.contains(&tab.id) {
+                if tab.id == self.active_tab_id {
+                    active_closed = true;
+                }
+                if !is_internal_url(&tab.url) {
+                    self.closed_tabs.push(tab.url);
+                }
+            } else {
+                retained.push(tab);
+            }
+        }
+        if self.closed_tabs.len() > MAX_CLOSED_TABS {
+            let excess = self.closed_tabs.len() - MAX_CLOSED_TABS;
+            self.closed_tabs.drain(..excess);
+        }
+        self.tabs = retained;
+        if active_closed || !self.tabs.iter().any(|t| t.id == self.active_tab_id) {
+            if self.tabs.iter().any(|t| t.id == fallback_active_id) {
+                self.activate_tab(fallback_active_id);
+            } else if let Some(first_id) = self.tabs.first().map(|t| t.id) {
+                self.activate_tab(first_id);
+            }
+        }
+    }
+
+    pub fn sort_tabs_by_title(&mut self) -> bool {
+        if self.tabs.len() <= 1 {
+            return false;
+        }
+        let before: Vec<u64> = self.tabs.iter().map(|t| t.id).collect();
+        self.tabs.sort_by(|a, b| {
+            b.pinned
+                .cmp(&a.pinned)
+                .then_with(|| a.title.to_ascii_lowercase().cmp(&b.title.to_ascii_lowercase()))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        let after: Vec<u64> = self.tabs.iter().map(|t| t.id).collect();
+        before != after
     }
 
     /// Reorders `tab_id` to `to_index` (clamped to `0..self.tabs.len()`).
@@ -398,11 +521,11 @@ impl TabStateMachine {
         }
 
         if self.tabs.is_empty() {
-            let new_id = self.new_tab(NEWTAB_URL);
+            self.active_tab_id = 0;
             return Some(CloseOutcome {
                 closed_id: id,
-                new_active_id: new_id,
-                created_replacement_tab: true,
+                new_active_id: 0,
+                closed_last_tab: true,
                 woke_active_from_hibernation: false,
             });
         }
@@ -419,7 +542,7 @@ impl TabStateMachine {
         Some(CloseOutcome {
             closed_id: id,
             new_active_id: self.active_tab_id,
-            created_replacement_tab: false,
+            closed_last_tab: false,
             woke_active_from_hibernation: woke,
         })
     }
@@ -692,13 +815,12 @@ mod tests {
         let slept = sm.hibernate_background_tabs();
         assert_eq!(slept, vec![tab1, tab2]);
 
-        // Close all tabs one by one; closing the last tab creates a replacement newtab
+        // Close all tabs one by one; closing the last tab signals the browser window to close
         sm.close_tab(tab1).unwrap();
         sm.close_tab(tab2).unwrap();
         let last_close = sm.close_tab(tab3).unwrap();
-        assert!(last_close.created_replacement_tab);
-        assert_eq!(sm.tabs().len(), 1);
-        assert_eq!(sm.active_tab().unwrap().url, NEWTAB_URL);
+        assert!(last_close.closed_last_tab);
+        assert!(sm.tabs().is_empty());
     }
 
     #[test]
@@ -713,6 +835,13 @@ mod tests {
             sm.get_tab(bg_id).unwrap().url,
             "https://www.youtube.com/watch?v=123"
         );
+
+        let third_id = sm.new_tab("https://example.org/");
+        sm.activate_tab(first_id).unwrap();
+        let next_bg = sm.new_background_tab_after(first_id, "https://docs.rs/");
+        assert_eq!(sm.active_tab_id(), first_id);
+        let order: Vec<u64> = sm.tabs().iter().map(|t| t.id).collect();
+        assert_eq!(order, vec![first_id, next_bg, bg_id, third_id]);
     }
 
     #[test]
@@ -769,7 +898,7 @@ mod tests {
         );
         assert_eq!(sm.pop_recently_closed_tab(), None);
 
-        let cur = sm.active_tab_id();
+        let cur = sm.new_tab(NEWTAB_URL);
         assert!(!sm.set_loading(cur, false)); // already false for newtab
         assert!(sm.set_loading(cur, true));
         assert!(sm.get_tab(cur).unwrap().loading);
@@ -905,5 +1034,31 @@ mod tests {
             sm.pop_back_fallback(tab_id).as_deref(),
             Some("velo://newtab")
         );
+    }
+
+    #[test]
+    fn test_tab_organization_duplicate_sort_and_batch_close() {
+        let mut sm = TabStateMachine::new();
+        let t1 = sm.active_tab_id();
+        sm.update_tab_meta(t1, Some("Zeta".into()), Some("https://zeta.example/".into()));
+        let t2 = sm.new_tab("https://alpha.example/");
+        sm.update_tab_meta(t2, Some("Alpha".into()), None);
+        let t3 = sm.new_tab("https://beta.example/");
+        sm.update_tab_meta(t3, Some("Beta".into()), None);
+
+        assert!(sm.sort_tabs_by_title());
+        let ordered: Vec<u64> = sm.tabs().iter().map(|t| t.id).collect();
+        assert_eq!(ordered, vec![t2, t3, t1]);
+
+        let dup = sm.duplicate_tab(t2).expect("duplicate succeeds");
+        assert_eq!(sm.tabs().iter().position(|t| t.id == dup), Some(1));
+
+        let closed_right = sm.close_tabs_to_right(dup);
+        assert_eq!(closed_right, vec![t3, t1]);
+        assert_eq!(sm.tabs().len(), 2);
+
+        let closed_other = sm.close_other_tabs(dup);
+        assert_eq!(closed_other, vec![t2]);
+        assert_eq!(sm.tabs().len(), 1);
     }
 }

@@ -152,9 +152,30 @@
     outline: 2px solid var(--border-focus);
     outline-offset: -2px;
   }
+  .default-prompt-btn {
+    padding: 7px 14px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--icon);
+    font-size: 12.5px;
+    cursor: pointer;
+    transition: background-color 180ms cubic-bezier(0.22, 1, 0.36, 1),
+                border-color 180ms cubic-bezier(0.22, 1, 0.36, 1),
+                color 180ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .default-prompt-btn:hover {
+    background: var(--surface-hover);
+    border-color: var(--border-focus);
+    color: var(--text);
+  }
+  .default-prompt-btn.hidden {
+    display: none;
+  }
   @media (prefers-reduced-motion: reduce) {
     .search-box,
-    .submit-btn {
+    .submit-btn,
+    .default-prompt-btn {
       transition: none;
     }
     .submit-btn:active {
@@ -171,7 +192,7 @@
   </svg>
 
   <div class="hero">
-    <svg class="brand-mark" viewBox="0 0 64 64" fill="none" role="img" aria-label="VT Browser">
+    <svg class="brand-mark" viewBox="0 0 64 64" fill="none" role="img" aria-label="TPT Browser">
       <defs>
         <linearGradient id="brand-grad" x1="12" y1="12" x2="52" y2="52" gradientUnits="userSpaceOnUse">
           <stop offset="0%" class="brand-stop-a"/>
@@ -195,11 +216,13 @@
 
   <form class="search-box" id="nt-search-form" role="search">
     <svg class="ui-svg search-icon" width="16" height="16" aria-hidden="true"><use href="#icon-search"/></svg>
-    <input id="nt-search" type="text" inputmode="search" autocomplete="off" aria-label="Search or enter address" autofocus />
+    <input id="nt-search" type="text" inputmode="search" autocomplete="off" aria-label="Search or enter address" />
     <button type="submit" class="submit-btn" id="nt-go-btn" aria-label="Go">
       <svg class="ui-svg" width="16" height="16" aria-hidden="true"><use href="#icon-go"/></svg>
     </button>
   </form>
+
+  <button type="button" class="default-prompt-btn hidden" id="nt-default-btn">Make TPT your default browser</button>
 
 <script>
   function postIpc(payload) {
@@ -210,6 +233,12 @@
 
   const searchForm = document.getElementById('nt-search-form');
   const searchInput = document.getElementById('nt-search');
+  const defaultBtn = document.getElementById('nt-default-btn');
+  if (defaultBtn) {
+    defaultBtn.addEventListener('click', () => {
+      postIpc({ kind: 'set_default_browser' });
+    });
+  }
   searchForm.addEventListener('submit', (e) => {
     e.preventDefault();
     const query = searchInput.value.trim();
@@ -221,6 +250,9 @@
   window.__veloUpdateNewTab = function(state) {
     if (!state) return;
     document.body.classList.toggle('incognito', Boolean(state.is_incognito));
+    if (defaultBtn) {
+      defaultBtn.classList.toggle('hidden', Boolean(state.is_default_browser));
+    }
   };
 
   window.addEventListener('DOMContentLoaded', () => {
@@ -228,10 +260,7 @@
   });
 
   window.addEventListener('keydown', (e) => {
-    if (e.key === 'F11') {
-      e.preventDefault();
-      postIpc({ kind: 'shortcut', action: 'toggle_fullscreen' });
-    } else if (e.key === 'Escape') {
+    if (e.key === 'Escape') {
       e.preventDefault();
       postIpc({ kind: 'shortcut', action: 'exit_fullscreen' });
     }

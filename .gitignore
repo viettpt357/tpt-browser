@@ -5,3 +5,6 @@ Cargo.lock
 *.log
 /tpt-browser.exe
 /WebView2Loader.dll
+/dist
+/installer
+*.WebView2/

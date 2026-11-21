@@ -1,0 +1,845 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Cookies &amp; Site Permissions</title>
+<style>
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    user-select: none;
+    font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
+  }
+  html, body {
+    background: #232429;
+    color: #f2f3f5;
+    overflow: hidden;
+    padding: 0;
+  }
+  .popup-shell {
+    width: 396px;
+    background: #232429;
+    display: flex;
+    flex-direction: column;
+    max-height: 520px;
+  }
+  .popup-header {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 11px 13px 9px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    flex: none;
+  }
+  .site-badge {
+    width: 24px;
+    height: 24px;
+    border-radius: 6px;
+    background: rgba(56, 189, 248, 0.14);
+    color: #38bdf8;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+  }
+  .header-titles {
+    flex: 1;
+    min-width: 0;
+  }
+  .header-title {
+    font-size: 13px;
+    font-weight: 700;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .header-sub {
+    font-size: 11px;
+    color: #9ca3af;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .icon-btn {
+    width: 26px;
+    height: 26px;
+    border-radius: 6px;
+    border: none;
+    background: transparent;
+    color: #b5bac1;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+  }
+  .icon-btn:hover {
+    background: rgba(255, 255, 255, 0.1);
+    color: #ffffff;
+  }
+  .tabs-bar {
+    display: flex;
+    gap: 4px;
+    padding: 7px 11px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+    background: #1e1f24;
+    flex: none;
+  }
+  .tab-btn {
+    flex: 1;
+    height: 27px;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    color: #9ca3af;
+    font-size: 11.5px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .tab-btn:hover {
+    color: #e5e7eb;
+    background: rgba(255, 255, 255, 0.05);
+  }
+  .tab-btn.active {
+    background: rgba(56, 189, 248, 0.18);
+    color: #bae6fd;
+  }
+  .scroll-body {
+    flex: 1;
+    overflow-y: auto;
+    padding: 10px 12px 12px;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(255, 255, 255, 0.22) transparent;
+  }
+  .panel { display: none; }
+  .panel.active { display: block; }
+  .section {
+    background: #1a1b20;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 9px;
+    padding: 9px 10px;
+    margin-bottom: 9px;
+  }
+  .section:last-child { margin-bottom: 0; }
+  .section-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 7px;
+  }
+  .section-title {
+    font-size: 11.5px;
+    font-weight: 700;
+    color: #d1d5db;
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+  }
+  .perm-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 5px 0;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+  }
+  .perm-row:last-child { border-bottom: none; }
+  .perm-name {
+    font-size: 12px;
+    color: #e5e7eb;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .seg {
+    display: inline-flex;
+    background: #25272e;
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    border-radius: 6px;
+    padding: 2px;
+    gap: 2px;
+    flex: none;
+  }
+  .seg button {
+    border: none;
+    background: transparent;
+    color: #9ca3af;
+    font-size: 10.5px;
+    font-weight: 600;
+    padding: 3px 7px;
+    border-radius: 4px;
+    cursor: pointer;
+  }
+  .seg button:hover { color: #ffffff; }
+  .seg button.active-ask { background: rgba(156, 163, 175, 0.25); color: #f3f4f6; }
+  .seg button.active-allow { background: rgba(16, 185, 129, 0.25); color: #6ee7b7; }
+  .seg button.active-block { background: rgba(239, 68, 68, 0.24); color: #fca5a5; }
+  .seg button.active-accent { background: rgba(56, 189, 248, 0.24); color: #bae6fd; }
+  .btn {
+    height: 26px;
+    padding: 0 9px;
+    border-radius: 6px;
+    border: 1px solid rgba(56, 189, 248, 0.35);
+    background: rgba(56, 189, 248, 0.14);
+    color: #bae6fd;
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    white-space: nowrap;
+  }
+  .btn:hover { background: rgba(56, 189, 248, 0.24); }
+  .btn-muted {
+    border-color: rgba(255, 255, 255, 0.14);
+    background: rgba(255, 255, 255, 0.06);
+    color: #d1d5db;
+  }
+  .btn-muted:hover { background: rgba(255, 255, 255, 0.12); color: #fff; }
+  .btn-danger {
+    border-color: rgba(239, 68, 68, 0.35);
+    background: rgba(239, 68, 68, 0.13);
+    color: #fca5a5;
+  }
+  .btn-danger:hover { background: rgba(239, 68, 68, 0.24); }
+  .btn-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .text-input {
+    width: 100%;
+    height: 29px;
+    padding: 0 9px;
+    border-radius: 6px;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: #141519;
+    color: #f3f4f6;
+    font-size: 12px;
+    outline: none;
+    user-select: text;
+    margin-bottom: 8px;
+  }
+  .text-input:focus { border-color: #38bdf8; }
+  .domain-row {
+    border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+    padding: 6px 0;
+  }
+  .domain-row:last-child { border-bottom: none; }
+  .domain-top {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    cursor: pointer;
+  }
+  .domain-name {
+    flex: 1;
+    min-width: 0;
+    font-size: 12px;
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .pill-count {
+    font-size: 10.5px;
+    padding: 2px 6px;
+    border-radius: 999px;
+    background: rgba(56, 189, 248, 0.15);
+    color: #bae6fd;
+  }
+  .cookie-sublist {
+    display: none;
+    margin-top: 6px;
+    padding-left: 8px;
+    border-left: 2px solid rgba(56, 189, 248, 0.3);
+  }
+  .domain-row.open .cookie-sublist { display: block; }
+  .cookie-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 4px 0;
+    font-size: 11px;
+  }
+  .cookie-info { min-width: 0; flex: 1; }
+  .cookie-key {
+    font-weight: 600;
+    color: #e5e7eb;
+    word-break: break-all;
+  }
+  .cookie-flags {
+    font-size: 10px;
+    color: #9ca3af;
+  }
+  .check-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 12px;
+    padding: 4px 0;
+    cursor: pointer;
+  }
+  .check-row input {
+    accent-color: #38bdf8;
+    width: 14px;
+    height: 14px;
+  }
+  .empty-note {
+    font-size: 11.5px;
+    color: #9ca3af;
+    text-align: center;
+    padding: 12px 6px;
+  }
+  .form-inline {
+    display: flex;
+    gap: 6px;
+    margin-bottom: 8px;
+  }
+  .form-inline .text-input { margin-bottom: 0; flex: 1; }
+  .ui-svg { display: block; flex: none; pointer-events: none; }
+</style>
+</head>
+<body>
+  <div class="popup-shell" id="popup-shell">
+    <div class="popup-header">
+      <div class="site-badge">
+        <svg class="ui-svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+        </svg>
+      </div>
+      <div class="header-titles">
+        <div class="header-title" id="hdr-title">Cookies &amp; Site Permissions</div>
+        <div class="header-sub" id="hdr-sub">Manage site access &amp; stored cookies</div>
+      </div>
+      <button class="icon-btn" id="btn-popout" type="button" title="Open full settings page" aria-label="Open full settings page">
+        <svg class="ui-svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+      </button>
+      <button class="icon-btn" id="btn-close" type="button" title="Close (Esc)" aria-label="Close">
+        <svg class="ui-svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg>
+      </button>
+    </div>
+
+    <div class="tabs-bar" role="tablist">
+      <button class="tab-btn active" id="tab-site" type="button" role="tab">This Site</button>
+      <button class="tab-btn" id="tab-cookies" type="button" role="tab">All Cookies</button>
+      <button class="tab-btn" id="tab-defaults" type="button" role="tab">Defaults</button>
+    </div>
+
+    <div class="scroll-body">
+      <div class="panel active" id="panel-site">
+        <div class="section" id="site-perms-section">
+          <div class="section-head">
+            <span class="section-title">Permissions</span>
+            <div class="btn-row">
+              <button class="btn btn-muted" id="btn-more-perms" type="button">More</button>
+              <button class="btn btn-danger" id="btn-reset-site" type="button">Reset</button>
+            </div>
+          </div>
+          <div id="site-perms-rows"></div>
+        </div>
+
+        <div class="section">
+          <div class="section-head">
+            <span class="section-title" id="site-cookies-title">Site Cookies</span>
+            <button class="btn btn-danger" id="btn-clear-site-cookies" type="button">Clear Site Cookies</button>
+          </div>
+          <div id="site-cookies-rows"></div>
+        </div>
+      </div>
+
+      <div class="panel" id="panel-cookies">
+        <div class="section">
+          <div class="section-head">
+            <span class="section-title">Privacy Controls</span>
+            <button class="btn btn-muted" id="btn-refresh-cookies" type="button">Refresh</button>
+          </div>
+          <div style="margin-bottom:8px;">
+            <div style="font-size:11px;color:#9ca3af;margin-bottom:4px;">Tracking Prevention</div>
+            <div class="seg" id="tp-seg" style="width:100%;justify-content:space-between;"></div>
+          </div>
+          <label class="check-row">
+            <span>Clear cookies on exit</span>
+            <input type="checkbox" id="chk-clear-exit" />
+          </label>
+          <div class="btn-row" style="margin-top:8px;">
+            <button class="btn btn-danger" id="btn-clear-cache" type="button">Clear Cache &amp; Cookies</button>
+            <button class="btn btn-danger" id="btn-delete-all" type="button">Delete All Cookies</button>
+          </div>
+        </div>
+
+        <div class="section">
+          <input class="text-input" id="cookie-filter" type="text" placeholder="Filter domains or cookie names..." />
+          <div id="all-cookies-rows"></div>
+        </div>
+      </div>
+
+      <div class="panel" id="panel-defaults">
+        <div class="section">
+          <div class="section-head">
+            <span class="section-title">Global Default Permissions</span>
+            <button class="btn btn-danger" id="btn-reset-all-sites" type="button">Reset All Sites</button>
+          </div>
+          <div id="default-perms-rows"></div>
+        </div>
+
+        <div class="section">
+          <div class="section-head">
+            <span class="section-title">Add Site Rule</span>
+          </div>
+          <form class="form-inline" id="add-rule-form">
+            <input class="text-input" id="add-rule-origin" type="text" placeholder="https://example.com" required />
+            <button class="btn" type="submit" id="add-rule-allow">Allow</button>
+          </form>
+          <div style="font-size:11px;color:#9ca3af;margin-bottom:6px;">Quick rule grants Notifications/Location/Camera/Mic override, or manage below:</div>
+          <div id="saved-sites-rows"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+<script>
+  function postIpc(payload) {
+    if (window.ipc && typeof window.ipc.postMessage === 'function') {
+      window.ipc.postMessage(JSON.stringify(payload));
+    }
+  }
+
+  let currentState = null;
+  let activeTab = 'site';
+  let showAllPerms = false;
+  let openDomains = new Set();
+  let confirmDeleteAllUntil = 0;
+
+  const CORE_KINDS = new Set([
+    'camera', 'microphone', 'geolocation', 'notifications',
+    'clipboard_read', 'autoplay', 'multiple_automatic_downloads'
+  ]);
+
+  function reportSize() {
+    requestAnimationFrame(() => {
+      const shell = document.getElementById('popup-shell');
+      const rect = shell.getBoundingClientRect();
+      postIpc({
+        kind: 'resize_settings_popup',
+        width: Math.ceil(rect.width),
+        height: Math.min(520, Math.max(200, Math.ceil(rect.height)))
+      });
+    });
+  }
+
+  function setTab(name) {
+    activeTab = name;
+    document.getElementById('tab-site').classList.toggle('active', name === 'site');
+    document.getElementById('tab-cookies').classList.toggle('active', name === 'cookies');
+    document.getElementById('tab-defaults').classList.toggle('active', name === 'defaults');
+    document.getElementById('panel-site').classList.toggle('active', name === 'site');
+    document.getElementById('panel-cookies').classList.toggle('active', name === 'cookies');
+    document.getElementById('panel-defaults').classList.toggle('active', name === 'defaults');
+    reportSize();
+  }
+
+  document.getElementById('tab-site').addEventListener('click', () => setTab('site'));
+  document.getElementById('tab-cookies').addEventListener('click', () => setTab('cookies'));
+  document.getElementById('tab-defaults').addEventListener('click', () => setTab('defaults'));
+  document.getElementById('btn-close').addEventListener('click', () => postIpc({ kind: 'close_settings_popup' }));
+  document.getElementById('btn-popout').addEventListener('click', () => {
+    const siteHost = getTargetHost(currentState);
+    postIpc({ kind: 'open_settings', site: siteHost || null });
+    postIpc({ kind: 'close_settings_popup' });
+  });
+  document.getElementById('btn-more-perms').addEventListener('click', () => {
+    showAllPerms = !showAllPerms;
+    document.getElementById('btn-more-perms').textContent = showAllPerms ? 'Less' : 'More';
+    render();
+  });
+  document.getElementById('btn-refresh-cookies').addEventListener('click', () => postIpc({ kind: 'refresh_cookies' }));
+  document.getElementById('btn-clear-cache').addEventListener('click', () => {
+    postIpc({ kind: 'clear_browsing_data' });
+    setTimeout(() => postIpc({ kind: 'refresh_cookies' }), 1000);
+  });
+  document.getElementById('chk-clear-exit').addEventListener('change', (e) => {
+    postIpc({ kind: 'set_clear_cookies_on_exit', enabled: Boolean(e.target.checked) });
+  });
+  document.getElementById('cookie-filter').addEventListener('input', () => renderAllCookies());
+  document.getElementById('btn-reset-all-sites').addEventListener('click', () => {
+    postIpc({ kind: 'clear_site_permissions', origin: null });
+  });
+
+  const delAllBtn = document.getElementById('btn-delete-all');
+  delAllBtn.addEventListener('click', () => {
+    const now = Date.now();
+    if (now > confirmDeleteAllUntil) {
+      confirmDeleteAllUntil = now + 4000;
+      delAllBtn.textContent = 'Click Again to Confirm';
+      setTimeout(() => {
+        if (Date.now() >= confirmDeleteAllUntil) delAllBtn.textContent = 'Delete All Cookies';
+      }, 4100);
+      return;
+    }
+    confirmDeleteAllUntil = 0;
+    delAllBtn.textContent = 'Delete All Cookies';
+    postIpc({ kind: 'delete_all_cookies' });
+  });
+
+  document.getElementById('add-rule-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const origin = (document.getElementById('add-rule-origin').value || '').trim();
+    if (!origin) return;
+    postIpc({ kind: 'set_site_permission', origin, permission_kind: 'notifications', decision: 'allow' });
+    document.getElementById('add-rule-origin').value = '';
+  });
+
+  function getTargetOrigin(state) {
+    if (!state) return null;
+    if (state.target_origin) return state.target_origin;
+    const url = state.active_url || '';
+    if (url.startsWith('https://') || url.startsWith('http://')) {
+      try { return new URL(url).origin.toLowerCase(); } catch (_) {}
+    }
+    return null;
+  }
+
+  function getTargetHost(state) {
+    if (!state) return '';
+    if (state.settings_filter_site) return state.settings_filter_site.toLowerCase();
+    const orig = getTargetOrigin(state);
+    if (!orig) return '';
+    try { return new URL(orig).hostname.toLowerCase(); } catch (_) { return ''; }
+  }
+
+  function domainMatchesHost(cookieDomain, host) {
+    if (!host) return false;
+    const cd = (cookieDomain || '').trim().replace(/^\./, '').toLowerCase();
+    const h = host.trim().replace(/^\./, '').toLowerCase();
+    return cd === h || h.endsWith('.' + cd) || cd.endsWith('.' + h);
+  }
+
+  function makeSeg(current, onSelect) {
+    const seg = document.createElement('div');
+    seg.className = 'seg';
+    [['ask', 'Ask'], ['allow', 'Allow'], ['block', 'Block']].forEach(([val, lbl]) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = lbl;
+      if (current === val) b.className = `active-${val}`;
+      b.addEventListener('click', () => onSelect(val));
+      seg.appendChild(b);
+    });
+    return seg;
+  }
+
+  function renderThisSite() {
+    const orig = getTargetOrigin(currentState);
+    const host = getTargetHost(currentState);
+    const permsSection = document.getElementById('site-perms-section');
+    const permsRows = document.getElementById('site-perms-rows');
+    const resetBtn = document.getElementById('btn-reset-site');
+    const cookiesRows = document.getElementById('site-cookies-rows');
+    const clearSiteBtn = document.getElementById('btn-clear-site-cookies');
+    const cookiesTitle = document.getElementById('site-cookies-title');
+
+    document.getElementById('hdr-title').textContent = host || 'Cookies & Site Permissions';
+    document.getElementById('hdr-sub').textContent = orig
+      ? (orig.startsWith('https://') ? 'Secure HTTPS site' : 'Unencrypted HTTP site')
+      : 'Internal page — browse any site to inspect it here';
+
+    permsRows.innerHTML = '';
+    if (!orig) {
+      resetBtn.style.display = 'none';
+      const note = document.createElement('div');
+      note.className = 'empty-note';
+      note.textContent = 'Open a website tab to configure per-site permissions here, or use All Cookies / Defaults.';
+      permsRows.appendChild(note);
+    } else {
+      resetBtn.style.display = 'inline-flex';
+      resetBtn.onclick = () => postIpc({ kind: 'clear_site_permissions', origin: orig });
+
+      const ruleMap = new Map();
+      (currentState.site_permissions || []).forEach((r) => {
+        if (r.origin === orig) ruleMap.set(r.kind, r.decision);
+      });
+      const observedSet = new Set();
+      (currentState.observed_permissions || []).forEach((o) => {
+        if (o.origin === orig) observedSet.add(o.kind);
+      });
+
+      const defs = (currentState.default_permissions || []);
+      const visible = defs.filter((d) => showAllPerms || CORE_KINDS.has(d.kind) || ruleMap.has(d.kind) || observedSet.has(d.kind));
+      visible.forEach((d) => {
+        const row = document.createElement('div');
+        row.className = 'perm-row';
+        const name = document.createElement('span');
+        name.className = 'perm-name';
+        name.textContent = d.label;
+        const current = ruleMap.get(d.kind) || 'ask';
+        row.appendChild(name);
+        row.appendChild(makeSeg(current, (dec) => {
+          postIpc({ kind: 'set_site_permission', origin: orig, permission_kind: d.kind, decision: dec });
+        }));
+        permsRows.appendChild(row);
+      });
+    }
+
+    const allCookies = (currentState.cookies || []);
+    const matching = host ? allCookies.filter((c) => domainMatchesHost(c.domain, host)) : [];
+    cookiesTitle.textContent = host ? `Cookies for ${host} (${matching.length})` : 'Site Cookies';
+    clearSiteBtn.disabled = !host || matching.length === 0;
+    clearSiteBtn.onclick = () => {
+      if (!host) return;
+      const doms = new Set(matching.map((c) => c.domain.replace(/^\./, '').toLowerCase()).filter(Boolean));
+      doms.add(host);
+      doms.forEach((d) => postIpc({ kind: 'delete_domain_cookies', domain: d }));
+    };
+
+    cookiesRows.innerHTML = '';
+    if (!host) {
+      const note = document.createElement('div');
+      note.className = 'empty-note';
+      note.textContent = 'Switch to All Cookies tab to browse all stored cookies.';
+      cookiesRows.appendChild(note);
+    } else if (matching.length === 0) {
+      const note = document.createElement('div');
+      note.className = 'empty-note';
+      note.textContent = `No stored cookies found for ${host}.`;
+      cookiesRows.appendChild(note);
+    } else {
+      matching.slice(0, 60).forEach((c) => {
+        const item = document.createElement('div');
+        item.className = 'cookie-item';
+        const info = document.createElement('div');
+        info.className = 'cookie-info';
+        const k = document.createElement('div');
+        k.className = 'cookie-key';
+        k.textContent = `${c.name} (${c.domain})`;
+        const fl = document.createElement('div');
+        fl.className = 'cookie-flags';
+        fl.textContent = [c.is_http_only ? 'HttpOnly' : '', c.is_secure ? 'Secure' : '', `SameSite=${c.same_site}`, c.is_session ? 'Session' : 'Persistent']
+          .filter(Boolean).join(' · ');
+        info.appendChild(k);
+        info.appendChild(fl);
+
+        const del = document.createElement('button');
+        del.type = 'button';
+        del.className = 'btn btn-danger';
+        del.style.height = '22px';
+        del.textContent = 'Delete';
+        del.addEventListener('click', () => {
+          postIpc({ kind: 'delete_cookie', name: c.name, domain: c.domain, path: c.path });
+        });
+        item.appendChild(info);
+        item.appendChild(del);
+        cookiesRows.appendChild(item);
+      });
+    }
+  }
+
+  function renderAllCookies() {
+    const tpSeg = document.getElementById('tp-seg');
+    const curTp = (currentState && currentState.tracking_prevention) || 'balanced';
+    tpSeg.innerHTML = '';
+    [['off', 'Off'], ['basic', 'Basic'], ['balanced', 'Balanced'], ['strict', 'Strict']].forEach(([val, lbl]) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.style.flex = '1';
+      b.textContent = lbl;
+      if (curTp === val) b.className = 'active-accent';
+      b.addEventListener('click', () => postIpc({ kind: 'set_tracking_prevention', level: val }));
+      tpSeg.appendChild(b);
+    });
+
+    const coe = document.getElementById('chk-clear-exit');
+    coe.checked = Boolean(currentState && currentState.clear_cookies_on_exit);
+    coe.disabled = Boolean(currentState && currentState.is_incognito);
+
+    const rows = document.getElementById('all-cookies-rows');
+    const cookies = (currentState && currentState.cookies) || [];
+    const q = (document.getElementById('cookie-filter').value || '').trim().toLowerCase();
+
+    const grouped = new Map();
+    cookies.forEach((c) => {
+      const dom = (c.domain || '').replace(/^\./, '').toLowerCase() || '(unknown)';
+      if (q && !dom.includes(q) && !(c.name || '').toLowerCase().includes(q)) return;
+      if (!grouped.has(dom)) grouped.set(dom, []);
+      grouped.get(dom).push(c);
+    });
+
+    const domains = Array.from(grouped.keys()).sort();
+    rows.innerHTML = '';
+    if (!domains.length) {
+      const note = document.createElement('div');
+      note.className = 'empty-note';
+      note.textContent = cookies.length ? 'No matching cookies.' : 'No cookies stored.';
+      rows.appendChild(note);
+      return;
+    }
+
+    domains.forEach((dom) => {
+      const items = grouped.get(dom);
+      const wrap = document.createElement('div');
+      wrap.className = 'domain-row' + (openDomains.has(dom) ? ' open' : '');
+
+      const top = document.createElement('div');
+      top.className = 'domain-top';
+      top.addEventListener('click', (e) => {
+        if (e.target.closest('button')) return;
+        if (openDomains.has(dom)) openDomains.delete(dom);
+        else openDomains.add(dom);
+        wrap.classList.toggle('open');
+        reportSize();
+      });
+
+      const nm = document.createElement('span');
+      nm.className = 'domain-name';
+      nm.textContent = dom;
+      const cnt = document.createElement('span');
+      cnt.className = 'pill-count';
+      cnt.textContent = String(items.length);
+      const clr = document.createElement('button');
+      clr.type = 'button';
+      clr.className = 'btn btn-danger';
+      clr.style.height = '22px';
+      clr.textContent = 'Clear';
+      clr.addEventListener('click', () => postIpc({ kind: 'delete_domain_cookies', domain: dom }));
+
+      top.appendChild(nm);
+      top.appendChild(cnt);
+      top.appendChild(clr);
+
+      const sub = document.createElement('div');
+      sub.className = 'cookie-sublist';
+      items.forEach((c) => {
+        const it = document.createElement('div');
+        it.className = 'cookie-item';
+        const info = document.createElement('div');
+        info.className = 'cookie-info';
+        const k = document.createElement('div');
+        k.className = 'cookie-key';
+        k.textContent = `${c.name} (${c.path})`;
+        info.appendChild(k);
+        const del = document.createElement('button');
+        del.type = 'button';
+        del.className = 'btn btn-danger';
+        del.style.height = '20px';
+        del.textContent = 'Del';
+        del.addEventListener('click', () => postIpc({ kind: 'delete_cookie', name: c.name, domain: c.domain, path: c.path }));
+        it.appendChild(info);
+        it.appendChild(del);
+        sub.appendChild(it);
+      });
+
+      wrap.appendChild(top);
+      wrap.appendChild(sub);
+      rows.appendChild(wrap);
+    });
+  }
+
+  function renderDefaults() {
+    const defRows = document.getElementById('default-perms-rows');
+    const savedRows = document.getElementById('saved-sites-rows');
+    const defs = (currentState && currentState.default_permissions) || [];
+    const rules = (currentState && currentState.site_permissions) || [];
+    const labelMap = new Map(defs.map((d) => [d.kind, d.label]));
+
+    defRows.innerHTML = '';
+    defs.forEach((d) => {
+      const row = document.createElement('div');
+      row.className = 'perm-row';
+      const nm = document.createElement('span');
+      nm.className = 'perm-name';
+      nm.textContent = d.label;
+      row.appendChild(nm);
+      row.appendChild(makeSeg(d.decision, (dec) => {
+        postIpc({ kind: 'set_default_permission', permission_kind: d.kind, decision: dec });
+      }));
+      defRows.appendChild(row);
+    });
+
+    const grouped = new Map();
+    rules.forEach((r) => {
+      if (!grouped.has(r.origin)) grouped.set(r.origin, []);
+      grouped.get(r.origin).push(r);
+    });
+    savedRows.innerHTML = '';
+    const origins = Array.from(grouped.keys()).sort();
+    if (!origins.length) {
+      const note = document.createElement('div');
+      note.className = 'empty-note';
+      note.textContent = 'No per-site overrides saved yet.';
+      savedRows.appendChild(note);
+      return;
+    }
+    origins.forEach((origin) => {
+      const wrap = document.createElement('div');
+      wrap.className = 'domain-row';
+      const top = document.createElement('div');
+      top.className = 'domain-top';
+      top.style.marginBottom = '4px';
+      const nm = document.createElement('span');
+      nm.className = 'domain-name';
+      nm.style.color = '#bae6fd';
+      nm.textContent = origin;
+      const rst = document.createElement('button');
+      rst.type = 'button';
+      rst.className = 'btn btn-danger';
+      rst.style.height = '22px';
+      rst.textContent = 'Reset';
+      rst.addEventListener('click', () => postIpc({ kind: 'clear_site_permissions', origin }));
+      top.appendChild(nm);
+      top.appendChild(rst);
+      wrap.appendChild(top);
+
+      grouped.get(origin).forEach((r) => {
+        const row = document.createElement('div');
+        row.className = 'perm-row';
+        const lbl = document.createElement('span');
+        lbl.className = 'perm-name';
+        lbl.textContent = labelMap.get(r.kind) || r.kind;
+        row.appendChild(lbl);
+        row.appendChild(makeSeg(r.decision, (dec) => {
+          postIpc({ kind: 'set_site_permission', origin, permission_kind: r.kind, decision: dec });
+        }));
+        wrap.appendChild(row);
+      });
+      savedRows.appendChild(wrap);
+    });
+  }
+
+  function render() {
+    if (!currentState) return;
+    renderThisSite();
+    renderAllCookies();
+    renderDefaults();
+    reportSize();
+  }
+
+  window.__veloSetSettingsPopupState = function(state) {
+    if (!state) return;
+    const hadState = Boolean(currentState);
+    currentState = state;
+    if (!hadState || state.force_default_tab) {
+      const hasSite = Boolean(getTargetOrigin(state));
+      setTab(hasSite ? 'site' : 'cookies');
+    }
+    render();
+  };
+
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      postIpc({ kind: 'close_settings_popup' });
+    }
+  });
+
+  window.addEventListener('DOMContentLoaded', () => {
+    postIpc({ kind: 'settings_popup_ready' });
+  });
+</script>
+</body>
+</html>

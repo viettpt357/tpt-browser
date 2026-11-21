@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Visual Search Panel</title>
+<style>
+  :root {
+    --bg: #222327;
+    --bg-btn: rgba(255, 255, 255, 0.06);
+    --bg-btn-hover: rgba(255, 255, 255, 0.13);
+    --bg-input: #18191c;
+    --border: #383a40;
+    --text: #f2f3f5;
+    --text-dim: #b5bac1;
+    --accent: #38bdf8;
+  }
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    user-select: none;
+    font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
+  }
+  html, body {
+    width: 100%;
+    height: 44px;
+    overflow: hidden;
+    background: var(--bg);
+    color: var(--text);
+  }
+  body.incognito {
+    --bg: #211931;
+    --bg-input: #161122;
+    --border: #3a2d54;
+  }
+  .header-bar {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    width: 100%;
+    height: 44px;
+    padding: 0 8px;
+    background: var(--bg);
+    border-bottom: 1px solid var(--border);
+  }
+  .title-wrap {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    margin-right: auto;
+  }
+  .lens-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    border-radius: 6px;
+    background: rgba(56, 189, 248, 0.15);
+    color: var(--accent);
+    flex: none;
+  }
+  .title-text {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--text);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .provider-select {
+    height: 26px;
+    max-width: 112px;
+    padding: 0 6px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: var(--bg-input);
+    color: var(--text);
+    font-size: 11.5px;
+    font-weight: 500;
+    outline: none;
+    cursor: pointer;
+    flex: none;
+  }
+  .provider-select:focus {
+    border-color: var(--accent);
+  }
+  .icon-btn {
+    width: 26px;
+    height: 26px;
+    border-radius: 6px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--text-dim);
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    transition: background 0.12s ease, color 0.12s ease;
+  }
+  .icon-btn:hover {
+    background: var(--bg-btn-hover);
+    color: var(--text);
+  }
+  .icon-btn.active {
+    background: rgba(56, 189, 248, 0.16);
+    border-color: rgba(56, 189, 248, 0.35);
+    color: var(--accent);
+  }
+  .icon-btn:disabled {
+    opacity: 0.34;
+    cursor: default;
+  }
+  .icon-btn:disabled:hover {
+    background: transparent;
+    color: var(--text-dim);
+  }
+  .ui-svg {
+    display: block;
+    pointer-events: none;
+  }
+  .progress-track {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 2px;
+    overflow: hidden;
+    opacity: 0;
+    transition: opacity 0.15s ease;
+    pointer-events: none;
+  }
+  .progress-track.loading {
+    opacity: 1;
+  }
+  .progress-bar {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 38%;
+    background: linear-gradient(90deg, transparent, var(--accent), transparent);
+    animation: vs-indeterminate 1.1s ease-in-out infinite;
+  }
+  @keyframes vs-indeterminate {
+    0% { left: -40%; }
+    100% { left: 100%; }
+  }
+</style>
+</head>
+<body>
+  <div class="header-bar">
+    <button class="icon-btn" id="vs-back" type="button" title="Back in results" aria-label="Back" disabled>
+      <svg class="ui-svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
+    </button>
+
+    <div class="title-wrap">
+      <span class="lens-badge" aria-hidden="true">
+        <svg class="ui-svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8V6a2 2 0 0 1 2-2h2"/><path d="M4 16v2a2 2 0 0 0 2 2h2"/><path d="M16 4h2a2 2 0 0 1 2 2v2"/><path d="M16 20h2a2 2 0 0 0 2-2v-2"/><circle cx="12" cy="12" r="3.2"/></svg>
+      </span>
+      <span class="title-text">Visual Search</span>
+    </div>
+
+    <select class="provider-select" id="vs-provider" title="Visual search engine" aria-label="Visual search engine">
+      <option value="google_lens">Google Lens</option>
+      <option value="bing">Bing</option>
+      <option value="yandex">Yandex</option>
+      <option value="tineye">TinEye</option>
+    </select>
+
+    <button class="icon-btn" id="vs-capture" type="button" title="Select area on page (Ctrl+Shift+S)" aria-label="Select area on page">
+      <svg class="ui-svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8V6a2 2 0 0 1 2-2h2"/><path d="M4 16v2a2 2 0 0 0 2 2h2"/><path d="M16 4h2a2 2 0 0 1 2 2v2"/><path d="M16 20h2a2 2 0 0 0 2-2v-2"/><rect x="8.5" y="8.5" width="7" height="7" rx="1"/></svg>
+    </button>
+
+    <button class="icon-btn" id="vs-upload" type="button" title="Upload image from device" aria-label="Upload image">
+      <svg class="ui-svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+    </button>
+
+    <button class="icon-btn" id="vs-open-tab" type="button" title="Open results in new tab" aria-label="Open in new tab" disabled>
+      <svg class="ui-svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+    </button>
+
+    <button class="icon-btn" id="vs-wide" type="button" title="Toggle wide side panel" aria-label="Toggle wide side panel">
+      <svg class="ui-svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/><line x1="5" y1="5" x2="5" y2="19"/></svg>
+    </button>
+
+    <button class="icon-btn" id="vs-close" type="button" title="Close Visual Search" aria-label="Close Visual Search">
+      <svg class="ui-svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg>
+    </button>
+
+    <div class="progress-track" id="vs-progress" aria-hidden="true">
+      <div class="progress-bar"></div>
+    </div>
+  </div>
+
+<script>
+  function postIpc(payload) {
+    if (window.ipc && typeof window.ipc.postMessage === 'function') {
+      window.ipc.postMessage(JSON.stringify(payload));
+    }
+  }
+
+  const backBtn = document.getElementById('vs-back');
+  const providerSelect = document.getElementById('vs-provider');
+  const openTabBtn = document.getElementById('vs-open-tab');
+  const wideBtn = document.getElementById('vs-wide');
+  const progressTrack = document.getElementById('vs-progress');
+
+  backBtn.addEventListener('click', () => postIpc({ kind: 'visual_search_back' }));
+  providerSelect.addEventListener('change', (e) => {
+    postIpc({ kind: 'set_visual_search_provider', provider: e.target.value });
+  });
+  document.getElementById('vs-capture').addEventListener('click', () => postIpc({ kind: 'start_visual_search' }));
+  document.getElementById('vs-upload').addEventListener('click', () => postIpc({ kind: 'visual_search_pick_file' }));
+  openTabBtn.addEventListener('click', () => postIpc({ kind: 'visual_search_open_in_tab' }));
+  wideBtn.addEventListener('click', () => postIpc({ kind: 'visual_search_toggle_wide' }));
+  document.getElementById('vs-close').addEventListener('click', () => postIpc({ kind: 'close_visual_search' }));
+
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      postIpc({ kind: 'close_visual_search' });
+    }
+  });
+
+  window.__veloSetVisualSearchHeader = function(state) {
+    if (!state) return;
+    document.body.classList.toggle('incognito', Boolean(state.is_incognito));
+    if (state.provider) providerSelect.value = state.provider;
+    backBtn.disabled = !state.can_go_back;
+    openTabBtn.disabled = !state.can_open_in_tab;
+    wideBtn.classList.toggle('active', Boolean(state.wide));
+    wideBtn.title = state.wide ? 'Use compact panel width' : 'Expand panel width';
+    progressTrack.classList.toggle('loading', Boolean(state.loading));
+  };
+
+  window.addEventListener('DOMContentLoaded', () => {
+    postIpc({ kind: 'visual_search_panel_ready' });
+  });
+</script>
+</body>
+</html>

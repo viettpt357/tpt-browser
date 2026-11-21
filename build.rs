@@ -48,7 +48,7 @@ fn main() {
         let _ = embed_resource::compile("src/ui/app.rc", embed_resource::NONE);
     }
 
-    // out_dir is target/<profile>/build/velo-browser-<hash>/out
+    // out_dir is target/<profile>/build/tpt-browser-<hash>/out
     let Some(build_dir) = out_dir.parent().and_then(|p| p.parent()) else {
         return;
     };

@@ -1,18 +1,32 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::storage::{Bookmark, BrowserState, DownloadEntry, DownloadState, HistoryAutoDelete, HistoryEntry};
+use crate::storage::{
+    BookmarkBarVisibility, BookmarkNode, BrowserState, DefaultPermissionEntry, DownloadEntry,
+    DownloadState, HistoryAutoDelete, HistoryEntry, SitePermissionKind, SitePermissionRule,
+    TrackingPreventionLevel, VisualSearchProvider,
+};
 use crate::tab_manager::TabStateMachine;
-use crate::url_cleaner::{DOWNLOADS_URL, HISTORY_URL, NEWTAB_URL};
+use crate::url_cleaner::{
+    is_http_or_https, DOWNLOADS_URL, HISTORY_URL, NEWTAB_URL, SETTINGS_URL,
+};
 
-pub const CHROME_HEIGHT: f64 = 96.0;
+pub const CHROME_HEIGHT: f64 = 106.0;
 pub const CHROME_COMPACT_HEIGHT: f64 = 74.0;
+pub const VISUAL_SEARCH_HEADER_HEIGHT: f64 = 44.0;
 pub const CHROME_HTML: &str = include_str!("chrome.html");
 pub const NEWTAB_HTML: &str = include_str!("newtab.html");
 pub const HISTORY_HTML: &str = include_str!("history.html");
 pub const DOWNLOADS_HTML: &str = include_str!("downloads.html");
+pub const SETTINGS_HTML: &str = include_str!("settings.html");
+pub const SETTINGS_POPUP_HTML: &str = include_str!("settings_popup.html");
+pub const BOOKMARK_POPUP_HTML: &str = include_str!("bookmark_popup.html");
+pub const APP_MENU_POPUP_HTML: &str = include_str!("app_menu_popup.html");
+pub const VISUAL_SEARCH_PANEL_HTML: &str = include_str!("visual_search_panel.html");
+pub const VISUAL_SEARCH_EMPTY_HTML: &str = include_str!("visual_search_empty.html");
+pub const VISUAL_SEARCH_OVERLAY_HTML: &str = include_str!("visual_search_overlay.html");
 
 /// Conservative average memory footprint of an active Chromium/WebView2 tab renderer process.
 const ESTIMATED_MB_PER_HIBERNATED_TAB: usize = 120;
@@ -105,8 +119,8 @@ pub struct UiDownloadItem {
     pub file_exists: bool,
 }
 
-impl From<&DownloadEntry> for UiDownloadItem {
-    fn from(entry: &DownloadEntry) -> Self {
+impl UiDownloadItem {
+    pub fn from_with_exists(entry: &DownloadEntry, file_exists: bool) -> Self {
         let percent = compute_download_percent(entry.bytes_received, entry.total_bytes);
         let eta_seconds = if entry.state == DownloadState::InProgress {
             compute_eta_seconds(
@@ -117,8 +131,6 @@ impl From<&DownloadEntry> for UiDownloadItem {
         } else {
             None
         };
-        let file_exists = entry.state != DownloadState::Completed
-            || (!entry.path.is_empty() && Path::new(&entry.path).is_file());
         Self {
             entry: entry.clone(),
             percent,
@@ -126,6 +138,34 @@ impl From<&DownloadEntry> for UiDownloadItem {
             file_exists,
         }
     }
+}
+
+impl From<&DownloadEntry> for UiDownloadItem {
+    fn from(entry: &DownloadEntry) -> Self {
+        let file_exists = entry.state != DownloadState::Completed
+            || (!entry.path.is_empty() && Path::new(&entry.path).is_file());
+        Self::from_with_exists(entry, file_exists)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CookieEntry {
+    pub name: String,
+    pub domain: String,
+    pub path: String,
+    pub value_preview: String,
+    pub expires_unix: Option<f64>,
+    pub is_session: bool,
+    pub is_http_only: bool,
+    pub is_secure: bool,
+    pub same_site: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ObservedPermissionSite {
+    pub origin: String,
+    pub kind: SitePermissionKind,
+    pub last_seen_unix: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -141,18 +181,32 @@ pub struct UiSyncPayload {
     pub active_tab_blocked: u64,
     pub total_session_blocked: u64,
     pub shield_enabled_for_active: bool,
+    pub yt_nonstop_enabled: bool,
+    pub is_default_browser: bool,
     pub active_bookmarked: bool,
+    pub active_is_http: bool,
+    pub bookmark_bar_visibility: BookmarkBarVisibility,
     pub active_download: Option<UiDownloadBadge>,
     pub active_downloads_count: usize,
     pub live_tabs_count: usize,
     pub hibernated_tabs_count: usize,
     pub estimated_ram_saved_mb: usize,
     pub tabs: Vec<UiTabItem>,
-    pub bookmarks: Vec<Bookmark>,
+    pub bookmarks: Vec<BookmarkNode>,
     pub history: Vec<HistoryEntry>,
     pub history_auto_delete: HistoryAutoDelete,
     pub downloads: Vec<UiDownloadItem>,
     pub download_dir: Option<String>,
+    pub tracking_prevention: TrackingPreventionLevel,
+    pub clear_cookies_on_exit: bool,
+    pub site_permissions: Vec<SitePermissionRule>,
+    pub default_permissions: Vec<DefaultPermissionEntry>,
+    pub observed_permissions: Vec<ObservedPermissionSite>,
+    pub cookies: Vec<CookieEntry>,
+    pub settings_filter_site: Option<String>,
+    pub visual_search_open: bool,
+    pub visual_search_provider: VisualSearchProvider,
+    pub visual_search_hover_enabled: bool,
 }
 
 pub fn select_active_download_badge(
@@ -197,6 +251,8 @@ pub fn build_chrome_sync_payload(
         session_download_ids,
         false,
         false,
+        false,
+        None,
     )
 }
 
@@ -208,9 +264,30 @@ pub fn build_ui_sync_payload(
     dismissed_download_id: Option<u64>,
     session_download_ids: Option<&HashSet<u64>>,
 ) -> UiSyncPayload {
+    build_ui_sync_payload_cached(
+        tabs,
+        state,
+        is_incognito,
+        downloads,
+        dismissed_download_id,
+        session_download_ids,
+        None,
+    )
+}
+
+pub fn build_ui_sync_payload_cached(
+    tabs: &TabStateMachine,
+    state: &BrowserState,
+    is_incognito: bool,
+    downloads: &[DownloadEntry],
+    dismissed_download_id: Option<u64>,
+    session_download_ids: Option<&HashSet<u64>>,
+    download_exists_cache: Option<&HashMap<u64, bool>>,
+) -> UiSyncPayload {
     let active_url = tabs.active_tab().map(|t| t.url.as_str()).unwrap_or("");
     let is_history_active = !is_incognito && active_url.eq_ignore_ascii_case(HISTORY_URL);
     let is_downloads_active = active_url.eq_ignore_ascii_case(DOWNLOADS_URL);
+    let is_settings_active = active_url.eq_ignore_ascii_case(SETTINGS_URL);
     build_sync_payload_inner(
         tabs,
         state,
@@ -220,9 +297,12 @@ pub fn build_ui_sync_payload(
         session_download_ids,
         is_history_active,
         is_downloads_active,
+        is_settings_active,
+        download_exists_cache,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_sync_payload_inner(
     tabs: &TabStateMachine,
     state: &BrowserState,
@@ -232,6 +312,8 @@ fn build_sync_payload_inner(
     session_download_ids: Option<&HashSet<u64>>,
     include_history: bool,
     include_downloads: bool,
+    include_settings: bool,
+    download_exists_cache: Option<&HashMap<u64, bool>>,
 ) -> UiSyncPayload {
     let active_id = tabs.active_tab_id();
     let active_tab = tabs.active_tab();
@@ -252,6 +334,7 @@ fn build_sync_payload_inner(
 
     let shield_enabled_for_active = state.is_shield_enabled_for_url(&active_url);
     let active_bookmarked = state.is_bookmarked(&active_url);
+    let active_is_http = is_http_or_https(&active_url);
 
     let hibernated_tabs_count = tabs.tabs().iter().filter(|t| t.hibernated).count();
     let live_tabs_count = tabs.tabs().len().saturating_sub(hibernated_tabs_count);
@@ -287,7 +370,11 @@ fn build_sync_payload_inner(
         active_tab_blocked,
         total_session_blocked: tabs.total_session_blocked(),
         shield_enabled_for_active,
+        yt_nonstop_enabled: state.yt_nonstop_enabled,
+        is_default_browser: false,
         active_bookmarked,
+        active_is_http,
+        bookmark_bar_visibility: state.bookmark_bar_visibility,
         active_download,
         active_downloads_count,
         live_tabs_count,
@@ -302,7 +389,18 @@ fn build_sync_payload_inner(
         },
         history_auto_delete: state.history_auto_delete,
         downloads: if include_downloads {
-            downloads.iter().map(UiDownloadItem::from).collect()
+            downloads
+                .iter()
+                .map(|d| match download_exists_cache {
+                    Some(cache) if d.state == DownloadState::Completed => {
+                        let exists = cache.get(&d.id).copied().unwrap_or_else(|| {
+                            !d.path.is_empty() && Path::new(&d.path).is_file()
+                        });
+                        UiDownloadItem::from_with_exists(d, exists)
+                    }
+                    _ => UiDownloadItem::from(d),
+                })
+                .collect()
         } else {
             Vec::new()
         },
@@ -311,6 +409,24 @@ fn build_sync_payload_inner(
         } else {
             None
         },
+        tracking_prevention: state.tracking_prevention,
+        clear_cookies_on_exit: state.clear_cookies_on_exit,
+        site_permissions: if include_settings {
+            state.site_permissions.clone()
+        } else {
+            Vec::new()
+        },
+        default_permissions: if include_settings {
+            BrowserState::default_permission_entries(&state.default_permissions)
+        } else {
+            Vec::new()
+        },
+        observed_permissions: Vec::new(),
+        cookies: Vec::new(),
+        settings_filter_site: None,
+        visual_search_open: false,
+        visual_search_provider: state.visual_search_provider,
+        visual_search_hover_enabled: state.visual_search_hover_enabled,
     }
 }
 
@@ -331,6 +447,8 @@ mod tests {
 
         let payload = build_ui_sync_payload(&sm, &state, false, &[], None, None);
         assert!(!payload.is_incognito);
+        assert_eq!(payload.bookmark_bar_visibility, BookmarkBarVisibility::Always);
+        assert!(payload.active_is_http);
         assert_eq!(payload.active_tab_id, tab2);
         assert_eq!(payload.active_url, "https://github.com/");
         assert_eq!(payload.active_tab_blocked, 12);
@@ -401,10 +519,29 @@ mod tests {
 
     #[test]
     fn test_chrome_and_newtab_html_templates_include_required_controls_and_hooks() {
+        assert_eq!(CHROME_HEIGHT, 106.0);
         assert!(CHROME_HTML.contains("__veloUpdateChrome"));
+        assert!(CHROME_HTML.contains("velo-tab-enter"));
+        assert!(CHROME_HTML.contains("velo-tab-exit"));
+        assert!(CHROME_HTML.contains("jumpToFirstTab"));
         assert!(CHROME_HTML.contains("sleep_background"));
         assert!(CHROME_HTML.contains("toggle_shield"));
+        assert!(CHROME_HTML.contains("toggle_yt_nonstop"));
+        assert!(CHROME_HTML.contains("btn-yt-nonstop"));
+        assert!(CHROME_HTML.contains("set_default_browser"));
+        assert!(!CHROME_HTML.contains("feature-tray"));
+        assert!(!CHROME_HTML.contains("btn-tray-toggle"));
+        assert!(CHROME_HTML.contains("btn-app-menu"));
+        assert!(CHROME_HTML.contains("show_app_menu_popup"));
+        assert!(!CHROME_HTML.contains("shield-count"));
+        assert!(!CHROME_HTML.contains("yt-nonstop-label"));
+        assert!(!CHROME_HTML.contains("sleep-count"));
         assert!(CHROME_HTML.contains("toggle_bookmark"));
+        assert!(CHROME_HTML.contains("show_bookmark_popup"));
+        assert!(CHROME_HTML.contains("open_bookmark_new_tab"));
+        assert!(CHROME_HTML.contains("move_bookmark_node"));
+        assert!(CHROME_HTML.contains("bm-favicon"));
+        assert!(CHROME_HTML.contains("bm-folder"));
         assert!(CHROME_HTML.contains("quick_find_tab"));
         assert!(CHROME_HTML.contains("quickfind-drop-hint"));
         assert!(CHROME_HTML.contains("icon-sleep"));
@@ -414,9 +551,22 @@ mod tests {
             assert!(!CHROME_HTML.contains(emoji));
             assert!(!NEWTAB_HTML.contains(emoji));
             assert!(!HISTORY_HTML.contains(emoji));
+            assert!(!BOOKMARK_POPUP_HTML.contains(emoji));
         }
 
+        assert!(BOOKMARK_POPUP_HTML.contains("__veloSetPopupState"));
+        assert!(BOOKMARK_POPUP_HTML.contains("Ctrl+D"));
+        assert!(BOOKMARK_POPUP_HTML.contains("Ctrl+Shift+B"));
+        assert!(BOOKMARK_POPUP_HTML.contains("open_bookmark_new_window"));
+        assert!(BOOKMARK_POPUP_HTML.contains("add_bookmark_folder"));
+        assert!(BOOKMARK_POPUP_HTML.contains("edit_bookmark_node"));
+        assert!(BOOKMARK_POPUP_HTML.contains("delete_bookmark_node"));
+        assert!(BOOKMARK_POPUP_HTML.contains("toggle_bookmark_icon_only"));
+        assert!(BOOKMARK_POPUP_HTML.contains("set_bookmark_bar_visibility"));
+        assert!(BOOKMARK_POPUP_HTML.contains("resize_bookmark_popup"));
+
         assert!(NEWTAB_HTML.contains("__veloUpdateNewTab"));
+        assert!(NEWTAB_HTML.contains("set_default_browser"));
         assert!(NEWTAB_HTML.contains("brand-mark"));
         assert!(NEWTAB_HTML.contains("icon-search"));
         assert!(!NEWTAB_HTML.contains("quick-actions"));
@@ -427,6 +577,65 @@ mod tests {
         assert!(!NEWTAB_HTML.contains("Ultra-Low RAM"));
         assert!(!NEWTAB_HTML.contains("Ads & Trackers Blocked"));
         assert!(HISTORY_HTML.contains("__veloUpdateNewTab"));
+        assert!(HISTORY_HTML.contains("clear_browsing_data"));
+        assert!(SETTINGS_HTML.contains("__veloUpdateNewTab"));
+        assert!(SETTINGS_HTML.contains("delete_domain_cookies"));
+        assert!(SETTINGS_HTML.contains("set_site_permission"));
+        assert!(SETTINGS_HTML.contains("set_default_permission"));
+        assert!(SETTINGS_HTML.contains("set_tracking_prevention"));
+        assert!(CHROME_HTML.contains("show_settings_popup"));
+        assert!(SETTINGS_POPUP_HTML.contains("__veloSetSettingsPopupState"));
+        assert!(SETTINGS_POPUP_HTML.contains("resize_settings_popup"));
+        assert!(SETTINGS_POPUP_HTML.contains("close_settings_popup"));
+        assert!(BOOKMARK_POPUP_HTML.contains("sort_bookmarks"));
+        assert!(BOOKMARK_POPUP_HTML.contains("sort_tabs"));
+        assert!(BOOKMARK_POPUP_HTML.contains("duplicate_tab"));
+        assert!(BOOKMARK_POPUP_HTML.contains("Move to folder"));
+        assert!(!SETTINGS_HTML.contains("🕵️"));
+        assert!(!SETTINGS_POPUP_HTML.contains("🕵️"));
+
+        assert!(CHROME_HTML.contains("btn-visual-search"));
+        assert!(CHROME_HTML.contains("start_visual_search"));
+        assert!(SETTINGS_HTML.contains("visual-search-provider-select"));
+        assert!(SETTINGS_HTML.contains("visual-search-hover-toggle"));
+        assert!(VISUAL_SEARCH_PANEL_HTML.contains("__veloSetVisualSearchHeader"));
+        assert!(VISUAL_SEARCH_PANEL_HTML.contains("visual_search_panel_ready"));
+        assert!(VISUAL_SEARCH_PANEL_HTML.contains("set_visual_search_provider"));
+        assert!(VISUAL_SEARCH_PANEL_HTML.contains("close_visual_search"));
+        assert!(VISUAL_SEARCH_EMPTY_HTML.contains("submit_crop"));
+        assert!(VISUAL_SEARCH_EMPTY_HTML.contains("submit_url"));
+        assert!(VISUAL_SEARCH_EMPTY_HTML.contains("pick_file"));
+        assert!(VISUAL_SEARCH_OVERLAY_HTML.contains("__veloSetCapture"));
+        assert!(VISUAL_SEARCH_OVERLAY_HTML.contains("submit_crop"));
+        for emoji in ["🛡️", "💤", "🕒", "🕵️", "🌐", "📌", "🔍", "🔒"] {
+            assert!(!VISUAL_SEARCH_PANEL_HTML.contains(emoji));
+            assert!(!VISUAL_SEARCH_EMPTY_HTML.contains(emoji));
+            assert!(!VISUAL_SEARCH_OVERLAY_HTML.contains(emoji));
+            assert!(!APP_MENU_POPUP_HTML.contains(emoji));
+        }
+
+        for hook in [
+            "__veloSetAppMenuState",
+            "resize_app_menu_popup",
+            "close_app_menu_popup",
+            "new_window",
+            "new_incognito_window",
+            "zoom_in",
+            "zoom_out",
+            "toggle_fullscreen",
+            "print_page",
+            "translate_page",
+            "start_visual_search",
+            "open_find_bar",
+            "toggle_devtools",
+            "open_settings",
+            "window_close",
+        ] {
+            assert!(
+                APP_MENU_POPUP_HTML.contains(hook),
+                "APP_MENU_POPUP_HTML missing {hook}"
+            );
+        }
     }
 
     #[test]

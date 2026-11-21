@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<title>History — TPT Browser</title>
+<title>History — TPT</title>
 <style>
   :root {
     --bg: #0b0f17;
@@ -178,6 +178,8 @@
         <option value="after7_days">Auto-delete: 7 days</option>
         <option value="after30_days">Auto-delete: 30 days</option>
       </select>
+      <button class="clear-btn" id="history-settings-btn" style="background:rgba(56,189,248,0.12);border-color:rgba(56,189,248,0.35);color:#bae6fd;" title="Manage Cookies &amp; Site Permissions">Cookies &amp; Permissions</button>
+      <button class="clear-btn" id="history-clear-cache-btn" title="Clear cached images/files, cookies, and site data (Ctrl+Shift+Del)">Clear Cache &amp; Cookies</button>
       <button class="clear-btn" id="history-clear-btn">Clear All</button>
     </div>
 
@@ -274,6 +276,15 @@
   document.getElementById('history-filter').addEventListener('input', renderHistory);
   document.getElementById('history-autodelete').addEventListener('change', (e) => {
     postIpc({ kind: 'set_history_auto_delete', policy: e.target.value });
+  });
+  document.getElementById('history-settings-btn').addEventListener('click', () => {
+    postIpc({ kind: 'show_settings_popup', site: null, x: 0, y: 0, anchor_height: 0 });
+  });
+  const clearCacheBtn = document.getElementById('history-clear-cache-btn');
+  clearCacheBtn.addEventListener('click', () => {
+    postIpc({ kind: 'clear_browsing_data' });
+    clearCacheBtn.textContent = 'Cache & Cookies Cleared!';
+    setTimeout(() => { clearCacheBtn.textContent = 'Clear Cache & Cookies'; }, 2000);
   });
   document.getElementById('history-clear-btn').addEventListener('click', () => {
     postIpc({ kind: 'clear_history' });

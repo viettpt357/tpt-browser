@@ -1,0 +1,563 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Menu</title>
+<style>
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    user-select: none;
+    font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
+  }
+  html, body {
+    background: #232429;
+    color: #f2f3f5;
+    overflow: hidden;
+    padding: 0;
+  }
+  body.incognito {
+    background: #221a33;
+  }
+  body.incognito .card {
+    background: #221a33;
+  }
+  .popup-shell {
+    display: inline-block;
+  }
+  .card {
+    background: #232429;
+    padding: 6px 0;
+    width: 284px;
+  }
+  .menu-item {
+    width: 100%;
+    height: 30px;
+    padding: 0 12px;
+    background: transparent;
+    border: none;
+    color: #e8eaed;
+    font-size: 12.5px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    cursor: pointer;
+    text-align: left;
+  }
+  .menu-item:hover:not(:disabled),
+  .menu-item.active-parent {
+    background: rgba(255, 255, 255, 0.09);
+    color: #ffffff;
+  }
+  .menu-item:disabled {
+    opacity: 0.38;
+    cursor: default;
+  }
+  .menu-item.danger:hover:not(:disabled) {
+    background: rgba(239, 68, 68, 0.16);
+    color: #fca5a5;
+  }
+  .menu-item.hidden {
+    display: none;
+  }
+  .menu-icon {
+    width: 15px;
+    height: 15px;
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: #c2c6ce;
+  }
+  .menu-label {
+    flex: 1;
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .menu-shortcut {
+    font-size: 11.5px;
+    color: #9ca3af;
+    flex: none;
+    margin-left: 8px;
+  }
+  .menu-badge {
+    display: none;
+    min-width: 17px;
+    height: 17px;
+    padding: 0 5px;
+    border-radius: 999px;
+    background: rgba(56, 189, 248, 0.22);
+    color: #7dd3fc;
+    font-size: 10.5px;
+    font-weight: 700;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+  }
+  .menu-badge.visible {
+    display: inline-flex;
+  }
+  .menu-arrow {
+    color: #9ca3af;
+    flex: none;
+    margin-left: 4px;
+    display: inline-flex;
+    align-items: center;
+    transition: transform 0.12s ease;
+  }
+  .menu-item.active-parent .menu-arrow {
+    transform: rotate(90deg);
+  }
+  .menu-sep {
+    height: 1px;
+    margin: 5px 10px;
+    background: rgba(255, 255, 255, 0.09);
+  }
+  .zoom-row {
+    width: 100%;
+    height: 32px;
+    padding: 0 10px 0 12px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    color: #e8eaed;
+    font-size: 12.5px;
+  }
+  .zoom-controls {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    margin-left: auto;
+  }
+  .zoom-step-btn,
+  .zoom-fs-btn {
+    width: 26px;
+    height: 24px;
+    border-radius: 5px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: #e5e7eb;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .zoom-step-btn:hover,
+  .zoom-fs-btn:hover {
+    background: rgba(255, 255, 255, 0.11);
+    color: #ffffff;
+  }
+  .zoom-fs-btn.active {
+    background: rgba(56, 189, 248, 0.18);
+    border-color: rgba(56, 189, 248, 0.4);
+    color: #7dd3fc;
+  }
+  .zoom-pct-btn {
+    min-width: 44px;
+    height: 24px;
+    padding: 0 6px;
+    border-radius: 5px;
+    border: none;
+    background: transparent;
+    color: #f2f3f5;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    text-align: center;
+  }
+  .zoom-pct-btn:hover {
+    background: rgba(255, 255, 255, 0.1);
+  }
+  .submenu-list {
+    display: none;
+    background: rgba(0, 0, 0, 0.18);
+    border-top: 1px solid rgba(255, 255, 255, 0.06);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+    padding: 3px 0;
+  }
+  .submenu-list.visible {
+    display: block;
+  }
+  .submenu-list .menu-item {
+    padding-left: 24px;
+    height: 28px;
+    font-size: 12px;
+  }
+  .submenu-heading {
+    padding: 4px 24px 2px;
+    font-size: 10.5px;
+    font-weight: 600;
+    color: #9ca3af;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+  .help-box {
+    padding: 6px 14px 8px 24px;
+    font-size: 11.5px;
+    color: #cbd5e1;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .help-row {
+    display: flex;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .help-key {
+    color: #94a3b8;
+    font-weight: 600;
+  }
+  .help-foot {
+    margin-top: 4px;
+    padding-top: 4px;
+    border-top: 1px solid rgba(255, 255, 255, 0.07);
+    color: #94a3b8;
+    font-size: 11px;
+  }
+  .ui-svg {
+    display: block;
+    flex: none;
+    pointer-events: none;
+  }
+</style>
+</head>
+<body>
+  <svg xmlns="http://www.w3.org/2000/svg" style="display:none" aria-hidden="true">
+    <symbol id="icon-new-tab" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="12" y1="12" x2="12" y2="17"/><line x1="9.5" y1="14.5" x2="14.5" y2="14.5"/></symbol>
+    <symbol id="icon-new-win" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/></symbol>
+    <symbol id="icon-incognito" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11h18"/><path d="M5 11l2-6h10l2 6"/><circle cx="8.5" cy="16" r="2.5"/><circle cx="15.5" cy="16" r="2.5"/><path d="M11 16h2"/></symbol>
+    <symbol id="icon-zoom" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/><line x1="11" y1="8" x2="11" y2="14"/><line x1="8" y1="11" x2="14" y2="11"/></symbol>
+    <symbol id="icon-minus" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="5" y1="12" x2="19" y2="12"/></symbol>
+    <symbol id="icon-plus" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></symbol>
+    <symbol id="icon-fullscreen" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></symbol>
+    <symbol id="icon-star" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></symbol>
+    <symbol id="icon-history" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 15"/></symbol>
+    <symbol id="icon-downloads" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></symbol>
+    <symbol id="icon-trash" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></symbol>
+    <symbol id="icon-print" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></symbol>
+    <symbol id="icon-translate" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m5 8 6 6"/><path d="m4 14 6-6 2-3"/><path d="M2 5h12"/><path d="M7 2h1"/><path d="m22 22-5-10-5 10"/><path d="M14 18h6"/></symbol>
+    <symbol id="icon-visual-search" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8V6a2 2 0 0 1 2-2h2"/><path d="M4 16v2a2 2 0 0 0 2 2h2"/><path d="M16 4h2a2 2 0 0 1 2 2v2"/><path d="M16 20h2a2 2 0 0 0 2-2v-2"/><circle cx="12" cy="12" r="3"/></symbol>
+    <symbol id="icon-find" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><circle cx="11.5" cy="13.5" r="2.5"/><line x1="13.5" y1="15.5" x2="16" y2="18"/></symbol>
+    <symbol id="icon-tools" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><polyline points="8 10 11 13 8 16"/><line x1="13" y1="16" x2="17" y2="16"/></symbol>
+    <symbol id="icon-settings" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></symbol>
+    <symbol id="icon-help" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></symbol>
+    <symbol id="icon-sleep" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></symbol>
+    <symbol id="icon-globe" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><line x1="3" y1="12" x2="21" y2="12"/><path d="M12 3a14 14 0 0 1 0 18 14 14 0 0 1 0-18"/></symbol>
+    <symbol id="icon-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></symbol>
+    <symbol id="icon-chev-right" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></symbol>
+    <symbol id="icon-power" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></symbol>
+  </svg>
+
+  <div class="popup-shell" id="popup-shell">
+    <div class="card">
+      <button class="menu-item" id="mi-new-tab" type="button">
+        <span class="menu-icon"><svg class="ui-svg" width="14" height="14"><use href="#icon-new-tab"/></svg></span>
+        <span class="menu-label">New tab</span>
+        <span class="menu-shortcut">Ctrl+T</span>
+      </button>
+      <button class="menu-item" id="mi-new-window" type="button">
+        <span class="menu-icon"><svg class="ui-svg" width="14" height="14"><use href="#icon-new-win"/></svg></span>
+        <span class="menu-label">New window</span>
+        <span class="menu-shortcut">Ctrl+N</span>
+      </button>
+      <button class="menu-item" id="mi-new-incognito" type="button">
+        <span class="menu-icon"><svg class="ui-svg" width="14" height="14"><use href="#icon-incognito"/></svg></span>
+        <span class="menu-label">New InPrivate window</span>
+        <span class="menu-shortcut">Ctrl+Shift+N</span>
+      </button>
+
+      <div class="menu-sep"></div>
+
+      <div class="zoom-row">
+        <span class="menu-icon"><svg class="ui-svg" width="14" height="14"><use href="#icon-zoom"/></svg></span>
+        <span>Zoom</span>
+        <div class="zoom-controls">
+          <button class="zoom-step-btn" id="btn-zoom-out" type="button" title="Zoom out (Ctrl+-)" aria-label="Zoom out">
+            <svg class="ui-svg" width="13" height="13"><use href="#icon-minus"/></svg>
+          </button>
+          <button class="zoom-pct-btn" id="btn-zoom-reset" type="button" title="Reset zoom (Ctrl+0)">100%</button>
+          <button class="zoom-step-btn" id="btn-zoom-in" type="button" title="Zoom in (Ctrl++)" aria-label="Zoom in">
+            <svg class="ui-svg" width="13" height="13"><use href="#icon-plus"/></svg>
+          </button>
+          <button class="zoom-fs-btn" id="btn-fullscreen" type="button" title="Fullscreen (F11)" aria-label="Toggle fullscreen">
+            <svg class="ui-svg" width="13" height="13"><use href="#icon-fullscreen"/></svg>
+          </button>
+        </div>
+      </div>
+
+      <div class="menu-sep"></div>
+
+      <button class="menu-item" id="mi-favorites" type="button">
+        <span class="menu-icon"><svg class="ui-svg" width="14" height="14"><use href="#icon-star"/></svg></span>
+        <span class="menu-label">Favorites</span>
+        <span class="menu-arrow"><svg class="ui-svg" width="12" height="12"><use href="#icon-chev-right"/></svg></span>
+      </button>
+      <div class="submenu-list" id="sub-favorites">
+        <button class="menu-item" id="mi-toggle-bookmark" type="button">
+          <span class="menu-icon"><svg class="ui-svg" width="13" height="13"><use href="#icon-star"/></svg></span>
+          <span class="menu-label" id="lbl-toggle-bookmark">Bookmark this page</span>
+          <span class="menu-shortcut">Ctrl+D</span>
+        </button>
+        <div class="submenu-heading">Show bookmarks bar</div>
+        <button class="menu-item bm-vis-btn" data-vis="always" type="button">
+          <span class="menu-icon" id="chk-vis-always"></span>
+          <span class="menu-label">Always</span>
+        </button>
+        <button class="menu-item bm-vis-btn" data-vis="only_on_new_tabs" type="button">
+          <span class="menu-icon" id="chk-vis-newtab"></span>
+          <span class="menu-label">Only on new tabs</span>
+        </button>
+        <button class="menu-item bm-vis-btn" data-vis="never" type="button">
+          <span class="menu-icon" id="chk-vis-never"></span>
+          <span class="menu-label">Never</span>
+        </button>
+      </div>
+
+      <button class="menu-item" id="mi-history" type="button">
+        <span class="menu-icon"><svg class="ui-svg" width="14" height="14"><use href="#icon-history"/></svg></span>
+        <span class="menu-label">History</span>
+        <span class="menu-shortcut">Ctrl+H</span>
+      </button>
+      <button class="menu-item" id="mi-downloads" type="button">
+        <span class="menu-icon"><svg class="ui-svg" width="14" height="14"><use href="#icon-downloads"/></svg></span>
+        <span class="menu-label">Downloads</span>
+        <span class="menu-badge" id="dl-menu-badge"></span>
+        <span class="menu-shortcut">Ctrl+J</span>
+      </button>
+
+      <div class="menu-sep"></div>
+
+      <button class="menu-item" id="mi-clear-data" type="button">
+        <span class="menu-icon"><svg class="ui-svg" width="14" height="14"><use href="#icon-trash"/></svg></span>
+        <span class="menu-label">Delete browsing data</span>
+        <span class="menu-shortcut">Ctrl+Shift+Delete</span>
+      </button>
+      <button class="menu-item" id="mi-print" type="button">
+        <span class="menu-icon"><svg class="ui-svg" width="14" height="14"><use href="#icon-print"/></svg></span>
+        <span class="menu-label">Print</span>
+        <span class="menu-shortcut">Ctrl+P</span>
+      </button>
+      <button class="menu-item" id="mi-translate" type="button">
+        <span class="menu-icon"><svg class="ui-svg" width="14" height="14"><use href="#icon-translate"/></svg></span>
+        <span class="menu-label">Translate</span>
+      </button>
+      <button class="menu-item" id="mi-visual-search" type="button">
+        <span class="menu-icon"><svg class="ui-svg" width="14" height="14"><use href="#icon-visual-search"/></svg></span>
+        <span class="menu-label">Visual search / Screenshot</span>
+        <span class="menu-shortcut">Ctrl+Shift+S</span>
+      </button>
+      <button class="menu-item" id="mi-find" type="button">
+        <span class="menu-icon"><svg class="ui-svg" width="14" height="14"><use href="#icon-find"/></svg></span>
+        <span class="menu-label">Find on page</span>
+        <span class="menu-shortcut">Ctrl+F</span>
+      </button>
+
+      <button class="menu-item" id="mi-more-tools" type="button">
+        <span class="menu-icon"><svg class="ui-svg" width="14" height="14"><use href="#icon-tools"/></svg></span>
+        <span class="menu-label">More tools</span>
+        <span class="menu-arrow"><svg class="ui-svg" width="12" height="12"><use href="#icon-chev-right"/></svg></span>
+      </button>
+      <div class="submenu-list" id="sub-more-tools">
+        <button class="menu-item" id="mi-devtools" type="button">
+          <span class="menu-icon"><svg class="ui-svg" width="13" height="13"><use href="#icon-tools"/></svg></span>
+          <span class="menu-label">Developer tools</span>
+          <span class="menu-shortcut">F12</span>
+        </button>
+        <button class="menu-item" id="mi-sleep-bg" type="button">
+          <span class="menu-icon"><svg class="ui-svg" width="13" height="13"><use href="#icon-sleep"/></svg></span>
+          <span class="menu-label">Sleep background tabs</span>
+          <span class="menu-shortcut">Alt+S</span>
+        </button>
+        <button class="menu-item" id="mi-default-browser" type="button">
+          <span class="menu-icon"><svg class="ui-svg" width="13" height="13"><use href="#icon-globe"/></svg></span>
+          <span class="menu-label">Set as default browser</span>
+        </button>
+      </div>
+
+      <div class="menu-sep"></div>
+
+      <button class="menu-item" id="mi-settings" type="button">
+        <span class="menu-icon"><svg class="ui-svg" width="14" height="14"><use href="#icon-settings"/></svg></span>
+        <span class="menu-label">Settings</span>
+      </button>
+      <button class="menu-item" id="mi-help" type="button">
+        <span class="menu-icon"><svg class="ui-svg" width="14" height="14"><use href="#icon-help"/></svg></span>
+        <span class="menu-label">Help &amp; shortcuts</span>
+        <span class="menu-arrow"><svg class="ui-svg" width="12" height="12"><use href="#icon-chev-right"/></svg></span>
+      </button>
+      <div class="submenu-list" id="sub-help">
+        <div class="help-box">
+          <div class="help-row"><span>Switch tabs 1-9</span><span class="help-key">Ctrl+1..9</span></div>
+          <div class="help-row"><span>Reopen closed tab</span><span class="help-key">Ctrl+Shift+T</span></div>
+          <div class="help-row"><span>Focus address bar</span><span class="help-key">Ctrl+L</span></div>
+          <div class="help-row"><span>Toggle bookmarks bar</span><span class="help-key">Ctrl+Shift+B</span></div>
+          <div class="help-row"><span>Visual search area</span><span class="help-key">Ctrl+Shift+S</span></div>
+          <div class="help-foot">TPT Browser · Edge WebView2 Engine</div>
+        </div>
+      </div>
+
+      <div class="menu-sep"></div>
+
+      <button class="menu-item danger" id="mi-close-app" type="button">
+        <span class="menu-icon"><svg class="ui-svg" width="14" height="14"><use href="#icon-power"/></svg></span>
+        <span class="menu-label">Close TPT Browser</span>
+      </button>
+    </div>
+  </div>
+
+<script>
+  function postIpc(payload) {
+    if (window.ipc && typeof window.ipc.postMessage === 'function') {
+      window.ipc.postMessage(JSON.stringify(payload));
+    }
+  }
+
+  function createSvgIcon(id, size = 13) {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('width', String(size));
+    svg.setAttribute('height', String(size));
+    svg.setAttribute('aria-hidden', 'true');
+    svg.classList.add('ui-svg');
+    const use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
+    use.setAttribute('href', `#${id}`);
+    svg.appendChild(use);
+    return svg;
+  }
+
+  function reportSize() {
+    requestAnimationFrame(() => {
+      const shell = document.getElementById('popup-shell');
+      const rect = shell.getBoundingClientRect();
+      postIpc({
+        kind: 'resize_app_menu_popup',
+        width: Math.ceil(rect.width),
+        height: Math.ceil(rect.height),
+      });
+    });
+  }
+
+  const submenus = [
+    ['mi-favorites', 'sub-favorites'],
+    ['mi-more-tools', 'sub-more-tools'],
+    ['mi-help', 'sub-help'],
+  ];
+
+  function toggleSubmenu(triggerId, listId) {
+    const targetList = document.getElementById(listId);
+    const targetBtn = document.getElementById(triggerId);
+    const willOpen = !targetList.classList.contains('visible');
+    submenus.forEach(([bId, lId]) => {
+      document.getElementById(bId).classList.remove('active-parent');
+      document.getElementById(lId).classList.remove('visible');
+    });
+    if (willOpen) {
+      targetBtn.classList.add('active-parent');
+      targetList.classList.add('visible');
+    }
+    reportSize();
+  }
+
+  submenus.forEach(([bId, lId]) => {
+    document.getElementById(bId).addEventListener('click', () => toggleSubmenu(bId, lId));
+  });
+
+  document.getElementById('mi-new-tab').addEventListener('click', () => postIpc({ kind: 'new_tab' }));
+  document.getElementById('mi-new-window').addEventListener('click', () => postIpc({ kind: 'new_window' }));
+  document.getElementById('mi-new-incognito').addEventListener('click', () => postIpc({ kind: 'new_incognito_window' }));
+  document.getElementById('btn-zoom-out').addEventListener('click', () => postIpc({ kind: 'zoom_out' }));
+  document.getElementById('btn-zoom-reset').addEventListener('click', () => postIpc({ kind: 'zoom_reset' }));
+  document.getElementById('btn-zoom-in').addEventListener('click', () => postIpc({ kind: 'zoom_in' }));
+  document.getElementById('btn-fullscreen').addEventListener('click', () => postIpc({ kind: 'toggle_fullscreen' }));
+  document.getElementById('mi-toggle-bookmark').addEventListener('click', () => postIpc({ kind: 'toggle_bookmark' }));
+  document.querySelectorAll('.bm-vis-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      postIpc({ kind: 'set_bookmark_bar_visibility', visibility: btn.dataset.vis });
+    });
+  });
+  document.getElementById('mi-history').addEventListener('click', () => postIpc({ kind: 'open_history' }));
+  document.getElementById('mi-downloads').addEventListener('click', () => postIpc({ kind: 'open_downloads' }));
+  document.getElementById('mi-clear-data').addEventListener('click', () => postIpc({ kind: 'clear_browsing_data' }));
+  document.getElementById('mi-print').addEventListener('click', () => postIpc({ kind: 'print_page' }));
+  document.getElementById('mi-translate').addEventListener('click', () => postIpc({ kind: 'translate_page' }));
+  document.getElementById('mi-visual-search').addEventListener('click', () => postIpc({ kind: 'start_visual_search' }));
+  document.getElementById('mi-find').addEventListener('click', () => postIpc({ kind: 'open_find_bar' }));
+  document.getElementById('mi-devtools').addEventListener('click', () => postIpc({ kind: 'toggle_devtools' }));
+  document.getElementById('mi-sleep-bg').addEventListener('click', () => postIpc({ kind: 'sleep_background' }));
+  document.getElementById('mi-default-browser').addEventListener('click', () => postIpc({ kind: 'set_default_browser' }));
+  document.getElementById('mi-settings').addEventListener('click', () => postIpc({ kind: 'open_settings', site: null }));
+  document.getElementById('mi-close-app').addEventListener('click', () => postIpc({ kind: 'window_close' }));
+
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      postIpc({ kind: 'close_app_menu_popup' });
+    }
+  });
+
+  window.__veloSetAppMenuState = function(state) {
+    if (!state) return;
+    document.body.classList.toggle('incognito', Boolean(state.is_incognito));
+
+    const zoomBtn = document.getElementById('btn-zoom-reset');
+    if (zoomBtn) zoomBtn.textContent = `${state.zoom_percent || 100}%`;
+
+    const fsBtn = document.getElementById('btn-fullscreen');
+    if (fsBtn) fsBtn.classList.toggle('active', Boolean(state.is_fullscreen));
+
+    const bmBtn = document.getElementById('mi-toggle-bookmark');
+    const bmLbl = document.getElementById('lbl-toggle-bookmark');
+    if (bmBtn) bmBtn.disabled = !state.active_is_http;
+    if (bmLbl) bmLbl.textContent = state.active_bookmarked ? 'Remove bookmark' : 'Bookmark this page';
+
+    const vis = state.bookmark_bar_visibility || 'always';
+    [
+      ['always', 'chk-vis-always'],
+      ['only_on_new_tabs', 'chk-vis-newtab'],
+      ['never', 'chk-vis-never'],
+    ].forEach(([key, slotId]) => {
+      const slot = document.getElementById(slotId);
+      if (slot) {
+        slot.innerHTML = '';
+        if (vis === key) slot.appendChild(createSvgIcon('icon-check', 13));
+      }
+    });
+
+    const dlBadge = document.getElementById('dl-menu-badge');
+    const dlCount = state.active_downloads_count || 0;
+    if (dlBadge) {
+      dlBadge.textContent = dlCount > 9 ? '9+' : String(dlCount || '');
+      dlBadge.classList.toggle('visible', dlCount > 0);
+    }
+
+    const printBtn = document.getElementById('mi-print');
+    if (printBtn) printBtn.disabled = Boolean(state.active_is_internal);
+
+    const translateBtn = document.getElementById('mi-translate');
+    if (translateBtn) translateBtn.disabled = !state.active_is_http;
+
+    const devBtn = document.getElementById('mi-devtools');
+    if (devBtn) devBtn.disabled = Boolean(state.active_is_internal);
+
+    const defBtn = document.getElementById('mi-default-browser');
+    if (defBtn) defBtn.classList.toggle('hidden', Boolean(state.is_default_browser));
+
+    if (state.collapse_submenus) {
+      submenus.forEach(([bId, lId]) => {
+        document.getElementById(bId).classList.remove('active-parent');
+        document.getElementById(lId).classList.remove('visible');
+      });
+    }
+
+    reportSize();
+  };
+
+  window.addEventListener('DOMContentLoaded', () => {
+    postIpc({ kind: 'app_menu_popup_ready' });
+  });
+</script>
+</body>
+</html>

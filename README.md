@@ -6,7 +6,7 @@ Mainstream browsers bundle background telemetry, sync engines, heavy extension r
 
 1. **Ultra-Low RAM via Auto-Hibernating Multi-WebView Architecture (`0 MB` Hibernated Tabs)**
 2. **Built-in Native & Cosmetic Ad/Tracker Blocker (`TPT Shield`)**
-3. **Engine-Level Privacy Without JS API Tampering**
+3. **Engine-Level & Deterministic Privacy Protection**
 4. **InPrivate Incognito Windows (`Ctrl+Shift+N` / `--incognito`)**
 
 ---
@@ -14,11 +14,11 @@ Mainstream browsers bundle background telemetry, sync engines, heavy extension r
 ## Key Features
 
 ### 1. Zero-RAM Auto-Hibernating Multi-WebView Architecture
-- **Shared Persistent Profile:** Uses Windows' built-in Edge WebView2 runtime (`tao` + `wry` multi-WebView `build_as_child`) with a persistent profile at `%LOCALAPPDATA%\TptBrowser\profile` (falling back to `%LOCALAPPDATA%\VeloBrowser\profile` if migrating an existing profile) so logins, cookies, and `localStorage` persist across restarts.
+- **Shared Persistent Profile:** Uses Windows' built-in Edge WebView2 runtime (`tao` + `wry` multi-WebView `build_as_child`) with a single-instance persistent profile at `%LOCALAPPDATA%\TptBrowser\profile` so logins, cookies, and `localStorage` persist across restarts.
 - **Instant Tab Switching & Privacy-Safe Local Favicons:** Live tabs switch instantaneously by toggling child WebView bounds and visibility. Tab favicons are extracted locally from WebView2 (`ICoreWebView2_15` `FaviconChanged` + PNG stream) with zero external favicon API requests.
 - **Crash-Safe Tab Session & Closed-Tab Recovery:** Session tabs save automatically on tab/navigation changes, and closed tabs can be reopened with `Ctrl+Shift+T`.
 - **Zero-RAM Tab Hibernation:**
-  - Automatically checks every **15 seconds** and hibernates any non-active, non-pinned tab idle for **>= 2 minutes**.
+  - Automatically checks every **15 seconds** and hibernates any non-active, non-pinned tab idle for **>= 60 seconds** (and enforces a live background tab cap of 2).
   - Click the sleep icon on any background tab or press `Alt+S` ("Sleep All Background Tabs") to free RAM immediately.
   - Hibernating a tab drops its `wry::WebView` instance (**0 MB RAM**) while keeping the tab in the tab strip.
 
@@ -31,10 +31,9 @@ Mainstream browsers bundle background telemetry, sync engines, heavy extension r
 - **Cosmetic Filtering:** Injects CSS rules (`display: none !important`) and a lightweight `MutationObserver` to collapse ad containers cleanly.
 - **Per-Site Shield Toggle:** Click the Shield toolbar button to pause or resume Shield for the current site.
 
-### 4. Engine-Level Privacy (Genuine Unmodified Web APIs)
-Instead of rewriting JavaScript browser prototypes (which anti-bot & browser-integrity detectors flag as "disguised"), privacy is enforced at the Chromium/WebView2 engine level:
-- **Zero JS API Rewrites:** Leaves `Function.prototype.toString`, `Navigator.prototype`, Canvas, WebGL, AudioContext, `fetch`, `XMLHttpRequest`, `sendBeacon`, DOM prototypes, `window.open`, and `JSON.parse` 100% genuine and unmodified.
-- **Native Engine Hardening:** Uses Chromium `--force-webrtc-ip-handling-policy=disable_non_proxied_udp` to prevent local/LAN WebRTC IP leaks, `--disable-blink-features=AutomationControlled`, clean Chrome User-Agent & Client Hints via CDP, and strips WebView2 IPC host bridge markers (`window.chrome.webview`, `window.ipc`) on HTTP/HTTPS pages.
+### 4. Engine-Level Hardening & Session Anti-Fingerprinting
+- **Native Engine Hardening:** Uses Chromium `--force-webrtc-ip-handling-policy=disable_non_proxied_udp` to prevent local/LAN WebRTC IP leaks, `--disable-blink-features=AutomationControlled`, clean Chrome User-Agent & Client Hints via async CDP, and strips WebView2 IPC host bridge markers (`window.chrome.webview`, `window.ipc`) on HTTP/HTTPS pages.
+- **Deterministic Anti-Fingerprinting (Auth-Flow Safe):** Applies Proxy-cloaked session noise for Canvas (`getImageData`/`toDataURL` without cumulative pixel drift) and `AudioBuffer`, standardizes WebGL/Navigator/Screen metrics, and leaves Google/YouTube authentication hosts unmodified.
 
 ### 5. Navigation, History, Search, Zoom, Downloads & DevTools
 - **Smart Address Bar & Security Badge:** Resolves domains, `localhost:<port>`, IPv4, or Google search queries, strips tracking parameters (`utm_*`, `fbclid`, `gclid`, etc.), and shows protocol status (HTTPS / HTTP / internal).
@@ -78,10 +77,14 @@ tpt-browser/
 ├── README.md
 └── src/
     ├── lib.rs            # Library root exporting core browser modules
-    ├── main.rs           # tao + wry multi-window/multi-WebView app, WebView2 hooks & IPC loop
-    ├── url_cleaner.rs    # Smart URL/search resolver & tracking query parameter stripper
+    ├── main.rs           # tao + wry window/tab controller & event loop
+    ├── win32.rs          # Single-instance mutex, Win32 subclassing & file dialogs
+    ├── webview_hooks.rs  # Async CDP hints, adblock, downloads, history & shortcuts
+    ├── ipc.rs            # Privilege-checked IPC command schema & metadata validation
+    ├── shortcuts.rs      # Native keyboard shortcut matcher
+    ├── url_cleaner.rs    # Smart URL/IPv4/IPv6/search resolver & tracker stripper
     ├── adblock.rs        # TPT Shield domain/pattern blocker & CSS cosmetic injector
-    ├── privacy.rs        # WebView2 bridge isolation, trusted shortcut/tab & metadata handlers
+    ├── privacy.rs        # WebView2 bridge isolation, trusted handlers & anti-fingerprinting
     ├── storage.rs        # Persistent bookmarks, history, session tabs & Shield settings
     ├── tab_manager.rs    # Tab lifecycle, closed-tab stack, zoom/loading state & hibernation
     └── ui/
