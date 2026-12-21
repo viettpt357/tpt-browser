@@ -3,30 +3,87 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use crate::shortcuts::CUSTOMIZABLE_SHORTCUTS;
 use crate::storage::{
-    BookmarkBarVisibility, BookmarkNode, BrowserState, DefaultPermissionEntry, DownloadEntry,
-    DownloadState, HistoryAutoDelete, HistoryEntry, SitePermissionKind, SitePermissionRule,
-    TrackingPreventionLevel, VisualSearchProvider,
+    AccentColor, BookmarkBarVisibility, BookmarkNode, BrowserState, BrowserTheme,
+    DefaultPermissionEntry, DownloadEntry, DownloadState, FingerprintProtection, HistoryAutoDelete,
+    HistoryEntry, ProfileMeta, SearchEngine, SitePermissionKind, SitePermissionRule, ToolbarLayout,
+    TrackingPreventionLevel,
 };
 use crate::tab_manager::TabStateMachine;
 use crate::url_cleaner::{
     is_http_or_https, DOWNLOADS_URL, HISTORY_URL, NEWTAB_URL, SETTINGS_URL,
 };
 
-pub const CHROME_HEIGHT: f64 = 106.0;
-pub const CHROME_COMPACT_HEIGHT: f64 = 74.0;
-pub const VISUAL_SEARCH_HEADER_HEIGHT: f64 = 44.0;
+pub const CHROME_HEIGHT: f64 = 118.0;
+pub const CHROME_COMPACT_HEIGHT: f64 = 84.0;
 pub const CHROME_HTML: &str = include_str!("chrome.html");
 pub const NEWTAB_HTML: &str = include_str!("newtab.html");
 pub const HISTORY_HTML: &str = include_str!("history.html");
 pub const DOWNLOADS_HTML: &str = include_str!("downloads.html");
 pub const SETTINGS_HTML: &str = include_str!("settings.html");
+pub const BOOKMARKS_HTML: &str = include_str!("bookmarks.html");
 pub const SETTINGS_POPUP_HTML: &str = include_str!("settings_popup.html");
 pub const BOOKMARK_POPUP_HTML: &str = include_str!("bookmark_popup.html");
-pub const APP_MENU_POPUP_HTML: &str = include_str!("app_menu_popup.html");
-pub const VISUAL_SEARCH_PANEL_HTML: &str = include_str!("visual_search_panel.html");
-pub const VISUAL_SEARCH_EMPTY_HTML: &str = include_str!("visual_search_empty.html");
-pub const VISUAL_SEARCH_OVERLAY_HTML: &str = include_str!("visual_search_overlay.html");
+pub const TAB_HOVER_POPUP_HTML: &str = include_str!("tab_hover_popup.html");
+pub const OMNIBOX_POPUP_HTML: &str = include_str!("omnibox_popup.html");
+
+/// Enables precision-touchpad two-finger horizontal swipe navigation on internal `velo://` pages.
+pub const INTERNAL_TOUCHPAD_GESTURE_SCRIPT: &str = r#"(function() {
+  if (window !== window.top) return;
+  let accumX = 0;
+  let resetTimer = null;
+  let lastTriggeredAt = 0;
+
+  function canScrollHorizontally(target, deltaX) {
+    let el = target && target.nodeType === 1 ? target : (target && target.parentElement);
+    const limit = document.scrollingElement || document.documentElement;
+    while (el) {
+      const style = window.getComputedStyle(el);
+      const ov = style ? style.overflowX : '';
+      const scrollable = el.scrollWidth > el.clientWidth + 1 &&
+        (ov === 'auto' || ov === 'scroll' || ov === 'overlay' || el === limit);
+      if (scrollable) {
+        if (deltaX < 0 && el.scrollLeft > 0) return true;
+        if (deltaX > 0 && el.scrollLeft + el.clientWidth < el.scrollWidth - 1) return true;
+      }
+      if (el === limit) break;
+      el = el.parentElement;
+    }
+    return false;
+  }
+
+  window.addEventListener('wheel', (e) => {
+    if (e.ctrlKey || e.metaKey || e.altKey) {
+      accumX = 0;
+      return;
+    }
+    if (Math.abs(e.deltaX) <= Math.abs(e.deltaY) * 1.2) {
+      if (Math.abs(e.deltaY) > 0) accumX = 0;
+      return;
+    }
+    if (canScrollHorizontally(e.target, e.deltaX)) {
+      accumX = 0;
+      return;
+    }
+    const now = Date.now();
+    if (now - lastTriggeredAt < 450) {
+      accumX = 0;
+      return;
+    }
+    accumX += e.deltaX;
+    clearTimeout(resetTimer);
+    resetTimer = setTimeout(() => { accumX = 0; }, 220);
+    if (Math.abs(accumX) >= 90) {
+      const action = accumX < 0 ? 'back' : 'forward';
+      accumX = 0;
+      lastTriggeredAt = now;
+      if (window.ipc && typeof window.ipc.postMessage === 'function') {
+        window.ipc.postMessage(JSON.stringify({ kind: 'shortcut', action }));
+      }
+    }
+  }, { passive: true });
+})();"#;
 
 /// Conservative average memory footprint of an active Chromium/WebView2 tab renderer process.
 const ESTIMATED_MB_PER_HIBERNATED_TAB: usize = 120;
@@ -42,6 +99,45 @@ pub struct UiTabItem {
     pub loading: bool,
     pub favicon_data_url: Option<String>,
     pub blocked_count: u64,
+    #[serde(default)]
+    pub audible: bool,
+    #[serde(default)]
+    pub muted: bool,
+    #[serde(default = "default_tab_volume")]
+    pub volume: u8,
+    #[serde(default)]
+    pub group_id: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UiSplitViewState {
+    pub active: bool,
+    pub left_tab_id: Option<u64>,
+    pub right_tab_id: Option<u64>,
+    pub ratio: f64,
+}
+
+impl Default for UiSplitViewState {
+    fn default() -> Self {
+        Self {
+            active: false,
+            left_tab_id: None,
+            right_tab_id: None,
+            ratio: 0.5,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UiCredentialItem {
+    pub id: u64,
+    pub origin: String,
+    pub username: String,
+    pub updated_at: u64,
+}
+
+fn default_tab_volume() -> u8 {
+    100
 }
 
 fn compute_download_percent(bytes_received: u64, total_bytes: i64) -> Option<u8> {
@@ -168,6 +264,41 @@ pub struct ObservedPermissionSite {
     pub last_seen_unix: u64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BrowserExtensionEntry {
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub popup_url: Option<String>,
+    #[serde(default)]
+    pub options_url: Option<String>,
+    #[serde(default)]
+    pub source_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UiShortcutEntry {
+    pub action: String,
+    pub label: String,
+    pub combo: String,
+    pub default_combo: String,
+    pub customized: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiRecentTab {
+    pub title: String,
+    pub url: String,
+    pub host: String,
+    #[serde(default)]
+    pub favicon_data_url: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UiSyncPayload {
     pub is_incognito: bool,
@@ -183,6 +314,8 @@ pub struct UiSyncPayload {
     pub shield_enabled_for_active: bool,
     pub yt_nonstop_enabled: bool,
     pub is_default_browser: bool,
+    #[serde(default)]
+    pub is_maximized: bool,
     pub active_bookmarked: bool,
     pub active_is_http: bool,
     pub bookmark_bar_visibility: BookmarkBarVisibility,
@@ -204,9 +337,135 @@ pub struct UiSyncPayload {
     pub observed_permissions: Vec<ObservedPermissionSite>,
     pub cookies: Vec<CookieEntry>,
     pub settings_filter_site: Option<String>,
-    pub visual_search_open: bool,
-    pub visual_search_provider: VisualSearchProvider,
-    pub visual_search_hover_enabled: bool,
+    #[serde(default)]
+    pub history_initial_tab: Option<String>,
+    #[serde(default)]
+    pub history_tab_seq: u64,
+    #[serde(default)]
+    pub extensions: Vec<BrowserExtensionEntry>,
+    #[serde(default)]
+    pub extension_status: Option<String>,
+    #[serde(default)]
+    pub data_transfer_status: Option<String>,
+    #[serde(default)]
+    pub settings_section: Option<String>,
+    #[serde(default)]
+    pub settings_section_seq: u64,
+    #[serde(default)]
+    pub accent_color: AccentColor,
+    #[serde(default)]
+    pub accent_hex: String,
+    #[serde(default)]
+    pub search_engine: SearchEngine,
+    #[serde(default)]
+    pub search_engine_label: String,
+    #[serde(default = "default_true_bool")]
+    pub restore_session_on_startup: bool,
+    #[serde(default = "default_true_bool")]
+    pub tab_hover_preview_enabled: bool,
+    #[serde(default = "default_zoom_pct")]
+    pub default_zoom_percent: u16,
+    #[serde(default = "default_idle_mins")]
+    pub idle_hibernate_minutes: u32,
+    #[serde(default = "default_true_bool")]
+    pub strip_tracking_params: bool,
+    #[serde(default)]
+    pub filter_lists_loaded: bool,
+    #[serde(default)]
+    pub filter_lists_updating: bool,
+    #[serde(default)]
+    pub fingerprint_protection: FingerprintProtection,
+    #[serde(default)]
+    pub theme: BrowserTheme,
+    #[serde(default)]
+    pub toolbar_layout: ToolbarLayout,
+    #[serde(default)]
+    pub compact_tabs: bool,
+    #[serde(default)]
+    pub minimal_url: bool,
+    #[serde(default)]
+    pub shortcuts: Vec<UiShortcutEntry>,
+    #[serde(default)]
+    pub active_profile: ProfileMeta,
+    #[serde(default)]
+    pub profiles: Vec<ProfileMeta>,
+    #[serde(default)]
+    pub vpn: crate::vpn::VpnStatusSnapshot,
+    #[serde(default)]
+    pub tab_groups: Vec<crate::tab_manager::TabGroup>,
+    #[serde(default)]
+    pub vertical_tabs: bool,
+    #[serde(default)]
+    pub vertical_tabs_collapsed: bool,
+    #[serde(default)]
+    pub force_dark_mode: bool,
+    #[serde(default)]
+    pub https_only_mode: bool,
+    #[serde(default)]
+    pub block_local_network: bool,
+    #[serde(default)]
+    pub vpn_sync_timezone: bool,
+    #[serde(default)]
+    pub homepage_url: Option<String>,
+    #[serde(default = "default_true_bool")]
+    pub offer_save_passwords: bool,
+    #[serde(default)]
+    pub send_dnt: bool,
+    #[serde(default)]
+    pub ask_download_location: bool,
+    #[serde(default = "default_true_bool")]
+    pub block_popups: bool,
+    #[serde(default)]
+    pub allowed_popup_hosts: Vec<String>,
+    #[serde(default = "default_true_bool")]
+    pub show_newtab_recent_tabs: bool,
+    #[serde(default)]
+    pub recent_tabs: Vec<UiRecentTab>,
+    #[serde(default)]
+    pub newtab: crate::storage::NewTabConfig,
+    #[serde(default)]
+    pub newtab_bg_data_url: Option<String>,
+    #[serde(default)]
+    pub force_dark_excluded_hosts: Vec<String>,
+    #[serde(default)]
+    pub split_view: UiSplitViewState,
+    #[serde(default)]
+    pub active_origin_cred_count: usize,
+    #[serde(default)]
+    pub has_pending_credential: bool,
+    #[serde(default)]
+    pub credentials: Vec<UiCredentialItem>,
+}
+
+fn default_true_bool() -> bool {
+    true
+}
+
+fn default_zoom_pct() -> u16 {
+    100
+}
+
+fn default_idle_mins() -> u32 {
+    15
+}
+
+pub fn generate_qr_svg_path(text: &str) -> Option<(i32, String)> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() || trimmed.len() > 2048 {
+        return None;
+    }
+    let qr = qrcodegen::QrCode::encode_text(trimmed, qrcodegen::QrCodeEcc::Medium).ok()?;
+    let size = qr.size();
+    let mut path = String::with_capacity((size as usize) * (size as usize) * 8);
+    for y in 0..size {
+        for x in 0..size {
+            if qr.get_module(x, y) {
+                use std::fmt::Write;
+                let _ = write!(path, "M{x} {y}h1v1h-1z");
+            }
+        }
+    }
+    Some((size, path))
 }
 
 pub fn select_active_download_badge(
@@ -232,6 +491,68 @@ pub fn select_active_download_badge(
         .map(UiDownloadBadge::from);
 
     (badge, active_count)
+}
+
+pub fn vpn_snapshot_from_config(
+    cfg: &crate::vpn::VpnConfig,
+    last_error: Option<String>,
+) -> crate::vpn::VpnStatusSnapshot {
+    let active_name = cfg
+        .active_server()
+        .map(|s| s.name.clone())
+        .unwrap_or_else(|| "None".to_string());
+    let server_metrics = cfg
+        .servers
+        .iter()
+        .map(|srv| {
+            let meta = cfg.server_meta.get(&srv.id);
+            (
+                srv.id.clone(),
+                crate::vpn::VpnServerMetrics {
+                    country_code: meta
+                        .map(|m| m.country_code.clone())
+                        .filter(|c| !c.is_empty())
+                        .unwrap_or_else(|| srv.country.clone()),
+                    city: meta.map(|m| m.city.clone()).unwrap_or_default(),
+                    load_pct: meta.map(|m| m.load_pct).unwrap_or(0),
+                    secure_core_entry: meta.map(|m| m.secure_core_entry).unwrap_or(false),
+                    discovered: meta.map(|m| m.discovered).unwrap_or(false),
+                    alt_ports: meta
+                        .map(|m| m.alt_ports.clone())
+                        .filter(|p| !p.is_empty())
+                        .unwrap_or_else(|| vec![srv.port]),
+                    ..Default::default()
+                },
+            )
+        })
+        .collect();
+    crate::vpn::VpnStatusSnapshot {
+        enabled: cfg.enabled,
+        active_server_id: cfg.active_server_id.clone(),
+        active_server_name: active_name,
+        kill_switch: cfg.kill_switch,
+        doh_provider: cfg.doh_provider,
+        doh_custom_url: cfg.doh_custom_url.clone(),
+        bypass_domains: cfg.bypass_domains.clone(),
+        servers: cfg
+            .servers
+            .iter()
+            .cloned()
+            .map(|mut s| {
+                s.password = None;
+                s
+            })
+            .collect(),
+        last_error,
+        netshield: cfg.netshield,
+        multihop_enabled: cfg.multihop_enabled,
+        entry_server_id: cfg.entry_server_id.clone(),
+        port_override: cfg.port_override,
+        protocol_override: cfg.protocol_override,
+        auto_optimize_route: cfg.auto_optimize_route,
+        server_metrics,
+        ..Default::default()
+    }
 }
 
 pub fn build_chrome_sync_payload(
@@ -275,6 +596,82 @@ pub fn build_ui_sync_payload(
     )
 }
 
+pub fn collect_recent_tabs(
+    tabs: &TabStateMachine,
+    state: &BrowserState,
+    is_incognito: bool,
+    limit: usize,
+) -> Vec<UiRecentTab> {
+    let mut out = Vec::with_capacity(limit);
+    let mut seen = HashSet::new();
+    let mut push_entry = |raw_title: &str, raw_url: &str, saved_favicon: Option<&str>| -> bool {
+        if out.len() >= limit {
+            return true;
+        }
+        if !is_http_or_https(raw_url) || !seen.insert(raw_url.to_string()) {
+            return false;
+        }
+        let host = url::Url::parse(raw_url)
+            .ok()
+            .and_then(|u| {
+                u.host_str()
+                    .map(|h| h.trim_start_matches("www.").to_string())
+            })
+            .unwrap_or_default();
+        let trimmed_title = raw_title.trim();
+        let title = if !trimmed_title.is_empty() && trimmed_title != "New Tab" {
+            trimmed_title.to_string()
+        } else if !host.is_empty() {
+            host.clone()
+        } else {
+            raw_url.to_string()
+        };
+        let favicon_data_url = saved_favicon
+            .map(|s| s.to_string())
+            .or_else(|| {
+                tabs.tabs().iter().find_map(|t| {
+                    if t.favicon_data_url.is_some()
+                        && (t.url == raw_url
+                            || (!host.is_empty()
+                                && url::Url::parse(&t.url)
+                                    .ok()
+                                    .and_then(|u| {
+                                        u.host_str().map(|h| {
+                                            h.trim_start_matches("www.").eq_ignore_ascii_case(&host)
+                                        })
+                                    })
+                                    .unwrap_or(false)))
+                    {
+                        t.favicon_data_url.clone()
+                    } else {
+                        None
+                    }
+                })
+            });
+        out.push(UiRecentTab {
+            title,
+            url: raw_url.to_string(),
+            host,
+            favicon_data_url,
+        });
+        out.len() >= limit
+    };
+
+    for closed in tabs.recently_closed_tabs().iter().rev() {
+        if push_entry(&closed.title, &closed.url, closed.favicon_data_url.as_deref()) {
+            return out;
+        }
+    }
+    if !is_incognito {
+        for entry in &state.history {
+            if push_entry(&entry.title, &entry.url, None) {
+                break;
+            }
+        }
+    }
+    out
+}
+
 pub fn build_ui_sync_payload_cached(
     tabs: &TabStateMachine,
     state: &BrowserState,
@@ -285,7 +682,7 @@ pub fn build_ui_sync_payload_cached(
     download_exists_cache: Option<&HashMap<u64, bool>>,
 ) -> UiSyncPayload {
     let active_url = tabs.active_tab().map(|t| t.url.as_str()).unwrap_or("");
-    let is_history_active = !is_incognito && active_url.eq_ignore_ascii_case(HISTORY_URL);
+    let is_history_active = active_url.eq_ignore_ascii_case(HISTORY_URL);
     let is_downloads_active = active_url.eq_ignore_ascii_case(DOWNLOADS_URL);
     let is_settings_active = active_url.eq_ignore_ascii_case(SETTINGS_URL);
     build_sync_payload_inner(
@@ -295,9 +692,38 @@ pub fn build_ui_sync_payload_cached(
         downloads,
         dismissed_download_id,
         session_download_ids,
-        is_history_active,
+        !is_incognito && is_history_active,
         is_downloads_active,
-        is_settings_active,
+        is_history_active || is_settings_active,
+        download_exists_cache,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn build_ui_sync_payload_for_urls(
+    tabs: &TabStateMachine,
+    state: &BrowserState,
+    is_incognito: bool,
+    downloads: &[DownloadEntry],
+    dismissed_download_id: Option<u64>,
+    session_download_ids: Option<&HashSet<u64>>,
+    download_exists_cache: Option<&HashMap<u64, bool>>,
+    visible_urls: &[&str],
+) -> UiSyncPayload {
+    let has_url = |target: &str| visible_urls.iter().any(|u| u.eq_ignore_ascii_case(target));
+    let is_history_active = has_url(HISTORY_URL);
+    let is_downloads_active = has_url(DOWNLOADS_URL);
+    let is_settings_active = has_url(SETTINGS_URL);
+    build_sync_payload_inner(
+        tabs,
+        state,
+        is_incognito,
+        downloads,
+        dismissed_download_id,
+        session_download_ids,
+        !is_incognito && is_history_active,
+        is_downloads_active,
+        is_history_active || is_settings_active,
         download_exists_cache,
     )
 }
@@ -355,9 +781,18 @@ fn build_sync_payload_inner(
             loading: t.loading,
             favicon_data_url: t.favicon_data_url.clone(),
             blocked_count: t.blocked_count,
+            audible: t.audible,
+            muted: t.muted,
+            volume: t.volume,
+            group_id: t.group_id,
         })
         .collect();
 
+    let active_origin_cred_count = if is_incognito {
+        0
+    } else {
+        state.credentials_for_origin(&active_url).len()
+    };
     UiSyncPayload {
         is_incognito,
         active_tab_id: active_id,
@@ -372,6 +807,7 @@ fn build_sync_payload_inner(
         shield_enabled_for_active,
         yt_nonstop_enabled: state.yt_nonstop_enabled,
         is_default_browser: false,
+        is_maximized: false,
         active_bookmarked,
         active_is_http,
         bookmark_bar_visibility: state.bookmark_bar_visibility,
@@ -404,14 +840,14 @@ fn build_sync_payload_inner(
         } else {
             Vec::new()
         },
-        download_dir: if include_downloads {
+        download_dir: if include_downloads || include_settings {
             state.download_dir.clone()
         } else {
             None
         },
         tracking_prevention: state.tracking_prevention,
         clear_cookies_on_exit: state.clear_cookies_on_exit,
-        site_permissions: if include_settings {
+        site_permissions: if !is_incognito && include_settings {
             state.site_permissions.clone()
         } else {
             Vec::new()
@@ -424,9 +860,105 @@ fn build_sync_payload_inner(
         observed_permissions: Vec::new(),
         cookies: Vec::new(),
         settings_filter_site: None,
-        visual_search_open: false,
-        visual_search_provider: state.visual_search_provider,
-        visual_search_hover_enabled: state.visual_search_hover_enabled,
+        history_initial_tab: None,
+        history_tab_seq: 0,
+        extensions: Vec::new(),
+        extension_status: None,
+        data_transfer_status: None,
+        settings_section: None,
+        settings_section_seq: 0,
+        accent_color: state.accent_color,
+        accent_hex: state.accent_color.hex().to_string(),
+        search_engine: state.search_engine,
+        search_engine_label: state.search_engine.label().to_string(),
+        restore_session_on_startup: state.restore_session_on_startup,
+        tab_hover_preview_enabled: state.tab_hover_preview_enabled,
+        default_zoom_percent: state.default_zoom_percent.clamp(50, 200),
+        idle_hibernate_minutes: state.idle_hibernate_minutes.min(1440),
+        strip_tracking_params: state.strip_tracking_params,
+        filter_lists_loaded: false,
+        filter_lists_updating: false,
+        fingerprint_protection: state.fingerprint_protection,
+        theme: state.theme,
+        toolbar_layout: state.toolbar_layout,
+        compact_tabs: state.compact_tabs,
+        minimal_url: state.minimal_url,
+        shortcuts: if include_settings {
+            CUSTOMIZABLE_SHORTCUTS
+                .iter()
+                .map(|&(action, label, default_combo)| {
+                    let custom = state.shortcut_overrides.get(action).cloned();
+                    let customized = custom.is_some();
+                    let combo = custom.unwrap_or_else(|| default_combo.to_string());
+                    UiShortcutEntry {
+                        action: action.to_string(),
+                        label: label.to_string(),
+                        combo,
+                        default_combo: default_combo.to_string(),
+                        customized,
+                    }
+                })
+                .collect()
+        } else {
+            Vec::new()
+        },
+        active_profile: ProfileMeta::default(),
+        profiles: Vec::new(),
+        vpn: vpn_snapshot_from_config(&state.vpn, None),
+        tab_groups: tabs.groups().to_vec(),
+        vertical_tabs: state.vertical_tabs,
+        vertical_tabs_collapsed: state.vertical_tabs_collapsed,
+        force_dark_mode: state.force_dark_mode,
+        https_only_mode: state.https_only_mode,
+        block_local_network: state.block_local_network,
+        vpn_sync_timezone: state.vpn_sync_timezone,
+        homepage_url: state.homepage_url.clone(),
+        offer_save_passwords: state.offer_save_passwords,
+        send_dnt: state.send_dnt,
+        ask_download_location: state.ask_download_location,
+        block_popups: state.block_popups,
+        allowed_popup_hosts: {
+            let mut v: Vec<String> = state.allowed_popup_hosts.iter().cloned().collect();
+            v.sort();
+            v
+        },
+        show_newtab_recent_tabs: state.show_newtab_recent_tabs,
+        recent_tabs: if state.show_newtab_recent_tabs
+            && state.newtab.is_block_visible("recent_tabs")
+        {
+            collect_recent_tabs(tabs, state, is_incognito, 8)
+        } else {
+            Vec::new()
+        },
+        newtab: state.newtab.sanitized(state.newtab.bg_image_file.clone()),
+        newtab_bg_data_url: None,
+        force_dark_excluded_hosts: if !is_incognito && include_settings {
+            let mut v: Vec<String> = state.force_dark_excluded_hosts.iter().cloned().collect();
+            v.sort();
+            v
+        } else {
+            Vec::new()
+        },
+        split_view: UiSplitViewState {
+            ratio: state.split_ratio.clamp(0.2, 0.8),
+            ..UiSplitViewState::default()
+        },
+        active_origin_cred_count,
+        has_pending_credential: false,
+        credentials: if !is_incognito && include_settings {
+            state
+                .credentials
+                .iter()
+                .map(|c| UiCredentialItem {
+                    id: c.id,
+                    origin: c.origin.clone(),
+                    username: c.username.clone(),
+                    updated_at: c.updated_at,
+                })
+                .collect()
+        } else {
+            Vec::new()
+        },
     }
 }
 
@@ -443,6 +975,7 @@ mod tests {
         assert!(sm.hibernate_tab(tab1));
 
         let mut state = BrowserState::default();
+        state.toggle_bookmark("GitHub", "https://github.com/");
         state.toggle_shield_for_host("github.com");
 
         let payload = build_ui_sync_payload(&sm, &state, false, &[], None, None);
@@ -477,7 +1010,7 @@ mod tests {
             started_at_unix: 1000,
         };
         let empty_session = HashSet::new();
-        let nt_payload = build_ui_sync_payload(&sm, &state, true, &[dl.clone()], None, Some(&empty_session));
+        let nt_payload = build_ui_sync_payload(&sm, &state, true, std::slice::from_ref(&dl), None, Some(&empty_session));
         assert!(nt_payload.is_incognito);
         assert_eq!(nt_payload.active_downloads_count, 1);
         assert_eq!(
@@ -504,7 +1037,7 @@ mod tests {
             ..dl
         };
         assert_eq!(
-            select_active_download_badge(&[old_done.clone()], None, Some(&empty_session)).0,
+            select_active_download_badge(std::slice::from_ref(&old_done), None, Some(&empty_session)).0,
             None
         );
         let mut current_session = HashSet::new();
@@ -519,7 +1052,8 @@ mod tests {
 
     #[test]
     fn test_chrome_and_newtab_html_templates_include_required_controls_and_hooks() {
-        assert_eq!(CHROME_HEIGHT, 106.0);
+        assert_eq!(CHROME_HEIGHT, 118.0);
+        assert_eq!(CHROME_COMPACT_HEIGHT, 84.0);
         assert!(CHROME_HTML.contains("__veloUpdateChrome"));
         assert!(CHROME_HTML.contains("velo-tab-enter"));
         assert!(CHROME_HTML.contains("velo-tab-exit"));
@@ -529,13 +1063,11 @@ mod tests {
         assert!(CHROME_HTML.contains("toggle_yt_nonstop"));
         assert!(CHROME_HTML.contains("btn-yt-nonstop"));
         assert!(CHROME_HTML.contains("set_default_browser"));
-        assert!(!CHROME_HTML.contains("feature-tray"));
-        assert!(!CHROME_HTML.contains("btn-tray-toggle"));
-        assert!(CHROME_HTML.contains("btn-app-menu"));
-        assert!(CHROME_HTML.contains("show_app_menu_popup"));
-        assert!(!CHROME_HTML.contains("shield-count"));
-        assert!(!CHROME_HTML.contains("yt-nonstop-label"));
-        assert!(!CHROME_HTML.contains("sleep-count"));
+        assert!(CHROME_HTML.contains("feature-tray"));
+        assert!(CHROME_HTML.contains("btn-tray-toggle"));
+        assert!(CHROME_HTML.contains("shield-count"));
+        assert!(CHROME_HTML.contains("yt-nonstop-label"));
+        assert!(CHROME_HTML.contains("sleep-count"));
         assert!(CHROME_HTML.contains("toggle_bookmark"));
         assert!(CHROME_HTML.contains("show_bookmark_popup"));
         assert!(CHROME_HTML.contains("open_bookmark_new_tab"));
@@ -543,7 +1075,8 @@ mod tests {
         assert!(CHROME_HTML.contains("bm-favicon"));
         assert!(CHROME_HTML.contains("bm-folder"));
         assert!(CHROME_HTML.contains("quick_find_tab"));
-        assert!(CHROME_HTML.contains("quickfind-drop-hint"));
+        assert!(CHROME_HTML.contains("tab-drop-arrow"));
+        assert!(!CHROME_HTML.contains("QuickFind in new tab"));
         assert!(CHROME_HTML.contains("icon-sleep"));
         assert!(CHROME_HTML.contains("icon-shield"));
         assert!(CHROME_HTML.contains("<svg"));
@@ -578,12 +1111,40 @@ mod tests {
         assert!(!NEWTAB_HTML.contains("Ads & Trackers Blocked"));
         assert!(HISTORY_HTML.contains("__veloUpdateNewTab"));
         assert!(HISTORY_HTML.contains("clear_browsing_data"));
+        assert!(HISTORY_HTML.contains("delete_domain_cookies"));
+        assert!(HISTORY_HTML.contains("set_site_permission"));
+        assert!(HISTORY_HTML.contains("set_default_permission"));
+        assert!(HISTORY_HTML.contains("set_tracking_prevention"));
+        assert!(HISTORY_HTML.contains("tab-btn-cookies"));
+        assert!(HISTORY_HTML.contains("tab-btn-permissions"));
+        assert!(HISTORY_HTML.contains("history_initial_tab"));
         assert!(SETTINGS_HTML.contains("__veloUpdateNewTab"));
-        assert!(SETTINGS_HTML.contains("delete_domain_cookies"));
-        assert!(SETTINGS_HTML.contains("set_site_permission"));
-        assert!(SETTINGS_HTML.contains("set_default_permission"));
-        assert!(SETTINGS_HTML.contains("set_tracking_prevention"));
+        assert!(SETTINGS_HTML.contains("open_history_tab"));
+        assert!(SETTINGS_HTML.contains("set_default_browser"));
+        assert!(SETTINGS_HTML.contains("pick_downloads_folder"));
+        assert!(CHROME_HTML.contains("btn-app-menu"));
+        assert!(CHROME_HTML.contains("app_menu"));
+        assert!(CHROME_HTML.contains("titlebar_context"));
         assert!(CHROME_HTML.contains("show_settings_popup"));
+        assert!(CHROME_HTML.contains("icon-volume"));
+        assert!(CHROME_HTML.contains("icon-volume-off"));
+        assert!(CHROME_HTML.contains("tab-audio-btn"));
+        assert!(CHROME_HTML.contains("toggle_mute_tab"));
+        assert!(!CHROME_HTML.contains("id=\"btn-downloads\""));
+        assert!(!CHROME_HTML.contains("id=\"btn-history\""));
+        assert!(!CHROME_HTML.contains("id=\"btn-incognito\""));
+        let addr_pos = CHROME_HTML.find("id=\"address-input\"").unwrap();
+        let bm_pos = CHROME_HTML.find("id=\"btn-bookmark\"").unwrap();
+        let tray_pos = CHROME_HTML.find("id=\"feature-tray\"").unwrap();
+        let shield_pos = CHROME_HTML.find("id=\"btn-shield\"").unwrap();
+        let yt_pos = CHROME_HTML.find("id=\"btn-yt-nonstop\"").unwrap();
+        let sleep_pos = CHROME_HTML.find("id=\"btn-sleep-all\"").unwrap();
+        let toggle_pos = CHROME_HTML.find("id=\"btn-tray-toggle\"").unwrap();
+        assert!(addr_pos < bm_pos);
+        assert!(tray_pos < shield_pos);
+        assert!(shield_pos < toggle_pos);
+        assert!(yt_pos < toggle_pos);
+        assert!(sleep_pos < toggle_pos);
         assert!(SETTINGS_POPUP_HTML.contains("__veloSetSettingsPopupState"));
         assert!(SETTINGS_POPUP_HTML.contains("resize_settings_popup"));
         assert!(SETTINGS_POPUP_HTML.contains("close_settings_popup"));
@@ -591,51 +1152,59 @@ mod tests {
         assert!(BOOKMARK_POPUP_HTML.contains("sort_tabs"));
         assert!(BOOKMARK_POPUP_HTML.contains("duplicate_tab"));
         assert!(BOOKMARK_POPUP_HTML.contains("Move to folder"));
+        assert!(BOOKMARK_POPUP_HTML.contains("app_menu"));
+        assert!(BOOKMARK_POPUP_HTML.contains("titlebar_context"));
+        assert!(BOOKMARK_POPUP_HTML.contains("page_context"));
+        assert!(BOOKMARK_POPUP_HTML.contains("qr_code"));
+        assert!(BOOKMARK_POPUP_HTML.contains("exec_page_context_command"));
+        assert!(BOOKMARK_POPUP_HTML.contains("take_screenshot"));
+        assert!(BOOKMARK_POPUP_HTML.contains("print_page"));
+        assert!(BOOKMARK_POPUP_HTML.contains("save_page_as"));
+        assert!(BOOKMARK_POPUP_HTML.contains("view_page_source"));
+        assert!(BOOKMARK_POPUP_HTML.contains("translate_page"));
+        assert!(BOOKMARK_POPUP_HTML.contains("bookmark_all_tabs"));
+        assert!(BOOKMARK_POPUP_HTML.contains("toggle_mute_tab"));
         assert!(!SETTINGS_HTML.contains("🕵️"));
         assert!(!SETTINGS_POPUP_HTML.contains("🕵️"));
+    }
 
-        assert!(CHROME_HTML.contains("btn-visual-search"));
-        assert!(CHROME_HTML.contains("start_visual_search"));
-        assert!(SETTINGS_HTML.contains("visual-search-provider-select"));
-        assert!(SETTINGS_HTML.contains("visual-search-hover-toggle"));
-        assert!(VISUAL_SEARCH_PANEL_HTML.contains("__veloSetVisualSearchHeader"));
-        assert!(VISUAL_SEARCH_PANEL_HTML.contains("visual_search_panel_ready"));
-        assert!(VISUAL_SEARCH_PANEL_HTML.contains("set_visual_search_provider"));
-        assert!(VISUAL_SEARCH_PANEL_HTML.contains("close_visual_search"));
-        assert!(VISUAL_SEARCH_EMPTY_HTML.contains("submit_crop"));
-        assert!(VISUAL_SEARCH_EMPTY_HTML.contains("submit_url"));
-        assert!(VISUAL_SEARCH_EMPTY_HTML.contains("pick_file"));
-        assert!(VISUAL_SEARCH_OVERLAY_HTML.contains("__veloSetCapture"));
-        assert!(VISUAL_SEARCH_OVERLAY_HTML.contains("submit_crop"));
-        for emoji in ["🛡️", "💤", "🕒", "🕵️", "🌐", "📌", "🔍", "🔒"] {
-            assert!(!VISUAL_SEARCH_PANEL_HTML.contains(emoji));
-            assert!(!VISUAL_SEARCH_EMPTY_HTML.contains(emoji));
-            assert!(!VISUAL_SEARCH_OVERLAY_HTML.contains(emoji));
-            assert!(!APP_MENU_POPUP_HTML.contains(emoji));
-        }
+    #[test]
+    fn test_chrome_sync_payload_includes_tab_audio_and_mute_state() {
+        let mut sm = TabStateMachine::new();
+        let tab_id = sm.active_tab_id();
+        sm.set_audio_state(tab_id, Some(true), Some(true));
+        let state = BrowserState::default();
 
-        for hook in [
-            "__veloSetAppMenuState",
-            "resize_app_menu_popup",
-            "close_app_menu_popup",
-            "new_window",
-            "new_incognito_window",
-            "zoom_in",
-            "zoom_out",
-            "toggle_fullscreen",
-            "print_page",
-            "translate_page",
-            "start_visual_search",
-            "open_find_bar",
-            "toggle_devtools",
-            "open_settings",
-            "window_close",
-        ] {
-            assert!(
-                APP_MENU_POPUP_HTML.contains(hook),
-                "APP_MENU_POPUP_HTML missing {hook}"
-            );
-        }
+        let payload = build_chrome_sync_payload(&sm, &state, false, &[], None, None);
+        assert_eq!(payload.tabs.len(), 1);
+        assert!(payload.tabs[0].audible);
+        assert!(payload.tabs[0].muted);
+    }
+
+    #[test]
+    fn test_chrome_sync_payload_restored_background_tabs_are_not_loading() {
+        let mut sm = TabStateMachine::new();
+        let pinned_id = sm.new_restored_tab("https://rust-lang.org/", "Rust", true, false);
+        let unpinned_id = sm.new_restored_tab("https://docs.rs/", "Docs", false, false);
+        let state = BrowserState::default();
+
+        let payload = build_chrome_sync_payload(&sm, &state, false, &[], None, None);
+        let pinned = payload.tabs.iter().find(|t| t.id == pinned_id).unwrap();
+        let unpinned = payload.tabs.iter().find(|t| t.id == unpinned_id).unwrap();
+        assert!(!pinned.hibernated);
+        assert!(!pinned.loading);
+        assert!(pinned.favicon_data_url.is_none());
+        assert!(unpinned.hibernated);
+        assert!(!unpinned.loading);
+        assert!(unpinned.favicon_data_url.is_none());
+    }
+
+    #[test]
+    fn test_generate_qr_svg_path_basic() {
+        let (size, path) = generate_qr_svg_path("https://example.com/").expect("qr generated");
+        assert!(size >= 21);
+        assert!(!path.is_empty());
+        assert!(generate_qr_svg_path("").is_none());
     }
 
     #[test]
@@ -657,5 +1226,301 @@ mod tests {
         let after_back = build_chrome_sync_payload(&sm, &state, false, &[], None, None);
         assert!(!after_back.active_can_go_back);
         assert!(after_back.active_can_go_forward);
+    }
+
+    #[test]
+    fn test_ui_sync_payload_history_includes_permissions_and_hides_incognito_history() {
+        let mut sm = TabStateMachine::new();
+        let tab_id = sm.active_tab_id();
+        sm.navigate_to_url(tab_id, HISTORY_URL);
+
+        let mut state = BrowserState::default();
+        state.record_history("https://example.com/", "Example", 1000);
+
+        let normal = build_ui_sync_payload(&sm, &state, false, &[], None, None);
+        assert!(!normal.default_permissions.is_empty());
+        assert_eq!(normal.history.len(), 1);
+
+        let incog = build_ui_sync_payload(&sm, &state, true, &[], None, None);
+        assert!(!incog.default_permissions.is_empty());
+        assert!(incog.history.is_empty());
+    }
+
+    #[test]
+    fn test_internal_touchpad_gesture_script_supports_swipe_navigation_safely() {
+        assert!(INTERNAL_TOUCHPAD_GESTURE_SCRIPT.contains("{ passive: true }"));
+        assert!(INTERNAL_TOUCHPAD_GESTURE_SCRIPT.contains("e.ctrlKey"));
+        assert!(INTERNAL_TOUCHPAD_GESTURE_SCRIPT.contains("'back' : 'forward'"));
+        assert!(INTERNAL_TOUCHPAD_GESTURE_SCRIPT.contains("kind: 'shortcut'"));
+        assert!(TAB_HOVER_POPUP_HTML.contains("__veloSetTabHoverState"));
+        assert!(TAB_HOVER_POPUP_HTML.contains("width: 200px;"));
+        assert!(TAB_HOVER_POPUP_HTML.contains("velo-hover-enter"));
+        assert!(!TAB_HOVER_POPUP_HTML.contains("tab-url"));
+        assert!(!TAB_HOVER_POPUP_HTML.contains("badges"));
+        assert!(!TAB_HOVER_POPUP_HTML.contains("blocked"));
+        assert!(TAB_HOVER_POPUP_HTML.contains("memory-row"));
+        assert!(TAB_HOVER_POPUP_HTML.contains("Memory usage:"));
+        assert!(TAB_HOVER_POPUP_HTML.contains("card.offsetHeight"));
+        assert!(!CHROME_HTML.contains("text-box: trim-both cap alphabetic;\n    pointer-events: none;"));
+        assert!(SETTINGS_HTML.contains("install_unpacked_extension"));
+        assert!(SETTINGS_HTML.contains("install_packed_extension"));
+        assert!(SETTINGS_HTML.contains("extensions-list"));
+        assert!(SETTINGS_HTML.contains("set_accent_color"));
+        assert!(SETTINGS_HTML.contains("set_search_engine"));
+        assert!(SETTINGS_HTML.contains("set_idle_hibernate_minutes"));
+        assert!(SETTINGS_HTML.contains("set_default_zoom_percent"));
+        assert!(SETTINGS_HTML.contains("set_strip_tracking_params"));
+        assert!(SETTINGS_HTML.contains("refresh_filter_lists"));
+        assert!(SETTINGS_HTML.contains("set_fingerprint_protection"));
+        assert!(SETTINGS_HTML.contains("set_theme"));
+        assert!(SETTINGS_HTML.contains("set_toolbar_layout"));
+        assert!(SETTINGS_HTML.contains("set_compact_tabs"));
+        assert!(SETTINGS_HTML.contains("set_minimal_url"));
+        assert!(SETTINGS_HTML.contains("set_shortcut_override"));
+        assert!(SETTINGS_HTML.contains("create_profile"));
+        assert!(SETTINGS_HTML.contains("sign_in_profile_google"));
+        assert!(CHROME_HTML.contains("profile_menu"));
+        assert!(BOOKMARK_POPUP_HTML.contains("switch_profile"));
+        assert!(SETTINGS_HTML.contains("role=\"switch\""));
+        assert!(!SETTINGS_HTML.contains("checkbox-pill"));
+        assert!(OMNIBOX_POPUP_HTML.contains("__veloSetOmniboxState"));
+        assert!(OMNIBOX_POPUP_HTML.contains("velo-omnibox-enter"));
+        assert!(OMNIBOX_POPUP_HTML.contains("__veloOmniboxKey"));
+    }
+
+    #[test]
+    fn test_ui_sync_payload_is_maximized_and_template_invariants() {
+        let sm = TabStateMachine::new();
+        let state = BrowserState::default();
+        let payload = build_chrome_sync_payload(&sm, &state, false, &[], None, None);
+        assert!(!payload.is_maximized);
+        assert!(payload.settings_section.is_none());
+        assert_eq!(payload.settings_section_seq, 0);
+
+        let mut json_val = serde_json::to_value(&payload).unwrap();
+        json_val.as_object_mut().unwrap().remove("is_maximized");
+        let deserialized: UiSyncPayload = serde_json::from_value(json_val).unwrap();
+        assert!(!deserialized.is_maximized);
+
+        assert!(!CHROME_HTML.contains("text-box: trim-both cap alphabetic"));
+        assert!(CHROME_HTML.contains("#icon-restore"));
+        assert!(CHROME_HTML.contains("Browser tools &amp; shield"));
+        assert!(BOOKMARK_POPUP_HTML.contains("width: max-content;"));
+        assert!(BOOKMARK_POPUP_HTML.contains("Browser tools"));
+        assert!(BOOKMARK_POPUP_HTML.contains("Manage extensions"));
+        assert!(SETTINGS_POPUP_HTML.contains(".btn:disabled"));
+        assert!(OMNIBOX_POPUP_HTML.contains("list.offsetHeight"));
+        assert!(!SETTINGS_HTML.contains("Default (Windows Downloads)"));
+        assert!(!SETTINGS_HTML.contains("`Ctrl+Shift+S`"));
+
+        for (name, html) in [
+            ("chrome", CHROME_HTML),
+            ("newtab", NEWTAB_HTML),
+            ("history", HISTORY_HTML),
+            ("downloads", DOWNLOADS_HTML),
+            ("settings", SETTINGS_HTML),
+            ("bookmark_popup", BOOKMARK_POPUP_HTML),
+            ("settings_popup", SETTINGS_POPUP_HTML),
+            ("omnibox_popup", OMNIBOX_POPUP_HTML),
+        ] {
+            assert!(
+                html.contains(":focus-visible"),
+                "{name} must define :focus-visible"
+            );
+        }
+        for (name, html) in [
+            ("newtab", NEWTAB_HTML),
+            ("history", HISTORY_HTML),
+            ("downloads", DOWNLOADS_HTML),
+            ("settings", SETTINGS_HTML),
+        ] {
+            assert!(
+                html.contains("name=\"viewport\""),
+                "{name} must include viewport meta"
+            );
+        }
+    }
+
+    #[test]
+    fn test_vpn_snapshot_from_config_and_ui_sync_payload_vpn_serialization() {
+        let mut state = BrowserState::default();
+        state.vpn.enabled = true;
+        state.vpn.active_server_id = "proton-local".to_string();
+        state.vpn.kill_switch = false;
+        state.vpn.doh_provider = crate::vpn::DohProvider::Custom;
+        state.vpn.doh_custom_url = Some("https://dns.example/dns-query".to_string());
+        state.vpn.netshield = crate::vpn::NetShieldMode::AdsTrackersMalware;
+        state.vpn.multihop_enabled = true;
+        state.vpn.entry_server_id = Some("tor-local".to_string());
+        state.vpn.port_override = Some(8443);
+        state.vpn.protocol_override = Some(crate::vpn::VpnProtocol::Https);
+        state.vpn.auto_optimize_route = false;
+
+        let snap = vpn_snapshot_from_config(&state.vpn, Some("bind failed".to_string()));
+        assert!(snap.enabled);
+        assert_eq!(snap.active_server_id, "proton-local");
+        assert_eq!(snap.active_server_name, "ProtonVPN / WireGuard (Local)");
+        assert!(!snap.kill_switch);
+        assert_eq!(snap.doh_provider, crate::vpn::DohProvider::Custom);
+        assert_eq!(
+            snap.doh_custom_url.as_deref(),
+            Some("https://dns.example/dns-query")
+        );
+        assert_eq!(snap.netshield, crate::vpn::NetShieldMode::AdsTrackersMalware);
+        assert!(snap.multihop_enabled);
+        assert_eq!(snap.entry_server_id.as_deref(), Some("tor-local"));
+        assert_eq!(snap.port_override, Some(8443));
+        assert_eq!(snap.protocol_override, Some(crate::vpn::VpnProtocol::Https));
+        assert!(!snap.auto_optimize_route);
+        assert_eq!(snap.last_error.as_deref(), Some("bind failed"));
+        assert!(snap
+            .server_metrics
+            .get("proton-local")
+            .is_some_and(|m| m.secure_core_entry && m.country_code == "CH"));
+
+        let sm = TabStateMachine::new();
+        let mut payload = build_ui_sync_payload(&sm, &state, false, &[], None, None);
+        assert!(payload.vpn.enabled);
+        assert_eq!(payload.vpn.netshield, crate::vpn::NetShieldMode::AdsTrackersMalware);
+        assert_eq!(payload.vpn.port_override, Some(8443));
+
+        payload.settings_section = Some("vpn".to_string());
+        payload.settings_section_seq = 1;
+        payload.vpn.netshield_ads_blocked = 3;
+        payload.vpn.netshield_trackers_blocked = 2;
+        payload.vpn.netshield_malware_blocked = 1;
+
+        let json_val = serde_json::to_value(&payload).unwrap();
+        assert_eq!(json_val["settings_section"], "vpn");
+        assert_eq!(json_val["settings_section_seq"], 1);
+        assert_eq!(json_val["vpn"]["netshield"], "ads_trackers_malware");
+        assert_eq!(json_val["vpn"]["netshield_ads_blocked"], 3);
+        assert_eq!(json_val["vpn"]["netshield_trackers_blocked"], 2);
+        assert_eq!(json_val["vpn"]["netshield_malware_blocked"], 1);
+        assert_eq!(json_val["vpn"]["multihop_enabled"], true);
+        assert_eq!(json_val["vpn"]["entry_server_id"], "tor-local");
+        assert_eq!(json_val["vpn"]["port_override"], 8443);
+        assert_eq!(json_val["vpn"]["protocol_override"], "https");
+        assert_eq!(json_val["vpn"]["auto_optimize_route"], false);
+
+        let mut cfg_with_pw = crate::vpn::VpnConfig::default();
+        cfg_with_pw.servers.push(crate::vpn::VpnServer {
+            id: "pw-test".to_string(),
+            name: "PW Test".to_string(),
+            country: "US".to_string(),
+            protocol: crate::vpn::VpnProtocol::Socks5,
+            host: "127.0.0.1".to_string(),
+            port: 1080,
+            username: Some("user".to_string()),
+            password: Some("supersecret".to_string()),
+            builtin: false,
+        });
+        let redacted_snap = vpn_snapshot_from_config(&cfg_with_pw, None);
+        assert!(redacted_snap
+            .servers
+            .iter()
+            .all(|s| s.password.is_none()));
+    }
+
+    #[test]
+    fn incognito_sync_payload_scrubs_credentials_and_origin_lists() {
+        let mut sm = TabStateMachine::new();
+        let tab_id = sm.active_tab_id();
+        let _ = sm.navigate_to_url(tab_id, SETTINGS_URL);
+
+        let mut state = BrowserState::default();
+        state.credentials.push(crate::storage::SavedCredential {
+            id: 1,
+            origin: "https://bank.example".to_string(),
+            username: "alice".to_string(),
+            password_enc: "enc".to_string(),
+            created_at: 100,
+            updated_at: 100,
+        });
+        state.site_permissions.push(crate::storage::SitePermissionRule {
+            origin: "https://bank.example".to_string(),
+            kind: crate::storage::SitePermissionKind::Camera,
+            decision: crate::storage::PermissionDecision::Allow,
+            updated_at_unix: 100,
+        });
+        state
+            .force_dark_excluded_hosts
+            .insert("bank.example".to_string());
+
+        let normal_payload = build_ui_sync_payload(&sm, &state, false, &[], None, None);
+        assert_eq!(normal_payload.credentials.len(), 1);
+        assert_eq!(normal_payload.site_permissions.len(), 1);
+        assert_eq!(normal_payload.force_dark_excluded_hosts.len(), 1);
+
+        let incog_payload = build_ui_sync_payload(&sm, &state, true, &[], None, None);
+        assert!(incog_payload.credentials.is_empty());
+        assert_eq!(incog_payload.active_origin_cred_count, 0);
+        assert!(incog_payload.site_permissions.is_empty());
+        assert!(incog_payload.force_dark_excluded_hosts.is_empty());
+    }
+
+    #[test]
+    fn download_metrics_and_qr_bounds_edge_cases() {
+        assert_eq!(compute_download_percent(0, -1), None);
+        assert_eq!(compute_download_percent(100, 0), None);
+        assert_eq!(compute_download_percent(500, 100), Some(100));
+        assert_eq!(compute_eta_seconds(50, 100, 0), None);
+        assert_eq!(compute_eta_seconds(100, 100, 50), None);
+        assert_eq!(compute_eta_seconds(99, 100, 50), Some(1));
+        assert!(generate_qr_svg_path("").is_none());
+        assert!(generate_qr_svg_path("   \t\n").is_none());
+        let huge = "a".repeat(2049);
+        assert!(generate_qr_svg_path(&huge).is_none());
+        let (size, d) = generate_qr_svg_path("https://example.com").expect("qr path");
+        assert!(size > 0);
+        assert!(!d.is_empty());
+    }
+
+    #[test]
+    fn bookmarks_html_matches_rust_serde_and_ipc_contracts() {
+        assert!(BOOKMARKS_HTML.contains("n.kind === 'folder'"));
+        assert!(BOOKMARKS_HTML.contains("n.kind === 'link'"));
+        assert!(!BOOKMARKS_HTML.contains("n.type === 'folder'"));
+        assert!(!BOOKMARKS_HTML.contains("n.type === 'url'"));
+        assert!(BOOKMARKS_HTML.contains("kind: 'navigate', input:"));
+    }
+
+    #[test]
+    fn collect_recent_tabs_prioritizes_closed_dedupes_and_respects_incognito() {
+        let mut sm = TabStateMachine::new();
+        let t1 = sm.new_tab("https://www.rust-lang.org/");
+        sm.update_tab_meta(t1, Some("Rust Programming Language".to_string()), None);
+        let t2 = sm.new_tab("https://docs.rs/");
+        sm.update_tab_meta(t2, Some("Docs.rs".to_string()), None);
+        sm.close_tab(t1);
+        sm.close_tab(t2);
+
+        let mut state = BrowserState::default();
+        assert!(state.show_newtab_recent_tabs);
+        state.record_history("https://docs.rs/", "Docs.rs", 200);
+        state.record_history("https://github.com/", "GitHub", 100);
+
+        let normal = collect_recent_tabs(&sm, &state, false, 6);
+        assert_eq!(normal.len(), 3);
+        assert_eq!(normal[0].url, "https://docs.rs/");
+        assert_eq!(normal[0].title, "Docs.rs");
+        assert_eq!(normal[0].host, "docs.rs");
+        assert_eq!(normal[1].url, "https://www.rust-lang.org/");
+        assert_eq!(normal[1].host, "rust-lang.org");
+        assert_eq!(normal[2].url, "https://github.com/");
+
+        // Incognito only shows session-closed tabs and never leaks normal state.history
+        let incog = collect_recent_tabs(&sm, &state, true, 6);
+        assert_eq!(incog.len(), 2);
+        assert!(incog.iter().all(|item| item.url != "https://github.com/"));
+
+        // Turning off show_newtab_recent_tabs clears payload.recent_tabs and resets cleanly
+        state.show_newtab_recent_tabs = false;
+        let hidden_payload = build_ui_sync_payload(&sm, &state, false, &[], None, None);
+        assert!(!hidden_payload.show_newtab_recent_tabs);
+        assert!(hidden_payload.recent_tabs.is_empty());
+
+        state.reset_preferences_to_defaults();
+        assert!(state.show_newtab_recent_tabs);
     }
 }

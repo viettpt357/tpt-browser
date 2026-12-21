@@ -2,11 +2,13 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Downloads — TPT</title>
 <style>
   :root {
     --bg: #0b0f17;
     --card: #131a27;
+    --input-bg: #0e1420;
     --border: #233047;
     --text: #e5ecf6;
     --muted: #8a99b5;
@@ -15,6 +17,17 @@
     --warn: #f59e0b;
     --danger: #ef4444;
   }
+  :root[data-theme="midnight"] { --bg: #07080b; --card: #101218; --input-bg: #0b0d11; --border: #222632; }
+  :root[data-theme="nord"] { --bg: #1b2029; --card: #2e3440; --input-bg: #222731; --border: #434c5e; --text: #eceff4; --muted: #b8c2d1; }
+  :root[data-theme="catppuccin"] { --bg: #141421; --card: #1e1e2e; --input-bg: #14141f; --border: #45475a; --text: #cdd6f4; --muted: #a6adc8; }
+  :root[data-theme="light"] { --bg: #f3f5f8; --card: #ffffff; --input-bg: #eef1f6; --border: #d5dce6; --text: #1a1d24; --muted: #525866; }
+  :root[data-theme="light"] body { background: #f3f5f8; }
+  :root[data-theme="light"] .btn { color: var(--text); border-color: var(--border); background: #eef1f6; }
+  :root[data-theme="light"] .btn:hover { background: #e2e8f0; }
+  :root[data-theme="light"] .btn.danger { color: #b91c1c; border-color: rgba(220, 38, 38, 0.35); background: rgba(220, 38, 38, 0.08); }
+  :root[data-theme="light"] .filter-tab.active { color: #0369a1; background: rgba(2, 132, 199, 0.12); border-color: rgba(2, 132, 199, 0.35); }
+  :root[data-theme="light"] .link-btn { color: #0369a1; }
+  :root[data-theme="light"] .dl-meta.error { color: #b91c1c; }
   * {
     box-sizing: border-box;
     margin: 0;
@@ -28,7 +41,7 @@
     display: flex;
     flex-direction: column;
     align-items: center;
-    padding: 40px 24px 64px;
+    padding: 36px 24px 64px;
   }
   body.incognito {
     background: radial-gradient(circle at top, #1f1733 0%, #0b0a12 65%);
@@ -75,13 +88,13 @@
     margin-bottom: 16px;
     background: var(--card);
     border: 1px solid var(--border);
-    border-radius: 12px;
+    border-radius: 14px;
     padding: 12px 14px;
   }
   .search-input {
     flex: 1;
-    min-width: 200px;
-    background: #0e1420;
+    min-width: min(200px, 100%);
+    background: var(--input-bg);
     border: 1px solid var(--border);
     color: var(--text);
     border-radius: 8px;
@@ -91,6 +104,14 @@
   }
   .search-input:focus {
     border-color: var(--accent);
+  }
+  .btn:focus-visible,
+  .filter-tab:focus-visible,
+  .link-btn:focus-visible,
+  .dl-action-btn:focus-visible,
+  .search-input:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
   }
   .btn {
     background: rgba(56, 189, 248, 0.12);
@@ -162,11 +183,11 @@
   }
   .filter-count {
     font-size: 11px;
-    opacity: 0.8;
   }
   .save-dir-bar {
     display: flex;
     align-items: center;
+    flex-wrap: wrap;
     gap: 8px;
     font-size: 12px;
     color: var(--muted);
@@ -175,7 +196,9 @@
   }
   .save-dir-path {
     color: var(--text);
-    max-width: 280px;
+    min-width: 0;
+    flex: 0 1 auto;
+    max-width: min(280px, 100%);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -185,9 +208,12 @@
     border: 1px solid var(--border);
     color: #bae6fd;
     border-radius: 6px;
-    padding: 3px 8px;
+    min-height: 26px;
+    padding: 4px 9px;
     font-size: 11.5px;
     font-weight: 500;
+    display: inline-flex;
+    align-items: center;
     cursor: pointer;
   }
   .link-btn:hover {
@@ -200,7 +226,7 @@
   .downloads-card {
     background: var(--card);
     border: 1px solid var(--border);
-    border-radius: 12px;
+    border-radius: 14px;
     padding: 10px;
     display: flex;
     flex-direction: column;
@@ -214,6 +240,7 @@
     border-radius: 10px;
     background: rgba(255, 255, 255, 0.025);
     border: 1px solid rgba(255, 255, 255, 0.05);
+    min-width: 0;
   }
   .dl-item:hover {
     background: rgba(255, 255, 255, 0.045);
@@ -350,6 +377,30 @@
     flex-shrink: 0;
     pointer-events: none;
   }
+  @media (max-width: 560px) {
+    .dl-item {
+      flex-wrap: wrap;
+    }
+    .dl-main {
+      flex-basis: calc(100% - 48px);
+      min-width: 0;
+    }
+    .dl-actions {
+      width: 100%;
+      justify-content: flex-end;
+      flex-wrap: wrap;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .dl-progress-bar {
+      transition: none;
+    }
+    .dl-progress-bar.indeterminate {
+      animation: none;
+      width: 100%;
+      opacity: 0.6;
+    }
+  }
 </style>
 </head>
 <body>
@@ -366,10 +417,10 @@
 
   <div class="container">
     <div class="page-header">
-      <div class="page-title">
-        <svg class="ui-svg" width="22" height="22" aria-hidden="true"><use href="#icon-downloads"/></svg>
+      <h1 class="page-title">
+        <svg class="ui-svg" width="24" height="24" style="color:#38bdf8" aria-hidden="true"><use href="#icon-downloads"/></svg>
         <span>Downloads</span>
-      </div>
+      </h1>
     </div>
 
     <div class="incognito-note" id="dl-incognito-note">
@@ -378,7 +429,7 @@
     </div>
 
     <div class="controls">
-      <input class="search-input" id="dl-filter" type="text" placeholder="Search downloads by file name or source URL..." autofocus />
+      <input class="search-input" id="dl-filter" type="text" placeholder="Search downloads by file name or source URL..." aria-label="Search downloads by file name or source URL" autofocus />
       <button class="btn subtle" id="dl-open-folder-btn">
         <svg class="ui-svg" width="14" height="14" aria-hidden="true"><use href="#icon-folder"/></svg>
         <span>Open Folder</span>
@@ -387,11 +438,11 @@
     </div>
 
     <div class="subbar">
-      <div class="filter-tabs" id="dl-filter-tabs">
-        <button class="filter-tab active" data-filter="all">All <span class="filter-count" id="cnt-all">0</span></button>
-        <button class="filter-tab" data-filter="active">Active <span class="filter-count" id="cnt-active">0</span></button>
-        <button class="filter-tab" data-filter="completed">Completed <span class="filter-count" id="cnt-completed">0</span></button>
-        <button class="filter-tab" data-filter="interrupted">Interrupted <span class="filter-count" id="cnt-interrupted">0</span></button>
+      <div class="filter-tabs" id="dl-filter-tabs" role="tablist" aria-label="Filter downloads">
+        <button class="filter-tab active" type="button" role="tab" aria-selected="true" data-filter="all">All <span class="filter-count" id="cnt-all">0</span></button>
+        <button class="filter-tab" type="button" role="tab" aria-selected="false" data-filter="active">Active <span class="filter-count" id="cnt-active">0</span></button>
+        <button class="filter-tab" type="button" role="tab" aria-selected="false" data-filter="completed">Completed <span class="filter-count" id="cnt-completed">0</span></button>
+        <button class="filter-tab" type="button" role="tab" aria-selected="false" data-filter="interrupted">Interrupted <span class="filter-count" id="cnt-interrupted">0</span></button>
       </div>
       <div class="save-dir-bar">
         <span>Save to:</span>
@@ -545,7 +596,7 @@
     });
 
     const sig = `${activeFilter}:${q}::` + filtered
-      .map((d) => `${d.id}|${d.state}|${d.can_resume ? 1 : 0}|${d.file_exists !== false ? 1 : 0}|${d.error || ''}`)
+      .map((d) => `${d.id}|${d.state}|${d.can_resume ? 1 : 0}|${d.file_exists !== false ? 1 : 0}|${d.error || ''}|${d.filename || ''}|${d.url || ''}`)
       .join(';');
 
     // Update live progress/speed/ETA in place when row structure & actions have not changed
@@ -555,7 +606,10 @@
         if (!row) continue;
         const meta = computeMetaText(dl);
         const metaEl = row.querySelector('.dl-meta');
-        if (metaEl) metaEl.textContent = meta.text;
+        if (metaEl) {
+          metaEl.textContent = meta.text;
+          metaEl.className = 'dl-meta' + (meta.isError ? ' error' : '');
+        }
         const bar = row.querySelector('.dl-progress-bar');
         if (bar) {
           bar.className = 'dl-progress-bar' + (dl.state === 'paused' ? ' paused' : '');
@@ -663,7 +717,8 @@
         actions.appendChild(makeBtn('Remove from list', 'icon-close', () => postIpc({ kind: 'remove_download', id: dl.id }), 'danger', true));
       } else {
         if (isHttpUrl(dl.url)) {
-          actions.appendChild(makeBtn('Retry', 'icon-reload', () => postIpc({ kind: 'navigate', input: dl.url })));
+          actions.appendChild(makeBtn('Retry', 'icon-reload', () => postIpc({ kind: 'open_background_tab', url: dl.url })));
+          actions.appendChild(makeBtn('Copy link', 'icon-link', () => postIpc({ kind: 'copy_text', text: dl.url }), '', true));
         }
         actions.appendChild(makeBtn('Remove from list', 'icon-close', () => postIpc({ kind: 'remove_download', id: dl.id }), 'danger', true));
       }
@@ -674,14 +729,35 @@
   }
 
   document.getElementById('dl-filter').addEventListener('input', renderDownloads);
-  document.getElementById('dl-filter-tabs').addEventListener('click', (e) => {
-    const btn = e.target.closest('.filter-tab');
+  const filterTabsEl = document.getElementById('dl-filter-tabs');
+  function selectFilterTab(btn) {
     if (!btn) return;
     activeFilter = btn.dataset.filter || 'all';
     document.querySelectorAll('.filter-tab').forEach((el) => {
-      el.classList.toggle('active', el === btn);
+      const isAct = el === btn;
+      el.classList.toggle('active', isAct);
+      el.setAttribute('aria-selected', String(isAct));
     });
     renderDownloads();
+  }
+  filterTabsEl.addEventListener('click', (e) => {
+    selectFilterTab(e.target.closest('.filter-tab'));
+  });
+  filterTabsEl.addEventListener('keydown', (e) => {
+    const tabs = Array.from(filterTabsEl.querySelectorAll('.filter-tab'));
+    const cur = document.activeElement;
+    const idx = tabs.indexOf(cur);
+    if (idx === -1) return;
+    let next = null;
+    if (e.key === 'ArrowRight') next = (idx + 1) % tabs.length;
+    else if (e.key === 'ArrowLeft') next = (idx - 1 + tabs.length) % tabs.length;
+    else if (e.key === 'Home') next = 0;
+    else if (e.key === 'End') next = tabs.length - 1;
+    if (next !== null) {
+      e.preventDefault();
+      selectFilterTab(tabs[next]);
+      tabs[next].focus();
+    }
   });
   document.getElementById('dl-open-folder-btn').addEventListener('click', () => {
     postIpc({ kind: 'open_downloads_folder' });
@@ -699,6 +775,12 @@
   window.__veloUpdateNewTab = function(state) {
     if (!state) return;
     document.body.classList.toggle('incognito', Boolean(state.is_incognito));
+    document.documentElement.dataset.theme = (!state.is_incognito && state.theme) ? state.theme : 'default';
+    if (!state.is_incognito && typeof state.accent_hex === 'string' && /^#[0-9a-fA-F]{6}$/.test(state.accent_hex)) {
+      document.documentElement.style.setProperty('--accent', state.accent_hex);
+    } else if (state.is_incognito) {
+      document.documentElement.style.setProperty('--accent', '#a78bfa');
+    }
     const saveDirEl = document.getElementById('dl-save-dir');
     const resetBtn = document.getElementById('dl-reset-dir-btn');
     if (saveDirEl) {
@@ -706,7 +788,7 @@
       saveDirEl.title = state.download_dir || 'Default Windows Downloads folder';
     }
     if (resetBtn) {
-      resetBtn.style.display = state.download_dir && !state.is_incognito ? 'inline-block' : 'none';
+      resetBtn.style.display = state.download_dir && !state.is_incognito ? 'inline-flex' : 'none';
     }
     latestDownloads = state.downloads || [];
     renderDownloads();

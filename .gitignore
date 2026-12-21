@@ -1,6 +1,5 @@
 /target
 /.superpowers
-Cargo.lock
 *.pdb
 *.log
 /tpt-browser.exe
@@ -8,3 +7,6 @@ Cargo.lock
 /dist
 /installer
 *.WebView2/
+/.agents/
+/graphify-out/
+**/__pycache__/

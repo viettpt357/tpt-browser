@@ -4,6 +4,80 @@
 <meta charset="UTF-8">
 <title>Bookmarks Menu</title>
 <style>
+  :root {
+    --bg: #232429;
+    --surface: #17181c;
+    --text: #f2f3f5;
+    --text-item: #e8eaed;
+    --text-muted: #9ca3af;
+    --border: rgba(255, 255, 255, 0.09);
+    --hover-bg: rgba(255, 255, 255, 0.09);
+    --accent: #38bdf8;
+  }
+  :root[data-theme="light"] {
+    --bg: #f8fafc;
+    --surface: #ffffff;
+    --text: #1a1d24;
+    --text-item: #1e293b;
+    --text-muted: #525866;
+    --border: rgba(15, 23, 42, 0.12);
+    --hover-bg: rgba(15, 23, 42, 0.07);
+  }
+  :root[data-theme="nord"] {
+    --bg: #2e3440;
+    --surface: #272c36;
+    --text: #eceff4;
+    --text-item: #e5e9f0;
+    --text-muted: #9aa7bd;
+    --border: #434c5e;
+    --hover-bg: rgba(236, 239, 244, 0.09);
+  }
+  :root[data-theme="midnight"] {
+    --bg: #12151f;
+    --surface: #0d1018;
+    --text: #eef2ff;
+    --text-item: #e0e7ff;
+    --text-muted: #8b95ad;
+    --border: #252b3b;
+    --hover-bg: rgba(255, 255, 255, 0.08);
+  }
+  :root[data-theme="catppuccin"] {
+    --bg: #1e1e2e;
+    --surface: #181825;
+    --text: #cdd6f4;
+    --text-item: #cdd6f4;
+    --text-muted: #a6adc8;
+    --border: #45475a;
+    --hover-bg: rgba(205, 214, 244, 0.09);
+  }
+  :root[data-theme="light"] .card:not(.vpn-menu-card) .menu-item {
+    color: var(--text-item);
+  }
+  :root[data-theme="light"] .card:not(.vpn-menu-card) .menu-item:hover:not(:disabled),
+  :root[data-theme="light"] .folder-row:hover {
+    background: var(--hover-bg);
+  }
+  :root[data-theme="light"] .card:not(.vpn-menu-card) .menu-sep {
+    background: var(--border);
+  }
+  :root[data-theme="light"] .btn,
+  :root[data-theme="light"] .pw-btn-ghost,
+  :root[data-theme="light"] .vol-mute-btn {
+    border-color: var(--border);
+    background: rgba(15, 23, 42, 0.05);
+    color: var(--text);
+  }
+  :root[data-theme="light"] .pw-input,
+  :root[data-theme="light"] .form-field input {
+    border-color: var(--border);
+    background: var(--surface);
+    color: var(--text);
+  }
+  body.incognito {
+    --bg: #1e172c;
+    --surface: #171224;
+    --accent: #a78bfa;
+  }
   * {
     box-sizing: border-box;
     margin: 0;
@@ -12,19 +86,1014 @@
     font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
   }
   html, body {
-    background: #232429;
-    color: #f2f3f5;
+    background: var(--bg);
+    color: var(--text);
     overflow: hidden;
     padding: 0;
   }
   .popup-shell {
     display: inline-block;
+    width: max-content;
   }
   .card {
-    background: #232429;
+    background: var(--bg);
     padding: 5px 0;
     min-width: 252px;
     max-width: 310px;
+    max-height: min(670px, 100vh);
+    overflow-y: auto;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(255, 255, 255, 0.22) transparent;
+  }
+  .card.app-menu-card {
+    min-width: 306px;
+    max-width: 324px;
+  }
+  .card.vpn-menu-card {
+    width: 396px;
+    min-width: 396px;
+    max-width: 396px;
+    overflow-x: hidden;
+    padding: 0 0 8px;
+    background: #1b1b22;
+    color: #f3f4f6;
+    --border: rgba(255, 255, 255, 0.08);
+    --surface: rgba(255, 255, 255, 0.06);
+    --accent: #22e59f;
+  }
+  #vpn-menu-root {
+    width: 100%;
+    overflow-x: hidden;
+  }
+  .vpn-menu-card .menu-sep {
+    background: rgba(255, 255, 255, 0.07);
+    margin: 6px 14px;
+  }
+  .vpn-menu-card .menu-item {
+    color: #e5e7eb;
+    border-radius: 8px;
+    width: calc(100% - 16px);
+    margin: 1px 8px;
+    padding: 0 10px;
+  }
+  .vpn-menu-card .menu-item:hover:not(:disabled) {
+    background: rgba(255, 255, 255, 0.07);
+    color: #ffffff;
+  }
+  .vpn-hero {
+    padding: 18px 16px 14px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    gap: 10px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.04) 0%, rgba(27, 27, 34, 0) 100%);
+    transition: background 0.2s ease;
+  }
+  .vpn-hero.is-connected {
+    background: linear-gradient(180deg, rgba(22, 152, 118, 0.34) 0%, rgba(22, 110, 92, 0.14) 55%, rgba(27, 27, 34, 0) 100%);
+  }
+  .vpn-hero.is-doh {
+    background: linear-gradient(180deg, rgba(24, 134, 168, 0.3) 0%, rgba(24, 92, 118, 0.12) 55%, rgba(27, 27, 34, 0) 100%);
+  }
+  .vpn-hero.is-error {
+    background: linear-gradient(180deg, rgba(220, 38, 38, 0.3) 0%, rgba(127, 29, 29, 0.12) 55%, rgba(27, 27, 34, 0) 100%);
+  }
+  .vpn-status-bar {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    gap: 8px;
+  }
+  .vpn-status-left {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+  .vpn-hero-badge {
+    width: 24px;
+    height: 24px;
+    border-radius: 6px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: rgba(255, 255, 255, 0.08);
+    color: #9ca3af;
+    flex: none;
+  }
+  .vpn-hero.is-connected .vpn-hero-badge {
+    background: rgba(34, 229, 159, 0.16);
+    color: #22e59f;
+  }
+  .vpn-hero.is-doh .vpn-hero-badge {
+    background: rgba(56, 189, 248, 0.16);
+    color: #38bdf8;
+  }
+  .vpn-hero.is-error .vpn-hero-badge {
+    background: rgba(239, 68, 68, 0.2);
+    color: #f87171;
+  }
+  .vpn-hero-title {
+    font-size: 13.5px;
+    font-weight: 700;
+    letter-spacing: -0.01em;
+    color: #ffffff;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .vpn-session-timer {
+    font-size: 11.5px;
+    color: #9ca3af;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .vpn-hero-sub {
+    display: block;
+    font-size: 11.5px;
+    color: #9ca3af;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 100%;
+  }
+  .vpn-metrics-grid {
+    display: grid;
+    grid-template-columns: 1.15fr 0.85fr;
+    gap: 8px;
+    align-items: stretch;
+  }
+  .vpn-metric-col {
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 7px;
+    min-width: 0;
+  }
+  .vpn-metric-lbl {
+    font-size: 10.5px;
+    color: #9ca3af;
+    line-height: 1.2;
+  }
+  .vpn-metric-val {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: #ffffff;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-variant-numeric: tabular-nums;
+  }
+  .vpn-load-card {
+    background: rgba(255, 255, 255, 0.055);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 9px;
+    padding: 7px 9px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .vpn-load-row {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+  }
+  .vpn-load-bar {
+    flex: 1;
+    height: 4px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.14);
+    overflow: hidden;
+  }
+  .vpn-load-fill {
+    height: 100%;
+    border-radius: 999px;
+    background: #22e59f;
+    width: 10%;
+    transition: width 0.2s ease, background 0.2s ease;
+  }
+  .vpn-spark-box {
+    background: rgba(0, 0, 0, 0.22);
+    border: 1px solid rgba(255, 255, 255, 0.06);
+    border-radius: 9px;
+    padding: 7px 9px 5px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .vpn-spark-hdr {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 10.5px;
+    color: #9ca3af;
+    font-variant-numeric: tabular-nums;
+  }
+  .vpn-spark-rates {
+    display: inline-flex;
+    align-items: center;
+    gap: 9px;
+    font-weight: 600;
+  }
+  .vpn-rate-dn { color: #22e59f; }
+  .vpn-rate-up { color: #e85d75; }
+  .vpn-spark-svg {
+    width: 100%;
+    height: 34px;
+    display: block;
+  }
+  .vpn-header-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  #vpn-menu-toggle-btn {
+    width: 112px;
+    height: 112px;
+    border-radius: 50%;
+    padding: 0;
+    margin: 2px 0;
+    display: inline-flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    border: 2px solid rgba(255, 255, 255, 0.14);
+    cursor: pointer;
+    transition: transform 0.16s ease, box-shadow 0.2s ease, background 0.2s ease, border-color 0.2s ease, color 0.15s ease;
+  }
+  #vpn-menu-toggle-btn:hover {
+    transform: scale(1.035);
+  }
+  #vpn-menu-toggle-btn:active {
+    transform: scale(0.97);
+  }
+  .vpn-power-icon {
+    width: 28px;
+    height: 28px;
+    display: block;
+  }
+  .vpn-power-label {
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.01em;
+    line-height: 1;
+  }
+  #vpn-menu-toggle-btn.vpn-cta-connect {
+    background: radial-gradient(circle at 50% 35%, rgba(34, 229, 159, 0.2), rgba(16, 44, 38, 0.92));
+    border-color: #22e59f;
+    color: #e8fff6;
+    box-shadow: 0 0 0 6px rgba(34, 229, 159, 0.08), 0 8px 20px rgba(0, 0, 0, 0.45);
+  }
+  #vpn-menu-toggle-btn.vpn-cta-connect:hover {
+    background: radial-gradient(circle at 50% 35%, rgba(34, 229, 159, 0.32), rgba(20, 62, 52, 0.96));
+    box-shadow: 0 0 0 8px rgba(34, 229, 159, 0.14), 0 10px 24px rgba(16, 185, 129, 0.25);
+  }
+  #vpn-menu-toggle-btn.vpn-cta-disconnect {
+    background: radial-gradient(circle at 50% 30%, #27efb0, #129472);
+    border-color: #5ef5c3;
+    color: #062119;
+    box-shadow: 0 0 0 6px rgba(34, 229, 159, 0.14), 0 8px 24px rgba(16, 185, 129, 0.35);
+  }
+  #vpn-menu-toggle-btn.vpn-cta-disconnect:hover {
+    background: radial-gradient(circle at 50% 30%, rgba(239, 68, 68, 0.85), rgba(153, 27, 27, 0.92));
+    border-color: #f87171;
+    color: #ffffff;
+    box-shadow: 0 0 0 6px rgba(239, 68, 68, 0.16), 0 8px 24px rgba(239, 68, 68, 0.28);
+  }
+  #vpn-menu-toggle-btn.vpn-cta-doh {
+    background: radial-gradient(circle at 50% 30%, #38bdf8, #0369a1);
+    border-color: #7dd3fc;
+    color: #041d2c;
+    box-shadow: 0 0 0 6px rgba(56, 189, 248, 0.14), 0 8px 24px rgba(14, 165, 233, 0.32);
+  }
+  #vpn-menu-toggle-btn.vpn-cta-doh:hover {
+    background: radial-gradient(circle at 50% 30%, rgba(239, 68, 68, 0.85), rgba(153, 27, 27, 0.92));
+    border-color: #f87171;
+    color: #ffffff;
+  }
+  #vpn-menu-toggle-btn.vpn-cta-error {
+    background: radial-gradient(circle at 50% 30%, rgba(239, 68, 68, 0.35), rgba(88, 22, 22, 0.92));
+    border-color: #ef4444;
+    color: #fecaca;
+    box-shadow: 0 0 0 6px rgba(239, 68, 68, 0.14), 0 8px 20px rgba(239, 68, 68, 0.22);
+  }
+  #vpn-menu-more-btn {
+    width: 100%;
+    padding: 9px 14px;
+    border: none;
+    border-top: 1px solid rgba(255, 255, 255, 0.06);
+    background: rgba(255, 255, 255, 0.025);
+    color: #cbd5e1;
+    font-size: 11.5px;
+    font-weight: 600;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    cursor: pointer;
+    transition: background 0.14s ease, color 0.14s ease;
+  }
+  #vpn-menu-more-btn:hover {
+    background: rgba(255, 255, 255, 0.06);
+    color: #ffffff;
+  }
+  .vpn-more-chevron {
+    transition: transform 0.18s ease;
+    font-size: 12px;
+    opacity: 0.75;
+  }
+  #vpn-menu-more-btn[aria-expanded="true"] .vpn-more-chevron {
+    transform: rotate(180deg);
+  }
+  #vpn-menu-more-panel {
+    display: none;
+    border-top: 1px solid rgba(255, 255, 255, 0.06);
+  }
+  #vpn-menu-more-panel.is-open {
+    display: block;
+  }
+  #vpn-menu-advanced-btn {
+    margin-top: 2px;
+    color: #9ca3af;
+    font-size: 12px;
+  }
+  #vpn-menu-advanced-btn[aria-expanded="true"] .vpn-more-chevron {
+    transform: rotate(180deg);
+  }
+  #vpn-menu-advanced-panel {
+    display: none;
+  }
+  #vpn-menu-advanced-panel.is-open {
+    display: block;
+  }
+  .vpn-flag-svg {
+    width: 24px;
+    height: 16px;
+    border-radius: 4px;
+    flex-shrink: 0;
+    box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.14);
+    display: inline-block;
+    vertical-align: middle;
+    overflow: hidden;
+  }
+  .vpn-countries-hdr {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 6px 14px 4px;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: #9ca3af;
+  }
+  .vpn-fastest-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: calc(100% - 16px);
+    margin: 2px 8px 4px;
+    padding: 7px 10px;
+    border-radius: 8px;
+    border: none;
+    background: transparent;
+    color: #e5e7eb;
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+    text-align: left;
+    transition: background 0.12s ease;
+  }
+  .vpn-fastest-row:hover {
+    background: rgba(255, 255, 255, 0.08);
+    color: #ffffff;
+  }
+  .vpn-fastest-badge {
+    width: 24px;
+    height: 16px;
+    border-radius: 4px;
+    background: #1ea885;
+    color: #062119;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+  }
+  .vpn-country-group {
+    width: 100%;
+  }
+  .vpn-country-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: calc(100% - 16px);
+    margin: 1px 8px;
+    padding: 6px 8px 6px 10px;
+    border-radius: 8px;
+    cursor: pointer;
+    transition: background 0.12s ease;
+  }
+  .vpn-country-row:hover,
+  .vpn-country-row.is-active {
+    background: rgba(255, 255, 255, 0.08);
+  }
+  .vpn-country-name {
+    flex: 1;
+    min-width: 0;
+    font-size: 13px;
+    font-weight: 500;
+    color: #e5e7eb;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .vpn-country-row.is-active .vpn-country-name {
+    color: #22e59f;
+    font-weight: 600;
+  }
+  .vpn-country-connect-pill {
+    opacity: 0;
+    font-size: 10.5px;
+    font-weight: 600;
+    padding: 2px 7px;
+    border-radius: 5px;
+    border: 1px solid rgba(56, 189, 248, 0.5);
+    background: rgba(56, 189, 248, 0.14);
+    color: #e5e7eb;
+    pointer-events: none;
+    transition: opacity 0.12s ease;
+  }
+  .vpn-country-row:hover .vpn-country-connect-pill {
+    opacity: 1;
+  }
+  .vpn-country-chev-btn {
+    width: 24px;
+    height: 24px;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    color: #9ca3af;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    font-size: 11px;
+    flex: none;
+    transition: transform 0.15s ease, background 0.12s ease, color 0.12s ease;
+  }
+  .vpn-country-chev-btn:hover {
+    background: rgba(255, 255, 255, 0.1);
+    color: #ffffff;
+  }
+  .vpn-country-chev-btn[aria-expanded="true"] {
+    transform: rotate(180deg);
+    color: #ffffff;
+  }
+  .vpn-country-servers {
+    display: none;
+    padding: 2px 0 4px 18px;
+  }
+  .vpn-country-servers.is-open {
+    display: block;
+  }
+  .vpn-hero-sub {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+  }
+  .vpn-more-metrics {
+    padding: 10px 12px 4px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .vpn-error-banner {
+    display: none;
+    margin: 8px 12px 2px;
+    padding: 7px 10px;
+    border-radius: 8px;
+    background: rgba(239, 68, 68, 0.13);
+    border: 1px solid rgba(239, 68, 68, 0.36);
+    border-left: 3px solid #ef4444;
+    color: #fecaca;
+    font-size: 11.5px;
+    line-height: 1.4;
+    word-break: break-word;
+  }
+  .vpn-error-banner.visible {
+    display: block;
+  }
+  .vpn-search-wrap {
+    padding: 8px 12px 4px;
+    position: relative;
+  }
+  .vpn-search-input {
+    width: 100%;
+    height: 31px;
+    padding: 0 10px 0 30px;
+    border-radius: 8px;
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    background: rgba(255, 255, 255, 0.055);
+    color: #f3f4f6;
+    font-size: 12px;
+    outline: none;
+    user-select: text;
+    transition: border-color 0.15s ease, background 0.15s ease;
+  }
+  .vpn-search-input::placeholder {
+    color: #8f95a3;
+  }
+  .vpn-search-input:focus {
+    border-color: rgba(34, 229, 159, 0.55);
+    background: rgba(255, 255, 255, 0.08);
+  }
+  .vpn-search-icon {
+    position: absolute;
+    left: 21px;
+    top: 50%;
+    transform: translateY(-42%);
+    color: #8f95a3;
+    pointer-events: none;
+  }
+  .vpn-tabs-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 4px 12px 0;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+    gap: 6px;
+  }
+  .vpn-tabs-list {
+    display: inline-flex;
+    align-items: center;
+    gap: 14px;
+  }
+  .vpn-tab-btn {
+    background: transparent;
+    border: none;
+    border-bottom: 2px solid transparent;
+    padding: 5px 0 7px;
+    color: #9ca3af;
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: color 0.14s ease, border-color 0.14s ease;
+  }
+  .vpn-tab-btn:hover {
+    color: #f3f4f6;
+  }
+  .vpn-tab-btn.is-active {
+    color: #ffffff;
+    font-weight: 600;
+    border-bottom-color: #ffffff;
+  }
+  .vpn-mini-btn {
+    height: 22px;
+    padding: 0 9px;
+    margin-bottom: 4px;
+    border-radius: 999px;
+    border: 1px solid rgba(34, 229, 159, 0.35);
+    background: rgba(30, 168, 133, 0.14);
+    color: #6ee7c4;
+    font-size: 10.5px;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+  }
+  .vpn-mini-btn:hover {
+    background: rgba(30, 168, 133, 0.26);
+    border-color: #22e59f;
+    color: #ffffff;
+  }
+  .vpn-mini-btn:focus-visible {
+    outline: 2px solid #22e59f;
+    outline-offset: 1px;
+  }
+  #vpn-menu-optimize {
+    height: 34px;
+    padding: 0 10px;
+    border-radius: 8px;
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    background: rgba(255, 255, 255, 0.045);
+    color: #d1d5db;
+    font-size: 11.5px;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+  }
+  #vpn-menu-optimize:hover {
+    background: rgba(255, 255, 255, 0.1);
+    color: #ffffff;
+  }
+  .vpn-region-bar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    padding: 4px 10px 4px;
+  }
+  .vpn-region-chip {
+    height: 22px;
+    padding: 0 8px;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    background: rgba(255, 255, 255, 0.04);
+    color: #c5cad3;
+    font-size: 10.5px;
+    font-weight: 600;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    cursor: pointer;
+    transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+  }
+  .vpn-region-chip:hover {
+    background: rgba(255, 255, 255, 0.1);
+    color: #ffffff;
+  }
+  .vpn-region-chip.is-active {
+    background: rgba(30, 168, 133, 0.22);
+    border-color: rgba(34, 229, 159, 0.55);
+    color: #22e59f;
+  }
+  .vpn-region-chip:focus-visible {
+    outline: 2px solid #22e59f;
+    outline-offset: 1px;
+  }
+  .vpn-region-dot {
+    width: 5px;
+    height: 5px;
+    border-radius: 999px;
+    background: #22e59f;
+    flex: none;
+  }
+  #vpn-menu-servers-list {
+    max-height: 220px;
+    overflow-y: auto;
+    overflow-x: hidden;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(255, 255, 255, 0.18) transparent;
+  }
+  .vpn-server-item {
+    width: calc(100% - 16px);
+    height: auto;
+    min-height: 40px;
+    margin: 1px 8px;
+    padding: 6px 9px;
+    border-radius: 8px;
+    background: transparent;
+    border: 1px solid transparent;
+    transition: background 0.14s ease, border-color 0.14s ease;
+  }
+  .vpn-server-item:hover:not(:disabled) {
+    background: rgba(255, 255, 255, 0.06);
+  }
+  .vpn-server-item.is-active {
+    background: rgba(30, 168, 133, 0.15);
+    border-color: rgba(34, 229, 159, 0.35);
+  }
+  .vpn-server-item.is-active:hover:not(:disabled) {
+    background: rgba(30, 168, 133, 0.22);
+  }
+  .vpn-cc-pill {
+    font-size: 9.5px;
+    font-weight: 700;
+    letter-spacing: 0.03em;
+    min-width: 28px;
+    height: 20px;
+    padding: 0 5px;
+    border-radius: 5px;
+    background: rgba(255, 255, 255, 0.08);
+    color: #d1d5db;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+  }
+  .vpn-server-item.is-active .vpn-cc-pill {
+    background: #1ea885;
+    color: #062119;
+  }
+  .vpn-server-main {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .vpn-server-name {
+    font-size: 12.5px;
+    font-weight: 500;
+    color: #f3f4f6;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .vpn-server-item.is-active .vpn-server-name {
+    color: #ffffff;
+    font-weight: 600;
+  }
+  .vpn-server-sub {
+    font-size: 10.5px;
+    color: #9ca3af;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-variant-numeric: tabular-nums;
+  }
+  .vpn-row-right {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex: none;
+    margin-left: 6px;
+  }
+  .vpn-row-load {
+    width: 26px;
+    height: 4px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.12);
+    overflow: hidden;
+  }
+  .vpn-row-load-fill {
+    height: 100%;
+    border-radius: 999px;
+    background: #22e59f;
+  }
+  .vpn-proto-pill {
+    font-size: 9.5px;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    color: #9ca3af;
+    background: rgba(255, 255, 255, 0.05);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 4px;
+    padding: 1px 5px;
+    flex: none;
+  }
+  .vpn-features-glass {
+    margin: 6px 10px 4px;
+    padding: 4px 0;
+    border-radius: 11px;
+    background: rgba(255, 255, 255, 0.035);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+  }
+  .vpn-features-glass .menu-item {
+    width: calc(100% - 8px);
+    margin: 1px 4px;
+  }
+  .vpn-pill {
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    padding: 2px 8px 2px 6px;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    background: rgba(255, 255, 255, 0.06);
+    color: #9ca3af;
+    margin-left: 8px;
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+  }
+  .vpn-pill::before {
+    content: '';
+    width: 7px;
+    height: 7px;
+    border-radius: 999px;
+    background: #6b7280;
+    transition: background 0.15s ease, box-shadow 0.15s ease;
+  }
+  .vpn-pill.is-on {
+    background: rgba(30, 168, 133, 0.22);
+    border-color: rgba(34, 229, 159, 0.5);
+    color: #22e59f;
+  }
+  .vpn-pill.is-on::before {
+    background: #22e59f;
+    box-shadow: 0 0 6px rgba(34, 229, 159, 0.7);
+  }
+  .vpn-control-row {
+    width: 100%;
+    padding: 5px 12px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 12px;
+    color: #e5e7eb;
+  }
+  .vpn-control-inputs {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+  }
+  .vpn-select,
+  .vpn-port-input {
+    height: 26px;
+    border-radius: 7px;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    background: rgba(0, 0, 0, 0.28);
+    color: #f3f4f6;
+    font-size: 11.5px;
+    padding: 0 8px;
+    outline: none;
+    transition: border-color 0.15s ease, background 0.15s ease;
+  }
+  .vpn-select:hover,
+  .vpn-port-input:hover {
+    border-color: rgba(255, 255, 255, 0.26);
+  }
+  .vpn-select {
+    max-width: 185px;
+    cursor: pointer;
+  }
+  .vpn-port-input {
+    width: 64px;
+    user-select: text;
+    font-variant-numeric: tabular-nums;
+  }
+  .vpn-select:focus,
+  .vpn-port-input:focus {
+    border-color: #22e59f;
+  }
+  .vpn-select:focus-visible,
+  .vpn-port-input:focus-visible {
+    outline: 2px solid #22e59f;
+    outline-offset: -1px;
+  }
+  .vpn-meta-line {
+    margin: 3px 10px 4px;
+    padding: 5px 9px;
+    border-radius: 7px;
+    background: rgba(0, 0, 0, 0.22);
+    border: 1px solid rgba(255, 255, 255, 0.06);
+    font-size: 10.5px;
+    color: #9ca3af;
+    line-height: 1.4;
+    word-break: break-word;
+    font-variant-numeric: tabular-nums;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .vpn-hero, .vpn-hero-badge, .vpn-header-actions .btn, .vpn-server-item, .vpn-pill, .vpn-select, .vpn-port-input {
+      transition: none;
+    }
+  }
+  .profile-header-card {
+    padding: 12px 14px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    gap: 6px;
+    border-bottom: 1px solid var(--border);
+  }
+  .profile-avatar-lg {
+    width: 44px;
+    height: 44px;
+    border-radius: 999px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 18px;
+    font-weight: 700;
+    color: #0b0f17;
+    overflow: hidden;
+  }
+  .profile-avatar-lg img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+  }
+  .profile-avatar-sm {
+    width: 22px;
+    height: 22px;
+    border-radius: 999px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 11px;
+    font-weight: 700;
+    color: #0b0f17;
+    overflow: hidden;
+    flex: none;
+  }
+  .profile-avatar-sm img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+  }
+  .profile-email {
+    font-size: 11.5px;
+    color: var(--text-muted);
+    word-break: break-all;
+  }
+  .profile-add-row {
+    display: flex;
+    gap: 6px;
+    padding: 6px 12px;
+  }
+  .profile-add-row input {
+    flex: 1;
+    min-width: 0;
+    height: 28px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text);
+    padding: 0 8px;
+    font-size: 12px;
+    outline: none;
+  }
+  .profile-add-row input:focus {
+    border-color: var(--accent);
+  }
+  .menu-item.bold .menu-label {
+    font-weight: 600;
+    color: var(--text);
+  }
+  .zoom-row {
+    width: 100%;
+    height: 34px;
+    padding: 0 12px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    color: var(--text-item);
+    font-size: 12.5px;
+  }
+  .zoom-controls {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex: none;
+  }
+  .zoom-pill-btn {
+    height: 24px;
+    min-width: 26px;
+    padding: 0 7px;
+    border: none;
+    border-radius: 5px;
+    background: var(--hover-bg);
+    color: var(--text-item);
+    font-size: 11.5px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .zoom-pill-btn:hover {
+    background: color-mix(in srgb, var(--text) 14%, transparent);
+    color: var(--text);
+  }
+  .zoom-pct-btn {
+    min-width: 44px;
+    font-weight: 600;
+    background: transparent;
+  }
+  .zoom-divider {
+    width: 1px;
+    height: 16px;
+    background: rgba(255, 255, 255, 0.14);
+    margin: 0 2px;
+  }
+  .qr-card {
+    width: 292px;
+    padding: 14px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+  }
+  .qr-frame {
+    background: #ffffff;
+    padding: 10px;
+    border-radius: 10px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .qr-url {
+    width: 100%;
+    padding: 6px 9px;
+    border-radius: 6px;
+    background: #17181c;
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    color: #93c5fd;
+    font-size: 11.5px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    text-align: center;
+    user-select: text;
   }
   .submenu-list {
     display: none;
@@ -75,7 +1144,7 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    color: #c2c6ce;
+    color: var(--text-muted);
   }
   .menu-label {
     flex: 1;
@@ -106,11 +1175,11 @@
     align-items: center;
     gap: 8px;
     padding: 4px 12px 7px;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    border-bottom: 1px solid var(--border);
     margin-bottom: 4px;
     font-size: 12px;
     font-weight: 600;
-    color: #d1d5db;
+    color: var(--text-item);
   }
   .folder-list {
     max-height: 360px;
@@ -124,7 +1193,7 @@
     padding: 0 12px;
     background: transparent;
     border: none;
-    color: #e8eaed;
+    color: var(--text-item);
     font-size: 12.5px;
     display: flex;
     align-items: center;
@@ -133,7 +1202,7 @@
     text-align: left;
   }
   .folder-row:hover {
-    background: rgba(255, 255, 255, 0.09);
+    background: var(--hover-bg);
   }
   .folder-row.dragging {
     opacity: 0.45;
@@ -141,7 +1210,7 @@
   .folder-drop-line {
     height: 2px;
     margin: 0 10px;
-    background: #38bdf8;
+    background: var(--accent);
     border-radius: 2px;
     pointer-events: none;
   }
@@ -168,7 +1237,7 @@
   .form-title {
     font-size: 13px;
     font-weight: 600;
-    color: #f9fafb;
+    color: var(--text);
   }
   .form-field {
     display: flex;
@@ -191,7 +1260,7 @@
     user-select: text;
   }
   .form-field input:focus {
-    border-color: #38bdf8;
+    border-color: var(--accent);
   }
   .form-error {
     display: none;
@@ -215,24 +1284,253 @@
     background: rgba(255, 255, 255, 0.06);
     color: #e5e7eb;
     font-size: 12px;
+    white-space: nowrap;
+    flex-shrink: 0;
     cursor: pointer;
   }
   .btn:hover {
     background: rgba(255, 255, 255, 0.12);
   }
   .btn-primary {
-    border-color: #38bdf8;
-    background: #0284c7;
-    color: #ffffff;
+    border-color: var(--accent);
+    background: var(--accent);
+    color: #0b1120;
     font-weight: 600;
   }
   .btn-primary:hover {
-    background: #0ea5e9;
+    filter: brightness(1.08);
+  }
+  .menu-item:focus-visible,
+  .folder-row:focus-visible,
+  .zoom-pill-btn:focus-visible,
+  .btn:focus-visible,
+  .form-field input:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
   }
   .ui-svg {
     display: block;
     flex: none;
     pointer-events: none;
+  }
+  .volume-menu-card {
+    width: 332px;
+    padding: 8px 0;
+  }
+  .vol-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 4px 12px 8px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  }
+  .vol-header-title {
+    font-size: 12.5px;
+    font-weight: 700;
+    color: var(--text, #f4f5f7);
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .vol-reset-btn {
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: rgba(255, 255, 255, 0.06);
+    color: var(--text, #f4f5f7);
+    font-size: 11px;
+    font-weight: 600;
+    padding: 3px 8px;
+    border-radius: 6px;
+    cursor: pointer;
+  }
+  .vol-reset-btn:hover {
+    background: rgba(255, 255, 255, 0.14);
+  }
+  .vol-reset-btn:disabled {
+    opacity: 0.4;
+    cursor: default;
+  }
+  .vol-list {
+    max-height: 360px;
+    overflow-y: auto;
+    padding: 6px 8px 2px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .vol-row {
+    background: rgba(255, 255, 255, 0.035);
+    border: 1px solid rgba(255, 255, 255, 0.07);
+    border-radius: 8px;
+    padding: 7px 9px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .vol-row.is-audible {
+    border-color: rgba(56, 189, 248, 0.36);
+    background: rgba(56, 189, 248, 0.07);
+  }
+  .vol-row-top {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+  }
+  .vol-tab-title {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text, #f4f5f7);
+    background: none;
+    border: none;
+    padding: 0;
+    text-align: left;
+    cursor: pointer;
+  }
+  .vol-tab-title:hover {
+    text-decoration: underline;
+  }
+  .vol-badge {
+    font-size: 10px;
+    font-weight: 700;
+    padding: 1px 5px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--accent) 20%, transparent);
+    color: var(--accent);
+    flex-shrink: 0;
+  }
+  .vol-controls {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .vol-mute-btn {
+    width: 24px;
+    height: 24px;
+    border-radius: 6px;
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    background: rgba(255, 255, 255, 0.05);
+    color: var(--text, #f4f5f7);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+  .vol-mute-btn:hover {
+    background: rgba(255, 255, 255, 0.14);
+  }
+  .vol-mute-btn.muted {
+    color: #f87171;
+    border-color: rgba(248, 113, 113, 0.45);
+    background: rgba(248, 113, 113, 0.14);
+  }
+  .vol-slider {
+    flex: 1;
+    min-width: 0;
+    accent-color: var(--accent);
+    cursor: pointer;
+    height: 4px;
+  }
+  .vol-pct {
+    width: 34px;
+    text-align: right;
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+    color: var(--muted, #9aa3b2);
+    flex-shrink: 0;
+  }
+  .vol-empty {
+    padding: 16px 12px;
+    text-align: center;
+    font-size: 12px;
+    color: var(--muted, #9aa3b2);
+  }
+  .ctx-vol-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 5px 12px 7px;
+  }
+  .ctx-vol-label {
+    font-size: 11px;
+    color: var(--muted, #9aa3b2);
+    flex-shrink: 0;
+  }
+  .vol-pct.is-boosted {
+    color: #fbbf24;
+    font-weight: 700;
+  }
+  .grp-swatch-row {
+    display: flex;
+    gap: 6px;
+    padding: 6px 12px 10px;
+    flex-wrap: wrap;
+  }
+  .grp-swatch {
+    width: 20px;
+    height: 20px;
+    border-radius: 999px;
+    border: 2px solid transparent;
+    cursor: pointer;
+  }
+  .grp-swatch.selected {
+    border-color: #ffffff;
+    transform: scale(1.1);
+  }
+  .pw-box {
+    padding: 10px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .pw-title {
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--text, #f4f5f7);
+  }
+  .pw-sub {
+    font-size: 11.5px;
+    color: var(--muted, #9aa3b2);
+  }
+  .pw-input {
+    width: 100%;
+    box-sizing: border-box;
+    padding: 6px 8px;
+    border-radius: 6px;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: rgba(0, 0, 0, 0.25);
+    color: var(--text, #f4f5f7);
+    font-size: 12px;
+  }
+  .pw-actions {
+    display: flex;
+    gap: 6px;
+    justify-content: flex-end;
+    margin-top: 2px;
+  }
+  .pw-btn-primary {
+    border: none;
+    border-radius: 6px;
+    padding: 5px 12px;
+    font-size: 12px;
+    font-weight: 600;
+    background: var(--accent);
+    color: #0b1120;
+    cursor: pointer;
+  }
+  .pw-btn-ghost {
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 6px;
+    padding: 5px 10px;
+    font-size: 12px;
+    background: transparent;
+    color: var(--text, #f4f5f7);
+    cursor: pointer;
   }
 </style>
 </head>
@@ -258,6 +1556,45 @@
     <symbol id="icon-arrow-left" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></symbol>
     <symbol id="icon-arrow-right" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></symbol>
     <symbol id="icon-close" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></symbol>
+    <symbol id="icon-zoom" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/><line x1="11" y1="8" x2="11" y2="14"/><line x1="8" y1="11" x2="14" y2="11"/></symbol>
+    <symbol id="icon-minus" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="5" y1="12" x2="19" y2="12"/></symbol>
+    <symbol id="icon-plus" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></symbol>
+    <symbol id="icon-fullscreen" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></symbol>
+    <symbol id="icon-history" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 15"/></symbol>
+    <symbol id="icon-downloads" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></symbol>
+    <symbol id="icon-puzzle" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M19.439 7.85c-.049.322.059.648.289.878l1.568 1.568c.47.47.706 1.087.706 1.704s-.235 1.233-.706 1.704l-1.611 1.611a.98.98 0 0 1-.837.276c-.47-.07-.802.48-.968.925a2.501 2.501 0 1 1-3.214-3.214c.446-.166.995-.497.925-.968a.979.979 0 0 1 .276-.837l1.61-1.61a2.404 2.404 0 0 1 1.705-.707c.617 0 1.234.236 1.704.706l1.568 1.568"/><path d="M14 5a2 2 0 0 0-4 0v1H6a2 2 0 0 0-2 2v4h1a2 2 0 0 1 0 4H4v4a2 2 0 0 0 2 2h4v-1a2 2 0 0 1 4 0v1h4"/></symbol>
+    <symbol id="icon-print" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></symbol>
+    <symbol id="icon-translate" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m5 8 6 6"/><path d="m4 14 6-6 2-3"/><path d="M2 5h12"/><path d="M7 2h1"/><path d="m22 22-5-10-5 10"/><path d="M14 18h6"/></symbol>
+    <symbol id="icon-camera" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8V6a2 2 0 0 1 2-2h2"/><path d="M4 16v2a2 2 0 0 0 2 2h2"/><path d="M16 4h2a2 2 0 0 1 2 2v2"/><path d="M16 20h2a2 2 0 0 0 2-2v-2"/><rect x="8" y="8" width="8" height="8" rx="2"/></symbol>
+    <symbol id="icon-find" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="10.5" cy="10.5" r="6.5"/><line x1="21" y1="21" x2="15.1" y2="15.1"/></symbol>
+    <symbol id="icon-settings" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></symbol>
+    <symbol id="icon-qr" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><path d="M14 14h3v3h-3z"/><path d="M20 14v7"/><path d="M14 20h3"/></symbol>
+    <symbol id="icon-code" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></symbol>
+    <symbol id="icon-inspect" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M10 10 8 12l2 2"/><path d="m14 10 2 2-2 2"/></symbol>
+    <symbol id="icon-save" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2Z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></symbol>
+    <symbol id="icon-restore" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="8" width="12" height="12" rx="1.5"/><path d="M8 8V5.5A1.5 1.5 0 0 1 9.5 4H18.5A1.5 1.5 0 0 1 20 5.5v9A1.5 1.5 0 0 1 18.5 16H16"/></symbol>
+    <symbol id="icon-minimize" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="5" y1="12" x2="19" y2="12"/></symbol>
+    <symbol id="icon-maximize" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="5" width="14" height="14" rx="1.5"/></symbol>
+    <symbol id="icon-shield" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></symbol>
+    <symbol id="icon-lock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></symbol>
+    <symbol id="icon-bolt" viewBox="0 0 24 24" fill="currentColor"><path d="M13 2 4 14h7l-1 8 9-12h-7l1-8z"/></symbol>
+    <symbol id="icon-reopen" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></symbol>
+    <symbol id="icon-back" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></symbol>
+    <symbol id="icon-forward" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></symbol>
+    <symbol id="icon-cut" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><line x1="20" y1="4" x2="8.12" y2="15.88"/><line x1="14.47" y1="14.48" x2="20" y2="20"/><line x1="8.12" y1="8.12" x2="12" y2="12"/></symbol>
+    <symbol id="icon-paste" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/></symbol>
+    <symbol id="icon-undo" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 14 4 9 9 4"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></symbol>
+    <symbol id="icon-redo" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 14 20 9 15 4"/><path d="M4 20v-7a4 4 0 0 1 4-4h12"/></symbol>
+    <symbol id="icon-image" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></symbol>
+    <symbol id="icon-search" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></symbol>
+    <symbol id="icon-link" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></symbol>
+    <symbol id="icon-volume" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></symbol>
+    <symbol id="icon-volume-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></symbol>
+    <symbol id="icon-split" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="12" y1="4" x2="12" y2="20"/></symbol>
+    <symbol id="icon-key" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="4.5"/><path d="m11 12 8-8"/><path d="m16 7 3 3"/><path d="m18 5 2 2"/></symbol>
+    <symbol id="icon-sidebar" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="9" y1="4" x2="9" y2="20"/></symbol>
+    <symbol id="icon-bookmark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></symbol>
+    <symbol id="icon-info" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 16v-4"/><path d="M12 8h.01"/></symbol>
   </svg>
 
   <div class="popup-shell" id="popup-shell">
@@ -266,6 +1603,7 @@
 
 <script>
   let currentState = null;
+  let expandedAppSubs = new Set();
 
   function postIpc(payload) {
     if (window.ipc && typeof window.ipc.postMessage === 'function') {
@@ -293,18 +1631,37 @@
   }
 
   function reportSize() {
+    const measureAndSend = () => {
+      const shell = document.getElementById('popup-shell');
+      const card = document.getElementById('main-card');
+      const prevMaxH = card ? card.style.maxHeight : '';
+      if (card) card.style.maxHeight = '670px';
+      const rect = shell.getBoundingClientRect();
+      const width = Math.max(140, Math.ceil(rect.width));
+      const height = Math.max(48, Math.ceil(rect.height));
+      if (card) card.style.maxHeight = prevMaxH;
+      postIpc({ kind: 'resize_bookmark_popup', width, height });
+      return [width, height];
+    };
+    const [w0, h0] = measureAndSend();
     requestAnimationFrame(() => {
       const shell = document.getElementById('popup-shell');
+      const card = document.getElementById('main-card');
+      const prevMaxH = card ? card.style.maxHeight : '';
+      if (card) card.style.maxHeight = '670px';
       const rect = shell.getBoundingClientRect();
-      const width = Math.ceil(rect.width);
-      const height = Math.ceil(rect.height);
-      postIpc({ kind: 'resize_bookmark_popup', width, height });
+      const w1 = Math.max(140, Math.ceil(rect.width));
+      const h1 = Math.max(48, Math.ceil(rect.height));
+      if (card) card.style.maxHeight = prevMaxH;
+      if (Math.abs(w1 - w0) > 1 || Math.abs(h1 - h0) > 1) {
+        postIpc({ kind: 'resize_bookmark_popup', width: w1, height: h1 });
+      }
     });
   }
 
-  function addMenuRow(parent, { iconId, label, shortcut, hasSubmenu, danger, disabled, checked, onClick, onMouseEnter }) {
+  function addMenuRow(parent, { iconId, label, shortcut, hasSubmenu, danger, disabled, checked, bold, onClick, onMouseEnter }) {
     const btn = document.createElement('button');
-    btn.className = 'menu-item' + (danger ? ' danger' : '');
+    btn.className = 'menu-item' + (danger ? ' danger' : '') + (bold ? ' bold' : '');
     btn.disabled = Boolean(disabled);
 
     const iconSlot = document.createElement('span');
@@ -328,6 +1685,7 @@
       btn.appendChild(sc);
     }
     if (hasSubmenu) {
+      btn.setAttribute('aria-expanded', 'false');
       const arrow = document.createElement('span');
       arrow.className = 'menu-arrow';
       arrow.appendChild(createSvgIcon('icon-chev-right', 12));
@@ -374,7 +1732,10 @@
       });
     }
     submenuList.classList.toggle('visible', open);
-    if (showSubmenuRow) showSubmenuRow.classList.toggle('active-parent', open);
+    if (showSubmenuRow) {
+      showSubmenuRow.classList.toggle('active-parent', open);
+      showSubmenuRow.setAttribute('aria-expanded', String(open));
+    }
     reportSize();
   }
 
@@ -417,6 +1778,17 @@
         },
         onMouseEnter: scheduleHide,
       });
+      if (target.url) {
+        addMenuRow(mainCard, {
+          iconId: 'icon-copy',
+          label: 'Copy URL',
+          onClick: () => {
+            postIpc({ kind: 'copy_text', text: target.url });
+            postIpc({ kind: 'close_bookmark_popup' });
+          },
+          onMouseEnter: scheduleHide,
+        });
+      }
       addSeparator(mainCard);
       addMenuRow(mainCard, {
         iconId: 'icon-edit',
@@ -460,6 +1832,7 @@
             }
             moveSub.classList.toggle('visible', moveOpen);
             moveRow.classList.toggle('active-parent', moveOpen);
+            moveRow.setAttribute('aria-expanded', String(moveOpen));
             reportSize();
           },
         });
@@ -621,7 +1994,7 @@
       const sortBtn = document.createElement('button');
       sortBtn.type = 'button';
       sortBtn.className = 'btn';
-      sortBtn.style.height = '22px';
+      sortBtn.style.height = '24px';
       sortBtn.style.padding = '0 7px';
       sortBtn.style.fontSize = '11px';
       sortBtn.textContent = 'A–Z';
@@ -633,7 +2006,7 @@
       const openAllBtn = document.createElement('button');
       openAllBtn.type = 'button';
       openAllBtn.className = 'btn';
-      openAllBtn.style.height = '22px';
+      openAllBtn.style.height = '24px';
       openAllBtn.style.padding = '0 7px';
       openAllBtn.style.fontSize = '11px';
       openAllBtn.textContent = 'Open All';
@@ -710,7 +2083,10 @@
         }
         setTimeout(() => { suppressClick = false; }, 0);
       });
-      list.addEventListener('pointercancel', clearDrag);
+      list.addEventListener('pointercancel', () => {
+        clearDrag();
+        suppressClick = false;
+      });
 
       items.forEach((item, idx) => {
         const row = document.createElement('button');
@@ -857,8 +2233,16 @@
         return;
       }
       if (isLink && urlInput) {
+        if (!cleanName) {
+          errEl.textContent = 'Name cannot be empty';
+          errEl.classList.add('visible');
+          reportSize();
+          nameInput.focus();
+          return;
+        }
         const cleanUrl = urlInput.value.trim();
         if (!/^https?:\/\//i.test(cleanUrl)) {
+          errEl.textContent = 'URL must start with http:// or https://';
           errEl.classList.add('visible');
           reportSize();
           return;
@@ -931,6 +2315,16 @@
       },
     });
     addMenuRow(mainCard, {
+      iconId: 'icon-reopen',
+      label: 'Reopen closed tab',
+      shortcut: 'Ctrl+Shift+T',
+      disabled: !state.has_closed_tabs,
+      onClick: () => {
+        postIpc({ kind: 'reopen_closed_tab' });
+        postIpc({ kind: 'close_bookmark_popup' });
+      },
+    });
+    addMenuRow(mainCard, {
       iconId: 'icon-reload',
       label: 'Reload tab',
       onClick: () => {
@@ -938,6 +2332,91 @@
         postIpc({ kind: 'close_bookmark_popup' });
       },
     });
+    addMenuRow(mainCard, {
+      iconId: tab.muted ? 'icon-volume' : 'icon-volume-off',
+      label: tab.muted ? 'Unmute tab' : 'Mute tab',
+      onClick: () => {
+        postIpc({ kind: 'toggle_mute_tab', id: tab.id });
+        postIpc({ kind: 'close_bookmark_popup' });
+      },
+    });
+    const ctxVolRow = document.createElement('div');
+    ctxVolRow.className = 'ctx-vol-row';
+    const ctxVolLbl = document.createElement('span');
+    ctxVolLbl.className = 'ctx-vol-label';
+    ctxVolLbl.textContent = 'Volume';
+    const ctxSlider = document.createElement('input');
+    ctxSlider.type = 'range';
+    ctxSlider.min = '0';
+    ctxSlider.max = '200';
+    ctxSlider.className = 'vol-slider';
+    const initCtxVol = tab.muted ? 0 : (typeof tab.volume === 'number' ? tab.volume : 100);
+    ctxSlider.value = String(initCtxVol);
+    const ctxPct = document.createElement('span');
+    ctxPct.className = 'vol-pct' + (initCtxVol > 100 ? ' is-boosted' : '');
+    ctxPct.textContent = `${initCtxVol}%`;
+    ctxSlider.addEventListener('input', () => {
+      const val = Number(ctxSlider.value);
+      ctxPct.textContent = `${val}%`;
+      ctxPct.classList.toggle('is-boosted', val > 100);
+      postIpc({ kind: 'set_tab_volume', id: tab.id, volume: val });
+    });
+    ctxVolRow.appendChild(ctxVolLbl);
+    ctxVolRow.appendChild(ctxSlider);
+    ctxVolRow.appendChild(ctxPct);
+    mainCard.appendChild(ctxVolRow);
+    addSeparator(mainCard);
+    if (tab.in_split) {
+      addMenuRow(mainCard, {
+        iconId: 'icon-close',
+        label: 'Close split view',
+        onClick: () => {
+          postIpc({ kind: 'close_split_view' });
+          postIpc({ kind: 'close_bookmark_popup' });
+        },
+      });
+    } else {
+      addMenuRow(mainCard, {
+        iconId: 'icon-new-win',
+        label: 'Split with active tab',
+        disabled: Boolean(tab.active),
+        onClick: () => {
+          postIpc({ kind: 'split_with_tab', id: tab.id });
+          postIpc({ kind: 'close_bookmark_popup' });
+        },
+      });
+    }
+    addMenuRow(mainCard, {
+      iconId: 'icon-folder',
+      label: 'Add to new group',
+      onClick: () => {
+        postIpc({ kind: 'create_tab_group', tab_id: tab.id, name: null, color: null });
+        postIpc({ kind: 'close_bookmark_popup' });
+      },
+    });
+    const groups = Array.isArray(state.groups) ? state.groups : [];
+    for (const g of groups) {
+      if (g && g.id !== tab.group_id) {
+        addMenuRow(mainCard, {
+          iconId: 'icon-folder',
+          label: `Move to ${g.name}`,
+          onClick: () => {
+            postIpc({ kind: 'set_tab_group', tab_id: tab.id, group_id: g.id });
+            postIpc({ kind: 'close_bookmark_popup' });
+          },
+        });
+      }
+    }
+    if (tab.group_id != null) {
+      addMenuRow(mainCard, {
+        iconId: 'icon-close',
+        label: 'Remove from group',
+        onClick: () => {
+          postIpc({ kind: 'set_tab_group', tab_id: tab.id, group_id: null });
+          postIpc({ kind: 'close_bookmark_popup' });
+        },
+      });
+    }
     addSeparator(mainCard);
     addMenuRow(mainCard, {
       iconId: 'icon-pin',
@@ -985,6 +2464,26 @@
       },
     });
     addSeparator(mainCard);
+    if (tab.url) {
+      addMenuRow(mainCard, {
+        iconId: 'icon-copy',
+        label: 'Copy URL',
+        onClick: () => {
+          postIpc({ kind: 'copy_text', text: tab.url });
+          postIpc({ kind: 'close_bookmark_popup' });
+        },
+      });
+    }
+    if (state.has_other_tabs) {
+      addMenuRow(mainCard, {
+        iconId: 'icon-new-window',
+        label: 'Move tab to new window',
+        onClick: () => {
+          postIpc({ kind: 'detach_tab', id: tab.id });
+          postIpc({ kind: 'close_bookmark_popup' });
+        },
+      });
+    }
     addMenuRow(mainCard, {
       iconId: 'icon-close',
       label: 'Close tab',
@@ -1019,15 +2518,3069 @@
     reportSize();
   }
 
+  function renderAppMenu(state) {
+    const mainCard = document.getElementById('main-card');
+    mainCard.className = 'card app-menu-card';
+    mainCard.innerHTML = '';
+
+    if (state.fresh_open) {
+      expandedAppSubs.clear();
+    }
+
+    const activeIsHttp = Boolean(state.active_is_http);
+    const activeBookmarked = Boolean(state.active_bookmarked);
+    const activeIsInternal = Boolean(state.active_is_internal);
+
+    const addExpandable = (key, opts, populate) => {
+      const sub = document.createElement('div');
+      sub.className = 'submenu-list';
+      let isOpen = expandedAppSubs.has(key);
+      const syncSub = () => {
+        sub.innerHTML = '';
+        if (isOpen) populate(sub);
+        sub.classList.toggle('visible', isOpen);
+        row.classList.toggle('active-parent', isOpen);
+        row.setAttribute('aria-expanded', String(isOpen));
+      };
+      const row = addMenuRow(mainCard, {
+        ...opts,
+        hasSubmenu: true,
+        onClick: () => {
+          isOpen = !isOpen;
+          if (isOpen) expandedAppSubs.add(key);
+          else expandedAppSubs.delete(key);
+          syncSub();
+          reportSize();
+        },
+      });
+      syncSub();
+      mainCard.appendChild(sub);
+    };
+
+    addMenuRow(mainCard, {
+      iconId: 'icon-new-tab',
+      label: 'New tab',
+      shortcut: 'Ctrl+T',
+      onClick: () => {
+        postIpc({ kind: 'new_tab' });
+        postIpc({ kind: 'close_bookmark_popup' });
+      },
+    });
+    addMenuRow(mainCard, {
+      iconId: 'icon-new-win',
+      label: 'New window',
+      shortcut: 'Ctrl+N',
+      onClick: () => {
+        postIpc({ kind: 'new_window' });
+        postIpc({ kind: 'close_bookmark_popup' });
+      },
+    });
+    addMenuRow(mainCard, {
+      iconId: 'icon-incognito',
+      label: 'New Incognito window',
+      shortcut: 'Ctrl+Shift+N',
+      onClick: () => {
+        postIpc({ kind: 'new_incognito_window' });
+        postIpc({ kind: 'close_bookmark_popup' });
+      },
+    });
+    addSeparator(mainCard);
+
+    const zoomRow = document.createElement('div');
+    zoomRow.className = 'zoom-row';
+    const zIcon = document.createElement('span');
+    zIcon.className = 'menu-icon';
+    zIcon.appendChild(createSvgIcon('icon-zoom', 14));
+    const zLabel = document.createElement('span');
+    zLabel.className = 'menu-label';
+    zLabel.textContent = 'Zoom';
+    const zControls = document.createElement('div');
+    zControls.className = 'zoom-controls';
+
+    const zoomOutBtn = document.createElement('button');
+    zoomOutBtn.type = 'button';
+    zoomOutBtn.className = 'zoom-pill-btn';
+    zoomOutBtn.title = 'Zoom out (Ctrl+-)';
+    zoomOutBtn.setAttribute('aria-label', 'Zoom out');
+    zoomOutBtn.appendChild(createSvgIcon('icon-minus', 12));
+    zoomOutBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      postIpc({ kind: 'zoom_out' });
+    });
+
+    const zoomPctBtn = document.createElement('button');
+    zoomPctBtn.type = 'button';
+    zoomPctBtn.className = 'zoom-pill-btn zoom-pct-btn';
+    zoomPctBtn.title = 'Reset zoom (Ctrl+0)';
+    zoomPctBtn.textContent = `${state.active_zoom_percent || 100}%`;
+    zoomPctBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      postIpc({ kind: 'zoom_reset' });
+    });
+
+    const zoomInBtn = document.createElement('button');
+    zoomInBtn.type = 'button';
+    zoomInBtn.className = 'zoom-pill-btn';
+    zoomInBtn.title = 'Zoom in (Ctrl++)';
+    zoomInBtn.setAttribute('aria-label', 'Zoom in');
+    zoomInBtn.appendChild(createSvgIcon('icon-plus', 12));
+    zoomInBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      postIpc({ kind: 'zoom_in' });
+    });
+
+    const zoomDiv = document.createElement('div');
+    zoomDiv.className = 'zoom-divider';
+
+    const fsBtn = document.createElement('button');
+    fsBtn.type = 'button';
+    fsBtn.className = 'zoom-pill-btn';
+    fsBtn.title = 'Toggle full screen (F11)';
+    fsBtn.setAttribute('aria-label', 'Toggle full screen');
+    fsBtn.appendChild(createSvgIcon('icon-fullscreen', 12));
+    fsBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      postIpc({ kind: 'toggle_fullscreen' });
+      postIpc({ kind: 'close_bookmark_popup' });
+    });
+
+    zControls.appendChild(zoomOutBtn);
+    zControls.appendChild(zoomPctBtn);
+    zControls.appendChild(zoomInBtn);
+    zControls.appendChild(zoomDiv);
+    zControls.appendChild(fsBtn);
+    zoomRow.appendChild(zIcon);
+    zoomRow.appendChild(zLabel);
+    zoomRow.appendChild(zControls);
+    mainCard.appendChild(zoomRow);
+    addSeparator(mainCard);
+
+    addExpandable('bookmarks', {
+      iconId: 'icon-star-plus',
+      label: 'Bookmarks',
+      shortcut: 'Ctrl+Shift+B',
+    }, (sub) => {
+      addMenuRow(sub, {
+        iconId: 'icon-star-plus',
+        label: activeBookmarked ? 'Remove bookmark' : 'Add this page to bookmarks',
+        shortcut: 'Ctrl+D',
+        disabled: !activeBookmarked && !activeIsHttp,
+        onClick: () => {
+          postIpc({ kind: 'toggle_bookmark' });
+          postIpc({ kind: 'close_bookmark_popup' });
+        },
+      });
+      addMenuRow(sub, {
+        iconId: 'icon-folder-plus',
+        label: 'Add open pages to bookmarks',
+        shortcut: 'Ctrl+Shift+D',
+        disabled: !state.has_http_tabs,
+        onClick: () => {
+          postIpc({ kind: 'bookmark_all_tabs' });
+          postIpc({ kind: 'close_bookmark_popup' });
+        },
+      });
+      addSeparator(sub);
+      const vis = state.bookmark_bar_visibility || 'always';
+      [
+        ['always', 'Show bar: Always'],
+        ['only_on_new_tabs', 'Show bar: Only on new tabs'],
+        ['never', 'Show bar: Never'],
+      ].forEach(([val, lbl]) => {
+        addMenuRow(sub, {
+          checked: vis === val,
+          label: lbl,
+          onClick: () => {
+            postIpc({ kind: 'set_bookmark_bar_visibility', visibility: val });
+          },
+        });
+      });
+    });
+
+    addMenuRow(mainCard, {
+      iconId: 'icon-history',
+      label: 'History',
+      shortcut: 'Ctrl+H',
+      onClick: () => {
+        postIpc({ kind: 'open_history_tab', tab: 'history', site: null });
+        postIpc({ kind: 'close_bookmark_popup' });
+      },
+    });
+    addMenuRow(mainCard, {
+      iconId: 'icon-bookmark',
+      label: 'Bookmarks',
+      shortcut: 'Ctrl+Shift+O',
+      onClick: () => {
+        postIpc({ kind: 'open_bookmarks' });
+        postIpc({ kind: 'close_bookmark_popup' });
+      },
+    });
+    addMenuRow(mainCard, {
+      iconId: 'icon-search',
+      label: 'Tab search',
+      shortcut: 'Ctrl+Shift+A',
+      onClick: () => {
+        postIpc({ kind: 'open_tab_search' });
+      },
+    });
+    addMenuRow(mainCard, {
+      iconId: 'icon-info',
+      label: 'Task manager',
+      shortcut: 'Shift+Esc',
+      onClick: () => {
+        postIpc({ kind: 'open_task_manager' });
+      },
+    });
+    addMenuRow(mainCard, {
+      iconId: 'icon-downloads',
+      label: 'Downloads',
+      shortcut: 'Ctrl+J',
+      onClick: () => {
+        postIpc({ kind: 'open_downloads' });
+        postIpc({ kind: 'close_bookmark_popup' });
+      },
+    });
+    const credsForSite = Array.isArray(state.active_origin_creds) ? state.active_origin_creds : [];
+    if (credsForSite.length > 0) {
+      addExpandable('passwords', {
+        iconId: 'icon-key',
+        label: 'Passwords',
+        shortcut: String(credsForSite.length),
+      }, (sub) => {
+        for (const c of credsForSite) {
+          addMenuRow(sub, {
+            iconId: 'icon-lock',
+            label: c.username || '(no username)',
+            onClick: () => {
+              postIpc({ kind: 'autofill_credential', id: c.id });
+              postIpc({ kind: 'close_bookmark_popup' });
+            },
+          });
+        }
+        addSeparator(sub);
+        addMenuRow(sub, {
+          iconId: 'icon-settings',
+          label: 'Manage passwords',
+          onClick: () => {
+            postIpc({ kind: 'open_settings', site: 'passwords' });
+            postIpc({ kind: 'close_bookmark_popup' });
+          },
+        });
+      });
+    } else {
+      addMenuRow(mainCard, {
+        iconId: 'icon-key',
+        label: 'Passwords',
+        onClick: () => {
+          postIpc({ kind: 'open_settings', site: 'passwords' });
+          postIpc({ kind: 'close_bookmark_popup' });
+        },
+      });
+    }
+    const splitActive = Boolean(state.split_active);
+    addMenuRow(mainCard, {
+      iconId: 'icon-split',
+      checked: splitActive,
+      label: splitActive ? 'Close split view' : 'Split view',
+      onClick: () => {
+        postIpc({ kind: 'toggle_split_view' });
+        postIpc({ kind: 'close_bookmark_popup' });
+      },
+    });
+    addMenuRow(mainCard, {
+      iconId: 'icon-sidebar',
+      checked: Boolean(state.vertical_tabs),
+      label: 'Vertical tabs',
+      onClick: () => {
+        postIpc({ kind: 'toggle_vertical_tabs' });
+        postIpc({ kind: 'close_bookmark_popup' });
+      },
+    });
+    addMenuRow(mainCard, {
+      iconId: 'icon-code',
+      label: 'Reader mode',
+      shortcut: 'Alt+R',
+      disabled: !activeIsHttp,
+      onClick: () => {
+        postIpc({ kind: 'toggle_reader_mode' });
+        postIpc({ kind: 'close_bookmark_popup' });
+      },
+    });
+    addMenuRow(mainCard, {
+      iconId: 'icon-sleep',
+      checked: Boolean(state.force_dark_mode),
+      label: 'Force dark mode',
+      onClick: () => {
+        postIpc({ kind: 'toggle_force_dark_mode' });
+        postIpc({ kind: 'close_bookmark_popup' });
+      },
+    });
+    if (state.force_dark_mode && state.active_host) {
+      addMenuRow(mainCard, {
+        iconId: 'icon-sleep',
+        checked: Boolean(state.force_dark_for_active_site),
+        label: `Dark mode on ${state.active_host}`,
+        onClick: () => {
+          postIpc({ kind: 'toggle_force_dark_for_site', host: state.active_host });
+          postIpc({ kind: 'close_bookmark_popup' });
+        },
+      });
+    }
+    addExpandable('extensions', {
+      iconId: 'icon-shield',
+      label: 'Browser tools',
+    }, (sub) => {
+      addMenuRow(sub, {
+        checked: Boolean(state.shield_enabled_for_active),
+        label: 'TPT Shield (this site)',
+        disabled: !activeIsHttp,
+        onClick: () => postIpc({ kind: 'toggle_shield' }),
+      });
+      addMenuRow(sub, {
+        checked: state.yt_nonstop_enabled !== false,
+        label: 'YouTube NonStop',
+        onClick: () => postIpc({ kind: 'toggle_yt_nonstop' }),
+      });
+      addMenuRow(sub, {
+        iconId: 'icon-sleep',
+        label: 'Hibernate background tabs',
+        shortcut: 'Alt+S',
+        onClick: () => {
+          postIpc({ kind: 'sleep_background' });
+          postIpc({ kind: 'close_bookmark_popup' });
+        },
+      });
+    });
+    addSeparator(mainCard);
+
+    addMenuRow(mainCard, {
+      iconId: 'icon-trash',
+      label: 'Delete browsing data',
+      shortcut: 'Ctrl+Shift+Del',
+      onClick: () => {
+        postIpc({ kind: 'clear_browsing_data' });
+        postIpc({ kind: 'close_bookmark_popup' });
+      },
+    });
+    addMenuRow(mainCard, {
+      iconId: 'icon-print',
+      label: 'Print',
+      shortcut: 'Ctrl+P',
+      onClick: () => {
+        postIpc({ kind: 'print_page' });
+        postIpc({ kind: 'close_bookmark_popup' });
+      },
+    });
+    addMenuRow(mainCard, {
+      iconId: 'icon-camera',
+      label: 'Screenshot',
+      shortcut: 'Ctrl+Shift+S',
+      onClick: () => {
+        postIpc({ kind: 'take_screenshot' });
+        postIpc({ kind: 'close_bookmark_popup' });
+      },
+    });
+    addMenuRow(mainCard, {
+      iconId: 'icon-find',
+      label: 'Find on page',
+      shortcut: 'Ctrl+F',
+      onClick: () => {
+        postIpc({ kind: 'open_find_bar' });
+        postIpc({ kind: 'close_bookmark_popup' });
+      },
+    });
+    addExpandable('more_tools', {
+      label: 'More tools',
+    }, (sub) => {
+      addMenuRow(sub, {
+        iconId: 'icon-save',
+        label: 'Save page as',
+        shortcut: 'Ctrl+S',
+        disabled: !activeIsHttp,
+        onClick: () => {
+          postIpc({ kind: 'save_page_as' });
+          postIpc({ kind: 'close_bookmark_popup' });
+        },
+      });
+      addMenuRow(sub, {
+        iconId: 'icon-qr',
+        label: 'Create QR Code for this page',
+        disabled: !activeIsHttp,
+        onClick: () => {
+          postIpc({ kind: 'show_qr_code', url: state.active_url || '' });
+        },
+      });
+      addMenuRow(sub, {
+        iconId: 'icon-translate',
+        label: 'Translate to English',
+        disabled: !activeIsHttp,
+        onClick: () => {
+          postIpc({ kind: 'translate_page', url: state.active_url || null });
+          postIpc({ kind: 'close_bookmark_popup' });
+        },
+      });
+      addMenuRow(sub, {
+        iconId: 'icon-code',
+        label: 'View page source',
+        shortcut: 'Ctrl+U',
+        disabled: !activeIsHttp,
+        onClick: () => {
+          postIpc({ kind: 'view_page_source' });
+          postIpc({ kind: 'close_bookmark_popup' });
+        },
+      });
+      addMenuRow(sub, {
+        iconId: 'icon-inspect',
+        label: 'Developer tools',
+        shortcut: 'F12',
+        disabled: activeIsInternal,
+        onClick: () => {
+          postIpc({ kind: 'toggle_devtools' });
+          postIpc({ kind: 'close_bookmark_popup' });
+        },
+      });
+      addMenuRow(sub, {
+        iconId: 'icon-shield',
+        label: 'Cookies & site permissions',
+        onClick: () => {
+          postIpc({ kind: 'open_history_tab', tab: 'cookies', site: state.active_host || null });
+          postIpc({ kind: 'close_bookmark_popup' });
+        },
+      });
+    });
+    addSeparator(mainCard);
+
+    addMenuRow(mainCard, {
+      iconId: 'icon-puzzle',
+      label: 'Manage extensions',
+      onClick: () => {
+        postIpc({ kind: 'open_settings', site: 'extensions' });
+        postIpc({ kind: 'close_bookmark_popup' });
+      },
+    });
+    addMenuRow(mainCard, {
+      iconId: 'icon-settings',
+      label: 'Settings',
+      onClick: () => {
+        postIpc({ kind: 'open_settings', site: null });
+        postIpc({ kind: 'close_bookmark_popup' });
+      },
+    });
+    addSeparator(mainCard);
+
+    addMenuRow(mainCard, {
+      iconId: 'icon-close',
+      label: 'Close TPT',
+      shortcut: 'Alt+F4',
+      danger: true,
+      onClick: () => {
+        postIpc({ kind: 'window_close' });
+      },
+    });
+
+    reportSize();
+  }
+
+  function renderTitlebarContextMenu(state) {
+    const mainCard = document.getElementById('main-card');
+    mainCard.className = 'card';
+    mainCard.innerHTML = '';
+
+    const isMax = Boolean(state.is_maximized);
+    addMenuRow(mainCard, {
+      iconId: 'icon-restore',
+      label: 'Restore',
+      bold: isMax,
+      disabled: !isMax,
+      onClick: () => {
+        postIpc({ kind: 'window_restore' });
+        postIpc({ kind: 'close_bookmark_popup' });
+      },
+    });
+    addMenuRow(mainCard, {
+      iconId: 'icon-minimize',
+      label: 'Minimize',
+      onClick: () => {
+        postIpc({ kind: 'window_minimize' });
+        postIpc({ kind: 'close_bookmark_popup' });
+      },
+    });
+    addMenuRow(mainCard, {
+      iconId: 'icon-maximize',
+      label: 'Maximize',
+      disabled: isMax,
+      onClick: () => {
+        postIpc({ kind: 'window_maximize' });
+        postIpc({ kind: 'close_bookmark_popup' });
+      },
+    });
+    addSeparator(mainCard);
+
+    addMenuRow(mainCard, {
+      iconId: 'icon-new-tab',
+      label: 'New tab',
+      shortcut: 'Ctrl+T',
+      onClick: () => {
+        postIpc({ kind: 'new_tab' });
+        postIpc({ kind: 'close_bookmark_popup' });
+      },
+    });
+    addMenuRow(mainCard, {
+      iconId: 'icon-reopen',
+      label: 'Reopen closed tab',
+      shortcut: 'Ctrl+Shift+T',
+      disabled: !state.has_closed_tabs,
+      onClick: () => {
+        postIpc({ kind: 'reopen_closed_tab' });
+        postIpc({ kind: 'close_bookmark_popup' });
+      },
+    });
+    addMenuRow(mainCard, {
+      iconId: 'icon-star-plus',
+      label: 'Add open pages to bookmarks',
+      shortcut: 'Ctrl+Shift+D',
+      disabled: !state.has_http_tabs,
+      onClick: () => {
+        postIpc({ kind: 'bookmark_all_tabs' });
+        postIpc({ kind: 'close_bookmark_popup' });
+      },
+    });
+    addSeparator(mainCard);
+
+    const submenuList = document.createElement('div');
+    submenuList.className = 'submenu-list';
+    let submenuOpen = false;
+    const showSubmenuRow = addMenuRow(mainCard, {
+      label: 'Show bookmarks bar',
+      shortcut: 'Ctrl+Shift+B',
+      hasSubmenu: true,
+      onClick: () => {
+        submenuOpen = !submenuOpen;
+        buildVisibilitySubmenu(submenuList, showSubmenuRow, submenuOpen);
+      },
+    });
+    mainCard.appendChild(submenuList);
+
+    addMenuRow(mainCard, {
+      iconId: 'icon-sort',
+      label: 'Sort all tabs (A–Z)',
+      disabled: (state.tabs_count || 0) < 2,
+      onClick: () => {
+        postIpc({ kind: 'sort_tabs' });
+        postIpc({ kind: 'close_bookmark_popup' });
+      },
+    });
+    addMenuRow(mainCard, {
+      iconId: 'icon-sleep',
+      label: 'Hibernate background tabs',
+      shortcut: 'Alt+S',
+      onClick: () => {
+        postIpc({ kind: 'sleep_background' });
+        postIpc({ kind: 'close_bookmark_popup' });
+      },
+    });
+    addSeparator(mainCard);
+
+    addMenuRow(mainCard, {
+      iconId: 'icon-close',
+      label: 'Close',
+      shortcut: 'Alt+F4',
+      danger: true,
+      onClick: () => {
+        postIpc({ kind: 'window_close' });
+      },
+    });
+
+    reportSize();
+  }
+
+  function renderPageContextMenu(state) {
+    const mainCard = document.getElementById('main-card');
+    mainCard.className = 'card app-menu-card';
+    mainCard.innerHTML = '';
+
+    const pc = state.page_context || {};
+    const cmds = pc.native_commands || {};
+    const nativeCmd = (name) => cmds[name] || null;
+    const pageUri = pc.page_uri || '';
+    const isHttp = /^https?:\/\//i.test(pageUri);
+    const hasImageSection = pc.kind === 'image' || Boolean(nativeCmd('copyimage') || nativeCmd('saveimageas'));
+    const isGifImage = /\.(gif)(\?|#|$)/i.test(pc.source_uri || '');
+    const mediaNoun = isGifImage ? 'GIF' : 'image';
+
+    const addExpandableSub = (label, iconId, populate) => {
+      const sub = document.createElement('div');
+      sub.className = 'submenu-list';
+      let isOpen = false;
+      const syncSub = () => {
+        sub.innerHTML = '';
+        if (isOpen) populate(sub);
+        sub.classList.toggle('visible', isOpen);
+        row.classList.toggle('active-parent', isOpen);
+        row.setAttribute('aria-expanded', String(isOpen));
+      };
+      const row = addMenuRow(mainCard, {
+        iconId,
+        label,
+        hasSubmenu: true,
+        onClick: () => {
+          isOpen = !isOpen;
+          syncSub();
+          reportSize();
+        },
+      });
+      syncSub();
+      mainCard.appendChild(sub);
+    };
+
+    const execNative = (cmdObj, fallbackName) => {
+      postIpc({
+        kind: 'exec_page_context_command',
+        command_id: cmdObj ? cmdObj.id : -1,
+        fallback: fallbackName || null,
+      });
+    };
+
+    if (pc.link_uri) {
+      addMenuRow(mainCard, {
+        iconId: 'icon-new-tab',
+        label: 'Open link in new tab',
+        onClick: () => {
+          postIpc({ kind: 'open_bookmark_new_tab', url: pc.link_uri, activate: false });
+          postIpc({ kind: 'close_bookmark_popup' });
+        },
+      });
+      addMenuRow(mainCard, {
+        iconId: 'icon-new-win',
+        label: 'Open link in new window',
+        onClick: () => {
+          postIpc({ kind: 'open_bookmark_new_window', url: pc.link_uri, incognito: false });
+          postIpc({ kind: 'close_bookmark_popup' });
+        },
+      });
+      addMenuRow(mainCard, {
+        iconId: 'icon-incognito',
+        label: 'Open link in Incognito window',
+        onClick: () => {
+          postIpc({ kind: 'open_bookmark_new_window', url: pc.link_uri, incognito: true });
+          postIpc({ kind: 'close_bookmark_popup' });
+        },
+      });
+      addMenuRow(mainCard, {
+        iconId: 'icon-link',
+        label: 'Copy link address',
+        onClick: () => {
+          postIpc({ kind: 'copy_text', text: pc.link_uri });
+          postIpc({ kind: 'close_bookmark_popup' });
+        },
+      });
+      const saveLink = nativeCmd('savelinkas');
+      if (saveLink) {
+        addMenuRow(mainCard, {
+          iconId: 'icon-save',
+          label: 'Save link as...',
+          disabled: !saveLink.enabled,
+          onClick: () => execNative(saveLink, null),
+        });
+      }
+      if (/^https?:\/\//i.test(pc.link_uri)) {
+        addMenuRow(mainCard, {
+          iconId: 'icon-qr',
+          label: 'Create QR Code for this link',
+          onClick: () => {
+            postIpc({ kind: 'show_qr_code', url: pc.link_uri });
+          },
+        });
+      }
+      addSeparator(mainCard);
+    }
+
+    if (hasImageSection) {
+      if (pc.source_uri) {
+        addMenuRow(mainCard, {
+          iconId: 'icon-image',
+          label: `Open ${mediaNoun} in new tab`,
+          onClick: () => {
+            postIpc({ kind: 'open_bookmark_new_tab', url: pc.source_uri, activate: true });
+            postIpc({ kind: 'close_bookmark_popup' });
+          },
+        });
+      }
+      const saveImg = nativeCmd('saveimageas');
+      if (saveImg) {
+        addMenuRow(mainCard, {
+          iconId: 'icon-save',
+          label: `Save ${mediaNoun} as...`,
+          disabled: !saveImg.enabled,
+          onClick: () => execNative(saveImg, null),
+        });
+      }
+      const copyImg = nativeCmd('copyimage') || (pc.kind === 'image' ? nativeCmd('copy') : null);
+      addMenuRow(mainCard, {
+        iconId: 'icon-copy',
+        label: `Copy ${mediaNoun}`,
+        onClick: () => execNative(copyImg, 'copy_image'),
+      });
+      if (pc.source_uri) {
+        addMenuRow(mainCard, {
+          iconId: 'icon-link',
+          label: `Copy ${mediaNoun} link`,
+          onClick: () => {
+            postIpc({ kind: 'copy_text', text: pc.source_uri });
+            postIpc({ kind: 'close_bookmark_popup' });
+          },
+        });
+        if (/^https?:\/\//i.test(pc.source_uri)) {
+          addMenuRow(mainCard, {
+            iconId: 'icon-search',
+            label: 'Search image with Google Lens',
+            onClick: () => {
+              postIpc({
+                kind: 'open_bookmark_new_tab',
+                url: `https://lens.google.com/uploadbyurl?url=${encodeURIComponent(pc.source_uri)}`,
+                activate: true,
+              });
+              postIpc({ kind: 'close_bookmark_popup' });
+            },
+          });
+        }
+      }
+      addSeparator(mainCard);
+    }
+
+    if (pc.kind === 'video' || pc.kind === 'audio') {
+      const mNoun = pc.kind === 'video' ? 'video' : 'audio';
+      addMenuRow(mainCard, {
+        iconId: 'icon-forward',
+        label: 'Play / Pause',
+        onClick: () => execNative(null, 'media_toggle_play'),
+      });
+      addMenuRow(mainCard, {
+        iconId: 'icon-volume-off',
+        label: 'Mute / Unmute',
+        onClick: () => execNative(null, 'media_toggle_mute'),
+      });
+      const loopCmd = nativeCmd('loop');
+      addMenuRow(mainCard, {
+        iconId: 'icon-reload',
+        label: 'Loop',
+        onClick: () => execNative(loopCmd, 'media_toggle_loop'),
+      });
+      const ctrlCmd = nativeCmd('showallcontrols') || nativeCmd('controls');
+      addMenuRow(mainCard, {
+        iconId: 'icon-settings',
+        label: 'Show controls',
+        onClick: () => execNative(ctrlCmd, 'media_toggle_controls'),
+      });
+      addExpandableSub('Playback speed', 'icon-zoom', (sub) => {
+        [
+          ['0.5x', '0.5'],
+          ['1x (Normal)', '1'],
+          ['1.25x', '1.25'],
+          ['1.5x', '1.5'],
+          ['2x', '2'],
+        ].forEach(([lbl, rate]) => {
+          addMenuRow(sub, {
+            label: lbl,
+            onClick: () => execNative(null, `media_speed:${rate}`),
+          });
+        });
+      });
+      if (pc.kind === 'video') {
+        const pipCmd = nativeCmd('pictureinpicture');
+        addMenuRow(mainCard, {
+          iconId: 'icon-maximize',
+          label: 'Picture in Picture',
+          onClick: () => execNative(pipCmd, 'media_pip'),
+        });
+        addMenuRow(mainCard, {
+          iconId: 'icon-copy',
+          label: 'Copy video frame',
+          onClick: () => execNative(null, 'copy_image'),
+        });
+      }
+      if (pc.source_uri) {
+        if (/^https?:\/\//i.test(pc.source_uri)) {
+          addMenuRow(mainCard, {
+            iconId: 'icon-new-tab',
+            label: `Open ${mNoun} in new tab`,
+            onClick: () => {
+              postIpc({ kind: 'open_bookmark_new_tab', url: pc.source_uri, activate: true });
+              postIpc({ kind: 'close_bookmark_popup' });
+            },
+          });
+        }
+        const saveMedia = nativeCmd('savevideoas') || nativeCmd('saveaudioas');
+        if (saveMedia || /^https?:\/\//i.test(pc.source_uri)) {
+          addMenuRow(mainCard, {
+            iconId: 'icon-save',
+            label: `Save ${mNoun} as...`,
+            disabled: saveMedia ? !saveMedia.enabled : false,
+            onClick: () => execNative(saveMedia, 'media_download'),
+          });
+        }
+        addMenuRow(mainCard, {
+          iconId: 'icon-link',
+          label: `Copy ${mNoun} address`,
+          onClick: () => {
+            postIpc({ kind: 'copy_text', text: pc.source_uri });
+            postIpc({ kind: 'close_bookmark_popup' });
+          },
+        });
+      }
+      addSeparator(mainCard);
+    }
+
+    if (pc.is_editable) {
+      const undoCmd = nativeCmd('undo');
+      const redoCmd = nativeCmd('redo');
+      const cutCmd = nativeCmd('cut');
+      const copyCmd = nativeCmd('copy');
+      const pasteCmd = nativeCmd('paste');
+      const selAllCmd = nativeCmd('selectall');
+      addMenuRow(mainCard, {
+        iconId: 'icon-undo',
+        label: 'Undo',
+        shortcut: 'Ctrl+Z',
+        disabled: !(undoCmd && undoCmd.enabled),
+        onClick: () => execNative(undoCmd, null),
+      });
+      addMenuRow(mainCard, {
+        iconId: 'icon-redo',
+        label: 'Redo',
+        shortcut: 'Ctrl+Y',
+        disabled: !(redoCmd && redoCmd.enabled),
+        onClick: () => execNative(redoCmd, null),
+      });
+      addSeparator(mainCard);
+      addMenuRow(mainCard, {
+        iconId: 'icon-cut',
+        label: 'Cut',
+        shortcut: 'Ctrl+X',
+        disabled: !(cutCmd && cutCmd.enabled),
+        onClick: () => execNative(cutCmd, null),
+      });
+      addMenuRow(mainCard, {
+        iconId: 'icon-copy',
+        label: 'Copy',
+        shortcut: 'Ctrl+C',
+        disabled: !(copyCmd && copyCmd.enabled),
+        onClick: () => execNative(copyCmd, null),
+      });
+      addMenuRow(mainCard, {
+        iconId: 'icon-paste',
+        label: 'Paste',
+        shortcut: 'Ctrl+V',
+        disabled: !(pasteCmd && pasteCmd.enabled),
+        onClick: () => execNative(pasteCmd, null),
+      });
+      const pastePlainCmd = nativeCmd('pasteandmatchstyle');
+      if (pastePlainCmd) {
+        addMenuRow(mainCard, {
+          iconId: 'icon-paste',
+          label: 'Paste as plain text',
+          shortcut: 'Ctrl+Shift+V',
+          disabled: !pastePlainCmd.enabled,
+          onClick: () => execNative(pastePlainCmd, null),
+        });
+      }
+      addMenuRow(mainCard, {
+        label: 'Select all',
+        shortcut: 'Ctrl+A',
+        disabled: !(selAllCmd && selAllCmd.enabled),
+        onClick: () => execNative(selAllCmd, null),
+      });
+      addSeparator(mainCard);
+    }
+
+    if (pc.selection_text) {
+      const copyCmd = nativeCmd('copy');
+      addMenuRow(mainCard, {
+        iconId: 'icon-copy',
+        label: 'Copy',
+        shortcut: 'Ctrl+C',
+        onClick: () => {
+          if (copyCmd && copyCmd.enabled) {
+            execNative(copyCmd, null);
+          } else {
+            postIpc({ kind: 'copy_text', text: pc.selection_text });
+            postIpc({ kind: 'close_bookmark_popup' });
+          }
+        },
+      });
+      const cleanSel = pc.selection_text.replace(/\s+/g, ' ').trim();
+      const preview = cleanSel.length > 22 ? cleanSel.slice(0, 22) + '...' : cleanSel;
+      if (/^https?:\/\/\S+$/i.test(cleanSel)) {
+        addMenuRow(mainCard, {
+          iconId: 'icon-new-tab',
+          label: `Go to ${preview}`,
+          onClick: () => {
+            postIpc({ kind: 'open_bookmark_new_tab', url: cleanSel, activate: true });
+            postIpc({ kind: 'close_bookmark_popup' });
+          },
+        });
+      }
+      addMenuRow(mainCard, {
+        iconId: 'icon-search',
+        label: `Search ${pc.search_engine_label || 'Google'} for "${preview}"`,
+        onClick: () => {
+          postIpc({ kind: 'search_text_new_tab', query: pc.selection_text });
+          postIpc({ kind: 'close_bookmark_popup' });
+        },
+      });
+      if (isHttp && !pc.is_editable) {
+        addMenuRow(mainCard, {
+          iconId: 'icon-link',
+          label: 'Copy link to highlight',
+          onClick: () => {
+            const base = pageUri.split('#')[0];
+            postIpc({ kind: 'copy_text', text: `${base}#:~:text=${encodeURIComponent(cleanSel)}` });
+            postIpc({ kind: 'close_bookmark_popup' });
+          },
+        });
+      }
+      addMenuRow(mainCard, {
+        iconId: 'icon-translate',
+        label: `Translate "${preview}"`,
+        onClick: () => {
+          postIpc({ kind: 'translate_text_new_tab', text: pc.selection_text });
+          postIpc({ kind: 'close_bookmark_popup' });
+        },
+      });
+      addSeparator(mainCard);
+    }
+
+    if (!pc.link_uri && !pc.is_editable && !pc.selection_text && pc.kind === 'page') {
+      addMenuRow(mainCard, {
+        iconId: 'icon-back',
+        label: 'Back',
+        shortcut: 'Alt+Left arrow',
+        disabled: !pc.can_go_back,
+        onClick: () => {
+          postIpc({ kind: 'back' });
+          postIpc({ kind: 'close_bookmark_popup' });
+        },
+      });
+      addMenuRow(mainCard, {
+        iconId: 'icon-forward',
+        label: 'Forward',
+        shortcut: 'Alt+Right arrow',
+        disabled: !pc.can_go_forward,
+        onClick: () => {
+          postIpc({ kind: 'forward' });
+          postIpc({ kind: 'close_bookmark_popup' });
+        },
+      });
+      addMenuRow(mainCard, {
+        iconId: 'icon-reload',
+        label: 'Refresh',
+        shortcut: 'Ctrl+R',
+        onClick: () => {
+          postIpc({ kind: 'reload' });
+          postIpc({ kind: 'close_bookmark_popup' });
+        },
+      });
+      addSeparator(mainCard);
+
+      const saveCmd = nativeCmd('saveas');
+      addMenuRow(mainCard, {
+        iconId: 'icon-save',
+        label: 'Save as',
+        shortcut: 'Ctrl+S',
+        onClick: () => {
+          if (saveCmd && saveCmd.enabled) {
+            execNative(saveCmd, 'save_as');
+          } else {
+            postIpc({ kind: 'save_page_as' });
+            postIpc({ kind: 'close_bookmark_popup' });
+          }
+        },
+      });
+      const printCmd = nativeCmd('print');
+      addMenuRow(mainCard, {
+        iconId: 'icon-print',
+        label: 'Print',
+        shortcut: 'Ctrl+P',
+        onClick: () => {
+          if (printCmd && printCmd.enabled) {
+            execNative(printCmd, 'print');
+          } else {
+            postIpc({ kind: 'print_page' });
+            postIpc({ kind: 'close_bookmark_popup' });
+          }
+        },
+      });
+      addSeparator(mainCard);
+
+      addMenuRow(mainCard, {
+        iconId: 'icon-qr',
+        label: 'Create QR Code for this page',
+        disabled: !isHttp,
+        onClick: () => {
+          postIpc({ kind: 'show_qr_code', url: pageUri });
+        },
+      });
+      addSeparator(mainCard);
+
+      addMenuRow(mainCard, {
+        iconId: 'icon-translate',
+        label: 'Translate to English',
+        disabled: !isHttp,
+        onClick: () => {
+          postIpc({ kind: 'translate_page', url: pageUri });
+          postIpc({ kind: 'close_bookmark_popup' });
+        },
+      });
+      addSeparator(mainCard);
+
+      addMenuRow(mainCard, {
+        iconId: 'icon-camera',
+        label: 'Screenshot',
+        shortcut: 'Ctrl+Shift+S',
+        onClick: () => {
+          postIpc({ kind: 'take_screenshot' });
+          postIpc({ kind: 'close_bookmark_popup' });
+        },
+      });
+
+      const moreSub = document.createElement('div');
+      moreSub.className = 'submenu-list';
+      let moreOpen = false;
+      const moreRow = addMenuRow(mainCard, {
+        label: 'More tools',
+        hasSubmenu: true,
+        onClick: () => {
+          moreOpen = !moreOpen;
+          moreSub.innerHTML = '';
+          if (moreOpen) {
+            addMenuRow(moreSub, {
+              iconId: 'icon-find',
+              label: 'Find on page',
+              shortcut: 'Ctrl+F',
+              onClick: () => {
+                postIpc({ kind: 'open_find_bar' });
+                postIpc({ kind: 'close_bookmark_popup' });
+              },
+            });
+            addMenuRow(moreSub, {
+              iconId: 'icon-shield',
+              label: 'Cookies & site permissions',
+              onClick: () => {
+                postIpc({ kind: 'open_history_tab', tab: 'cookies', site: pc.active_host || null });
+                postIpc({ kind: 'close_bookmark_popup' });
+              },
+            });
+            addMenuRow(moreSub, {
+              checked: Boolean(pc.shield_enabled_for_active),
+              label: 'Toggle TPT Shield for this site',
+              disabled: !isHttp,
+              onClick: () => {
+                postIpc({ kind: 'toggle_shield' });
+                postIpc({ kind: 'close_bookmark_popup' });
+              },
+            });
+            addMenuRow(moreSub, {
+              iconId: 'icon-link',
+              label: 'Copy page URL',
+              disabled: !isHttp,
+              onClick: () => {
+                postIpc({ kind: 'copy_text', text: pageUri });
+                postIpc({ kind: 'close_bookmark_popup' });
+              },
+            });
+          }
+          moreSub.classList.toggle('visible', moreOpen);
+          moreRow.classList.toggle('active-parent', moreOpen);
+          moreRow.setAttribute('aria-expanded', String(moreOpen));
+          reportSize();
+        },
+      });
+      mainCard.appendChild(moreSub);
+      addSeparator(mainCard);
+    }
+
+    if (!pc.is_editable && (pc.link_uri || pc.selection_text || pc.kind !== 'page')) {
+      addMenuRow(mainCard, {
+        iconId: 'icon-translate',
+        label: 'Translate to English',
+        disabled: !isHttp,
+        onClick: () => {
+          postIpc({ kind: 'translate_page', url: pageUri });
+          postIpc({ kind: 'close_bookmark_popup' });
+        },
+      });
+    }
+
+    if (!pc.is_editable && isHttp) {
+      addMenuRow(mainCard, {
+        iconId: 'icon-code',
+        label: 'View page source',
+        shortcut: 'Ctrl+U',
+        onClick: () => {
+          postIpc({ kind: 'view_page_source' });
+          postIpc({ kind: 'close_bookmark_popup' });
+        },
+      });
+    }
+    const inspectCmd = nativeCmd('inspectelement');
+    addMenuRow(mainCard, {
+      iconId: 'icon-inspect',
+      label: 'Inspect',
+      shortcut: 'F12',
+      onClick: () => {
+        if (inspectCmd && inspectCmd.enabled) {
+          execNative(inspectCmd, 'inspect');
+        } else {
+          postIpc({ kind: 'toggle_devtools' });
+          postIpc({ kind: 'close_bookmark_popup' });
+        }
+      },
+    });
+
+    reportSize();
+  }
+
+  function renderQrCode(state) {
+    const mainCard = document.getElementById('main-card');
+    mainCard.className = 'card qr-card';
+    mainCard.innerHTML = '';
+
+    const titleEl = document.createElement('div');
+    titleEl.className = 'form-title';
+    titleEl.textContent = 'QR Code for this page';
+    mainCard.appendChild(titleEl);
+
+    const qrSize = Number(state.qr_size || 0);
+    const qrPath = state.qr_path || '';
+    if (qrSize > 0 && qrPath) {
+      const frame = document.createElement('div');
+      frame.className = 'qr-frame';
+      const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      svg.setAttribute('width', '184');
+      svg.setAttribute('height', '184');
+      svg.setAttribute('viewBox', `0 0 ${qrSize + 8} ${qrSize + 8}`);
+      svg.setAttribute('shape-rendering', 'crispEdges');
+      const bg = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+      bg.setAttribute('width', String(qrSize + 8));
+      bg.setAttribute('height', String(qrSize + 8));
+      bg.setAttribute('fill', '#ffffff');
+      const p = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      p.setAttribute('d', qrPath);
+      p.setAttribute('transform', 'translate(4,4)');
+      p.setAttribute('fill', '#111827');
+      svg.appendChild(bg);
+      svg.appendChild(p);
+      frame.appendChild(svg);
+      mainCard.appendChild(frame);
+    }
+
+    const urlBox = document.createElement('div');
+    urlBox.className = 'qr-url';
+    urlBox.textContent = state.url || '';
+    urlBox.title = state.url || '';
+    mainCard.appendChild(urlBox);
+
+    const actions = document.createElement('div');
+    actions.className = 'form-actions';
+    actions.style.width = '100%';
+    const copyBtn = document.createElement('button');
+    copyBtn.type = 'button';
+    copyBtn.className = 'btn btn-primary';
+    copyBtn.style.minWidth = '88px';
+    copyBtn.textContent = 'Copy link';
+    copyBtn.addEventListener('click', () => {
+      postIpc({ kind: 'copy_text', text: state.url || '' });
+      copyBtn.textContent = 'Copied!';
+      setTimeout(() => { copyBtn.textContent = 'Copy link'; }, 1200);
+    });
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'btn';
+    closeBtn.textContent = 'Close';
+    closeBtn.addEventListener('click', () => postIpc({ kind: 'close_bookmark_popup' }));
+    actions.appendChild(copyBtn);
+    actions.appendChild(closeBtn);
+    mainCard.appendChild(actions);
+
+    reportSize();
+  }
+
+  function isValidGoogleAvatarUrl(raw) {
+    if (typeof raw !== 'string' || !raw.startsWith('https://')) return false;
+    try {
+      const u = new URL(raw);
+      return u.protocol === 'https:' && (u.hostname === 'googleusercontent.com' || u.hostname.endsWith('.googleusercontent.com'));
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function makeAvatarEl(prof, cls) {
+    const av = document.createElement('span');
+    av.className = cls;
+    const initial = (prof.name || 'P').trim().slice(0, 1).toUpperCase() || 'P';
+    av.style.background = /^#[0-9a-fA-F]{6}$/.test(prof.color_hex || '') ? prof.color_hex : '#38bdf8';
+    if (isValidGoogleAvatarUrl(prof.google_avatar_url)) {
+      const img = document.createElement('img');
+      img.referrerPolicy = 'no-referrer';
+      img.src = prof.google_avatar_url;
+      img.alt = prof.name || 'Profile';
+      img.onerror = () => { av.textContent = initial; };
+      av.appendChild(img);
+    } else {
+      av.textContent = initial;
+    }
+    return av;
+  }
+
+  function renderProfileMenu(state) {
+    const mainCard = document.getElementById('main-card');
+    mainCard.className = 'card app-menu-card';
+    mainCard.innerHTML = '';
+    const active = state.active_profile || { id: 'default', name: 'Personal', color_hex: '#38bdf8' };
+    const profiles = Array.isArray(state.profiles) ? state.profiles : [active];
+
+    const hdr = document.createElement('div');
+    hdr.className = 'profile-header-card';
+    hdr.appendChild(makeAvatarEl(active, 'profile-avatar-lg'));
+
+    const nameEl = document.createElement('div');
+    nameEl.style.cssText = 'font-size:14px;font-weight:700;color:var(--text);';
+    nameEl.textContent = active.name || 'Personal';
+    hdr.appendChild(nameEl);
+
+    const emailEl = document.createElement('div');
+    emailEl.className = 'profile-email';
+    emailEl.textContent = active.google_email ? active.google_email : 'Not signed in to Google';
+    hdr.appendChild(emailEl);
+
+    const gBtn = document.createElement('button');
+    gBtn.type = 'button';
+    gBtn.className = active.google_email ? 'btn' : 'btn btn-primary';
+    gBtn.style.marginTop = '4px';
+    gBtn.textContent = active.google_email ? 'Unlink Google account' : 'Sign in with Google';
+    gBtn.addEventListener('click', () => {
+      postIpc({
+        kind: active.google_email ? 'unlink_profile_google' : 'sign_in_profile_google',
+        id: active.id,
+      });
+      if (!active.google_email) postIpc({ kind: 'close_bookmark_popup' });
+    });
+    hdr.appendChild(gBtn);
+    mainCard.appendChild(hdr);
+
+    const others = profiles.filter((p) => p.id !== active.id);
+    if (others.length > 0) {
+      const lbl = document.createElement('div');
+      lbl.style.cssText = 'padding:7px 14px 3px;font-size:11px;font-weight:600;color:var(--text-muted);text-transform:uppercase;letter-spacing:0.04em;';
+      lbl.textContent = 'Other profiles';
+      mainCard.appendChild(lbl);
+
+      for (const prof of others) {
+        const row = document.createElement('button');
+        row.type = 'button';
+        row.className = 'menu-item';
+        row.appendChild(makeAvatarEl(prof, 'profile-avatar-sm'));
+        const txt = document.createElement('span');
+        txt.className = 'menu-label';
+        txt.textContent = prof.google_email ? `${prof.name} (${prof.google_email})` : prof.name;
+        row.appendChild(txt);
+        row.addEventListener('click', () => {
+          postIpc({ kind: 'switch_profile', id: prof.id });
+          postIpc({ kind: 'close_bookmark_popup' });
+        });
+        mainCard.appendChild(row);
+      }
+      const sep1 = document.createElement('div');
+      sep1.className = 'menu-sep';
+      mainCard.appendChild(sep1);
+    }
+
+    const addRow = document.createElement('div');
+    addRow.className = 'profile-add-row';
+    const addInput = document.createElement('input');
+    addInput.type = 'text';
+    addInput.placeholder = 'New profile name...';
+    const addBtn = document.createElement('button');
+    addBtn.type = 'button';
+    addBtn.className = 'btn btn-primary';
+    addBtn.textContent = 'Add';
+    const submitAdd = () => {
+      const nm = addInput.value.trim() || 'New Profile';
+      postIpc({ kind: 'create_profile', name: nm, color_hex: null });
+      postIpc({ kind: 'close_bookmark_popup' });
+    };
+    addBtn.addEventListener('click', submitAdd);
+    addInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        submitAdd();
+      }
+    });
+    addRow.appendChild(addInput);
+    addRow.appendChild(addBtn);
+    mainCard.appendChild(addRow);
+
+    const manageBtn = document.createElement('button');
+    manageBtn.type = 'button';
+    manageBtn.className = 'menu-item';
+    manageBtn.textContent = 'Manage profiles';
+    manageBtn.addEventListener('click', () => {
+      postIpc({ kind: 'open_settings', site: null });
+      postIpc({ kind: 'close_bookmark_popup' });
+    });
+    mainCard.appendChild(manageBtn);
+
+    const incogBtn = document.createElement('button');
+    incogBtn.type = 'button';
+    incogBtn.className = 'menu-item';
+    incogBtn.textContent = 'New Incognito window';
+    incogBtn.addEventListener('click', () => {
+      postIpc({ kind: 'new_incognito_window' });
+      postIpc({ kind: 'close_bookmark_popup' });
+    });
+    mainCard.appendChild(incogBtn);
+
+    reportSize();
+  }
+
+  function formatVpnBytes(n) {
+    const bytes = Number(n) || 0;
+    if (bytes >= 1073741824) return `${(bytes / 1073741824).toFixed(2)} GB`;
+    if (bytes >= 1048576) return `${(bytes / 1048576).toFixed(1)} MB`;
+    if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${bytes} B`;
+  }
+
+  const vpnRegionDisplay = (typeof Intl !== 'undefined' && Intl.DisplayNames)
+    ? new Intl.DisplayNames(['en'], { type: 'region' })
+    : null;
+  function countryFullName(rawCode) {
+    const cc = String(rawCode || 'VPN').trim().toUpperCase();
+    if (cc === 'DOH') return 'Direct DoH';
+    if (cc === 'CF') return 'Cloudflare';
+    if (cc === 'TOR') return 'Tor Network';
+    if (cc === 'VPN' || cc === 'ALL') return 'Other';
+    if (cc === 'UK') return 'United Kingdom';
+    if (vpnRegionDisplay && /^[A-Z]{2}$/.test(cc)) {
+      try { return vpnRegionDisplay.of(cc) || cc; } catch (_) {}
+    }
+    return cc;
+  }
+
+  function createCountryFlagSvg(rawCode) {
+    const cc = String(rawCode || 'VPN').trim().toUpperCase();
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('viewBox', '0 0 24 16');
+    svg.setAttribute('aria-hidden', 'true');
+    svg.classList.add('vpn-flag-svg');
+    const el = (tag, attrs) => {
+      const n = document.createElementNS(ns, tag);
+      for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
+      svg.appendChild(n);
+      return n;
+    };
+    const r = (x, y, w, h, fill) => el('rect', { x, y, width: w, height: h, fill });
+    const c = (cx, cy, rad, fill) => el('circle', { cx, cy, r: rad, fill });
+    const p = (d, fill) => el('path', { d, fill });
+    const star = (cx, cy, R, fill) => {
+      const pts = [];
+      for (let i = 0; i < 10; i++) {
+        const rad = i % 2 === 0 ? R : R * 0.4;
+        const a = -Math.PI / 2 + (i * Math.PI) / 5;
+        pts.push(`${(cx + rad * Math.cos(a)).toFixed(2)},${(cy + rad * Math.sin(a)).toFixed(2)}`);
+      }
+      el('polygon', { points: pts.join(' '), fill });
+    };
+    const h3 = (a, b, d) => { r(0, 0, 24, 5.34, a); r(0, 5.33, 24, 5.34, b); r(0, 10.66, 24, 5.34, d); };
+    const v3 = (a, b, d) => { r(0, 0, 8, 16, a); r(8, 0, 8, 16, b); r(16, 0, 8, 16, d); };
+
+    if (cc === 'US') {
+      r(0, 0, 24, 16, '#ffffff');
+      for (let i = 0; i < 7; i++) r(0, i * 2.46, 24, 1.23, '#b91c1c');
+      r(0, 0, 10.5, 8.6, '#1e3a8a');
+      for (let row = 0; row < 3; row++) {
+        for (let col = 0; col < 4; col++) {
+          c(1.6 + col * 2.4, 1.8 + row * 2.5, 0.55, '#ffffff');
+        }
+      }
+    } else if (cc === 'GB' || cc === 'UK') {
+      r(0, 0, 24, 16, '#012169');
+      p('M0,0 L24,16 M24,0 L0,16', 'none').setAttribute('stroke', '#ffffff');
+      const d1 = p('M0,0 L24,16 M24,0 L0,16', 'none');
+      d1.setAttribute('stroke', '#ffffff'); d1.setAttribute('stroke-width', '3.2');
+      const d2 = p('M0,0 L24,16 M24,0 L0,16', 'none');
+      d2.setAttribute('stroke', '#c8102e'); d2.setAttribute('stroke-width', '1.4');
+      r(0, 5.6, 24, 4.8, '#ffffff'); r(9.6, 0, 4.8, 16, '#ffffff');
+      r(0, 6.4, 24, 3.2, '#c8102e'); r(10.4, 0, 3.2, 16, '#c8102e');
+    } else if (cc === 'JP') {
+      r(0, 0, 24, 16, '#ffffff'); c(12, 8, 4.4, '#bc002d');
+    } else if (cc === 'SG') {
+      r(0, 0, 24, 8, '#ef3340'); r(0, 8, 24, 8, '#ffffff');
+      c(5.4, 4, 2.4, '#ffffff'); c(6.4, 4, 2.1, '#ef3340');
+      star(7.6, 2.8, 0.7, '#ffffff'); star(8.8, 3.9, 0.7, '#ffffff');
+      star(7.6, 5.2, 0.7, '#ffffff'); star(6.4, 4.5, 0.7, '#ffffff');
+    } else if (cc === 'DE') { h3('#111827', '#dd0000', '#ffce00'); }
+    else if (cc === 'NL') { h3('#ae1c28', '#ffffff', '#21468b'); }
+    else if (cc === 'RU') { h3('#ffffff', '#0039a6', '#d52b1e'); }
+    else if (cc === 'AT') { h3('#ed2939', '#ffffff', '#ed2939'); }
+    else if (cc === 'HU') { h3('#cd2a3e', '#ffffff', '#436f4d'); }
+    else if (cc === 'BG') { h3('#ffffff', '#00966e', '#d62612'); }
+    else if (cc === 'PL') { r(0, 0, 24, 8, '#ffffff'); r(0, 8, 24, 8, '#dc143c'); }
+    else if (cc === 'UA') { r(0, 0, 24, 8, '#0057b7'); r(0, 8, 24, 8, '#ffd700'); }
+    else if (cc === 'ID') { r(0, 0, 24, 8, '#ce1126'); r(0, 8, 24, 8, '#ffffff'); }
+    else if (cc === 'FR') { v3('#0055a4', '#ffffff', '#ef4135'); }
+    else if (cc === 'IT') { v3('#009246', '#ffffff', '#ce2b37'); }
+    else if (cc === 'BE') { v3('#111827', '#fae042', '#ed2939'); }
+    else if (cc === 'IE') { v3('#169b62', '#ffffff', '#ff883e'); }
+    else if (cc === 'RO') { v3('#002b7f', '#fcd116', '#ce1126'); }
+    else if (cc === 'MX') { v3('#006847', '#ffffff', '#ce1126'); c(12, 8, 1.8, '#8b5a2b'); }
+    else if (cc === 'CA') {
+      r(0, 0, 6, 16, '#ff0000'); r(6, 0, 12, 16, '#ffffff'); r(18, 0, 6, 16, '#ff0000');
+      p('M12,3 L13.1,5.8 L15.6,5.2 L14.4,7.6 L16.2,8.8 L13.4,9.8 L13.7,11.2 L12.4,11 L12.4,13.2 L11.6,13.2 L11.6,11 L10.3,11.2 L10.6,9.8 L7.8,8.8 L9.6,7.6 L8.4,5.2 L10.9,5.8 Z', '#ff0000');
+    } else if (cc === 'SE') {
+      r(0, 0, 24, 16, '#006aa7'); r(0, 6.4, 24, 3.2, '#fecc00'); r(7.2, 0, 3.2, 16, '#fecc00');
+    } else if (cc === 'FI') {
+      r(0, 0, 24, 16, '#ffffff'); r(0, 6.2, 24, 3.6, '#003580'); r(7.0, 0, 3.6, 16, '#003580');
+    } else if (cc === 'DK') {
+      r(0, 0, 24, 16, '#c60c30'); r(0, 6.8, 24, 2.4, '#ffffff'); r(7.5, 0, 2.4, 16, '#ffffff');
+    } else if (cc === 'NO') {
+      r(0, 0, 24, 16, '#ba0c2f'); r(0, 6, 24, 4, '#ffffff'); r(6.8, 0, 4, 16, '#ffffff');
+      r(0, 7, 24, 2, '#00205b'); r(7.8, 0, 2, 16, '#00205b');
+    } else if (cc === 'IS') {
+      r(0, 0, 24, 16, '#02529c'); r(0, 6, 24, 4, '#ffffff'); r(6.8, 0, 4, 16, '#ffffff');
+      r(0, 7, 24, 2, '#dc1e35'); r(7.8, 0, 2, 16, '#dc1e35');
+    } else if (cc === 'CH') {
+      r(0, 0, 24, 16, '#ff0000'); r(10.3, 3.2, 3.4, 9.6, '#ffffff'); r(7.2, 6.3, 9.6, 3.4, '#ffffff');
+    } else if (cc === 'KR') {
+      r(0, 0, 24, 16, '#ffffff');
+      p('M12,4 A4,4 0 0,1 12,12 A2,2 0 0,1 12,8 A2,2 0 0,0 12,4 Z', '#cd2e3a');
+      p('M12,12 A4,4 0 0,1 12,4 A2,2 0 0,1 12,8 A2,2 0 0,0 12,12 Z', '#0047a0');
+      r(3.5, 3, 3, 0.8, '#111827'); r(3.5, 12.2, 3, 0.8, '#111827');
+      r(17.5, 3, 3, 0.8, '#111827'); r(17.5, 12.2, 3, 0.8, '#111827');
+    } else if (cc === 'HK') {
+      r(0, 0, 24, 16, '#de2910'); c(12, 8, 3.2, '#ffffff'); c(12, 8, 1.1, '#de2910');
+    } else if (cc === 'TW') {
+      r(0, 0, 24, 16, '#fe0000'); r(0, 0, 12, 8, '#000095'); c(6, 4, 2.1, '#ffffff');
+    } else if (cc === 'CN') {
+      r(0, 0, 24, 16, '#de2910'); star(4.2, 4.2, 2.1, '#ffde00');
+      star(7.6, 2.2, 0.7, '#ffde00'); star(8.8, 3.7, 0.7, '#ffde00');
+      star(8.8, 5.6, 0.7, '#ffde00'); star(7.6, 7.0, 0.7, '#ffde00');
+    } else if (cc === 'VN') {
+      r(0, 0, 24, 16, '#da251d'); star(12, 8, 4.2, '#ffff00');
+    } else if (cc === 'TR') {
+      r(0, 0, 24, 16, '#e30a17'); c(9.6, 8, 3.6, '#ffffff'); c(10.8, 8, 2.9, '#e30a17');
+      star(14.5, 8, 1.5, '#ffffff');
+    } else if (cc === 'AU' || cc === 'NZ') {
+      r(0, 0, 24, 16, '#00008b'); r(0, 0, 11, 8, '#012169');
+      r(0, 3.2, 11, 1.6, '#ffffff'); r(4.7, 0, 1.6, 8, '#ffffff');
+      r(0, 3.6, 11, 0.8, '#c8102e'); r(5.1, 0, 0.8, 8, '#c8102e');
+      const sc = cc === 'NZ' ? '#cc142b' : '#ffffff';
+      star(17.5, 4, 1.0, sc); star(20.5, 7, 1.0, sc); star(17.5, 11.5, 1.1, sc); star(14.8, 7.5, 0.9, sc);
+      if (cc === 'AU') star(5.5, 12, 1.5, '#ffffff');
+    } else if (cc === 'BR') {
+      r(0, 0, 24, 16, '#009c3b');
+      el('polygon', { points: '12,2 21.5,8 12,14 2.5,8', fill: '#ffdf00' });
+      c(12, 8, 3.2, '#002776');
+      r(8.9, 7.5, 6.2, 1.0, '#ffffff');
+    } else if (cc === 'IN') {
+      h3('#ff9933', '#ffffff', '#138808');
+      c(12, 8, 2.1, '#000080'); c(12, 8, 1.5, '#ffffff'); c(12, 8, 0.5, '#000080');
+    } else if (cc === 'CL') {
+      r(0, 0, 24, 8, '#ffffff'); r(0, 8, 24, 8, '#d52b1e'); r(0, 0, 8, 8, '#0039a6');
+      star(4, 4, 2.0, '#ffffff');
+    } else if (cc === 'TH') {
+      r(0, 0, 24, 2.6, '#a51931'); r(0, 2.6, 24, 2.6, '#f4f5f8'); r(0, 5.2, 24, 5.6, '#2d2a4a');
+      r(0, 10.8, 24, 2.6, '#f4f5f8'); r(0, 13.4, 24, 2.6, '#a51931');
+    } else if (cc === 'ES') {
+      r(0, 0, 24, 4, '#aa151b'); r(0, 4, 24, 8, '#f1bf00'); r(0, 12, 24, 4, '#aa151b');
+      r(5.5, 6, 2.4, 4, '#aa151b');
+    } else if (cc === 'PT') {
+      r(0, 0, 9.6, 16, '#006600'); r(9.6, 0, 14.4, 16, '#ff0000'); c(9.6, 8, 2.6, '#ffff00');
+    } else if (cc === 'CZ') {
+      r(0, 0, 24, 8, '#ffffff'); r(0, 8, 24, 8, '#d7141a');
+      el('polygon', { points: '0,0 12,8 0,16', fill: '#11457e' });
+    } else if (cc === 'AR') {
+      h3('#74acdf', '#ffffff', '#74acdf'); c(12, 8, 1.8, '#f6b40e');
+    } else if (cc === 'MY') {
+      r(0, 0, 24, 16, '#ffffff');
+      for (let i = 0; i < 7; i++) r(0, i * 2.46, 24, 1.23, '#cc0001');
+      r(0, 0, 11, 8.6, '#010066'); c(4.6, 4.3, 2.2, '#ffcc00'); c(5.5, 4.3, 1.9, '#010066');
+      star(7.6, 4.3, 1.4, '#ffcc00');
+    } else if (cc === 'PH') {
+      r(0, 0, 24, 8, '#0038a8'); r(0, 8, 24, 8, '#ce1126');
+      el('polygon', { points: '0,0 11,8 0,16', fill: '#ffffff' }); c(3.8, 8, 1.6, '#fcd116');
+    } else if (cc === 'DOH' || cc === 'CF') {
+      r(0, 0, 24, 16, cc === 'CF' ? '#ea580c' : '#0284c7'); c(12, 8, 3.6, '#ffffff'); c(12, 8, 1.7, cc === 'CF' ? '#ea580c' : '#0284c7');
+    } else if (cc === 'TOR') {
+      r(0, 0, 24, 16, '#6d28d9'); c(12, 8, 4.2, '#ddd6fe'); c(12, 8, 2.0, '#6d28d9');
+    } else {
+      r(0, 0, 24, 16, '#334155'); c(12, 8, 4.5, '#38bdf8'); c(12, 8, 2.4, '#334155');
+    }
+    return svg;
+  }
+
+  function renderVpnMenu(state) {
+    const mainCard = document.getElementById('main-card');
+    const prevScrollTop = mainCard.scrollTop;
+    mainCard.className = 'card vpn-menu-card';
+
+    const vpn = state.vpn || {};
+    let root = mainCard.querySelector('#vpn-menu-root');
+    const isInitialMount = !root || mainCard.dataset.activeMode !== 'vpn_menu';
+
+    if (isInitialMount) {
+      mainCard.innerHTML = '';
+      mainCard.dataset.activeMode = 'vpn_menu';
+      root = document.createElement('div');
+      root.id = 'vpn-menu-root';
+
+      const hdr = document.createElement('div');
+      hdr.className = 'vpn-hero';
+
+      const statusBar = document.createElement('div');
+      statusBar.className = 'vpn-status-bar';
+      const statusLeft = document.createElement('div');
+      statusLeft.className = 'vpn-status-left';
+      const heroBadge = document.createElement('div');
+      heroBadge.className = 'vpn-hero-badge';
+      heroBadge.appendChild(createSvgIcon('icon-lock', 14));
+      const titleEl = document.createElement('div');
+      titleEl.id = 'vpn-menu-title';
+      titleEl.className = 'vpn-hero-title';
+      const timerEl = document.createElement('span');
+      timerEl.className = 'vpn-session-timer';
+      statusLeft.appendChild(heroBadge);
+      statusLeft.appendChild(titleEl);
+      statusLeft.appendChild(timerEl);
+      statusBar.appendChild(statusLeft);
+      hdr.appendChild(statusBar);
+
+      const toggleBtn = document.createElement('button');
+      toggleBtn.type = 'button';
+      toggleBtn.id = 'vpn-menu-toggle-btn';
+      toggleBtn.className = 'vpn-cta-connect';
+      const powerSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      powerSvg.setAttribute('viewBox', '0 0 24 24');
+      powerSvg.setAttribute('fill', 'none');
+      powerSvg.setAttribute('stroke', 'currentColor');
+      powerSvg.setAttribute('stroke-width', '2.3');
+      powerSvg.setAttribute('stroke-linecap', 'round');
+      powerSvg.setAttribute('stroke-linejoin', 'round');
+      powerSvg.classList.add('vpn-power-icon');
+      const pArc = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      pArc.setAttribute('d', 'M18.36 6.64a9 9 0 1 1-12.73 0');
+      const pLine = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+      pLine.setAttribute('x1', '12');
+      pLine.setAttribute('y1', '2');
+      pLine.setAttribute('x2', '12');
+      pLine.setAttribute('y2', '12');
+      powerSvg.appendChild(pArc);
+      powerSvg.appendChild(pLine);
+      const toggleLbl = document.createElement('span');
+      toggleLbl.className = 'vpn-power-label';
+      toggleLbl.textContent = 'Connect';
+      toggleBtn.appendChild(powerSvg);
+      toggleBtn.appendChild(toggleLbl);
+      toggleBtn.addEventListener('click', () => {
+        postIpc({ kind: 'toggle_vpn', enabled: !Boolean(root._vpn && root._vpn.enabled) });
+      });
+      hdr.appendChild(toggleBtn);
+
+      const subEl = document.createElement('div');
+      subEl.id = 'vpn-menu-sub';
+      subEl.className = 'vpn-hero-sub';
+      hdr.appendChild(subEl);
+
+      root.appendChild(hdr);
+
+      const errEl = document.createElement('div');
+      errEl.id = 'vpn-menu-error';
+      errEl.className = 'vpn-error-banner';
+      errEl.setAttribute('role', 'alert');
+      root.appendChild(errEl);
+
+      const moreBtn = document.createElement('button');
+      moreBtn.type = 'button';
+      moreBtn.id = 'vpn-menu-more-btn';
+      moreBtn.setAttribute('aria-expanded', 'false');
+      const moreLbl = document.createElement('span');
+      moreLbl.textContent = 'Countries & Servers';
+      const moreChev = document.createElement('span');
+      moreChev.className = 'vpn-more-chevron';
+      moreChev.textContent = '▾';
+      moreBtn.appendChild(moreLbl);
+      moreBtn.appendChild(moreChev);
+      root.appendChild(moreBtn);
+
+      const morePanel = document.createElement('div');
+      morePanel.id = 'vpn-menu-more-panel';
+      root._moreExpanded = false;
+      root._advancedExpanded = false;
+      moreBtn.addEventListener('click', () => {
+        root._moreExpanded = !root._moreExpanded;
+        moreBtn.setAttribute('aria-expanded', root._moreExpanded ? 'true' : 'false');
+        morePanel.classList.toggle('is-open', root._moreExpanded);
+        reportSize();
+      });
+
+      const advPanel = document.createElement('div');
+      advPanel.id = 'vpn-menu-advanced-panel';
+
+      const moreMetrics = document.createElement('div');
+      moreMetrics.className = 'vpn-more-metrics';
+
+      const metricsGrid = document.createElement('div');
+      metricsGrid.className = 'vpn-metrics-grid';
+      const leftCol = document.createElement('div');
+      leftCol.className = 'vpn-metric-col';
+      const epBlock = document.createElement('div');
+      const epLbl = document.createElement('div');
+      epLbl.className = 'vpn-metric-lbl';
+      epLbl.textContent = 'VPN Server';
+      const epVal = document.createElement('div');
+      epVal.className = 'vpn-metric-val';
+      epBlock.appendChild(epLbl);
+      epBlock.appendChild(epVal);
+      const protoBlock = document.createElement('div');
+      const protoInfoLbl = document.createElement('div');
+      protoInfoLbl.className = 'vpn-metric-lbl';
+      protoInfoLbl.textContent = 'Protocol';
+      const protoInfoVal = document.createElement('div');
+      protoInfoVal.className = 'vpn-metric-val';
+      protoBlock.appendChild(protoInfoLbl);
+      protoBlock.appendChild(protoInfoVal);
+      leftCol.appendChild(epBlock);
+      leftCol.appendChild(protoBlock);
+
+      const rightCol = document.createElement('div');
+      rightCol.className = 'vpn-metric-col';
+      const loadCard = document.createElement('div');
+      loadCard.className = 'vpn-load-card';
+      const loadLbl = document.createElement('div');
+      loadLbl.className = 'vpn-metric-lbl';
+      loadLbl.textContent = 'Server load';
+      const loadRow = document.createElement('div');
+      loadRow.className = 'vpn-load-row';
+      const loadVal = document.createElement('span');
+      loadVal.className = 'vpn-metric-val';
+      const loadBar = document.createElement('span');
+      loadBar.className = 'vpn-load-bar';
+      const loadFill = document.createElement('span');
+      loadFill.className = 'vpn-load-fill';
+      loadBar.appendChild(loadFill);
+      loadRow.appendChild(loadVal);
+      loadRow.appendChild(loadBar);
+      loadCard.appendChild(loadLbl);
+      loadCard.appendChild(loadRow);
+
+      const trafficBlock = document.createElement('div');
+      const trafficLbl = document.createElement('div');
+      trafficLbl.className = 'vpn-metric-lbl';
+      trafficLbl.textContent = 'Total traffic';
+      const trafficVal = document.createElement('div');
+      trafficVal.className = 'vpn-metric-val';
+      trafficBlock.appendChild(trafficLbl);
+      trafficBlock.appendChild(trafficVal);
+      rightCol.appendChild(loadCard);
+      rightCol.appendChild(trafficBlock);
+      metricsGrid.appendChild(leftCol);
+      metricsGrid.appendChild(rightCol);
+
+      const sparkBox = document.createElement('div');
+      sparkBox.className = 'vpn-spark-box';
+      const sparkHdr = document.createElement('div');
+      sparkHdr.className = 'vpn-spark-hdr';
+      const sparkTitle = document.createElement('span');
+      sparkTitle.textContent = 'Current traffic (KB/s)';
+      const sparkRates = document.createElement('span');
+      sparkRates.className = 'vpn-spark-rates';
+      const rateDnEl = document.createElement('span');
+      rateDnEl.className = 'vpn-rate-dn';
+      rateDnEl.textContent = '↓ 0 B/s';
+      const rateUpEl = document.createElement('span');
+      rateUpEl.className = 'vpn-rate-up';
+      rateUpEl.textContent = '↑ 0 B/s';
+      sparkRates.appendChild(rateDnEl);
+      sparkRates.appendChild(rateUpEl);
+      sparkHdr.appendChild(sparkTitle);
+      sparkHdr.appendChild(sparkRates);
+      const sparkSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      sparkSvg.setAttribute('viewBox', '0 0 340 34');
+      sparkSvg.setAttribute('preserveAspectRatio', 'none');
+      sparkSvg.classList.add('vpn-spark-svg');
+      const gridLine = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+      gridLine.setAttribute('x1', '0');
+      gridLine.setAttribute('y1', '17');
+      gridLine.setAttribute('x2', '340');
+      gridLine.setAttribute('y2', '17');
+      gridLine.setAttribute('stroke', 'rgba(255,255,255,0.08)');
+      gridLine.setAttribute('stroke-dasharray', '3 3');
+      const dnPath = document.createElementNS('http://www.w3.org/2000/svg', 'polyline');
+      dnPath.setAttribute('fill', 'none');
+      dnPath.setAttribute('stroke', '#22e59f');
+      dnPath.setAttribute('stroke-width', '1.6');
+      dnPath.setAttribute('points', '0,31 340,31');
+      const upPath = document.createElementNS('http://www.w3.org/2000/svg', 'polyline');
+      upPath.setAttribute('fill', 'none');
+      upPath.setAttribute('stroke', '#e85d75');
+      upPath.setAttribute('stroke-width', '1.4');
+      upPath.setAttribute('stroke-dasharray', '3 2');
+      upPath.setAttribute('points', '0,32 340,32');
+      sparkSvg.appendChild(gridLine);
+      sparkSvg.appendChild(dnPath);
+      sparkSvg.appendChild(upPath);
+      sparkBox.appendChild(sparkHdr);
+      sparkBox.appendChild(sparkSvg);
+      moreMetrics.appendChild(metricsGrid);
+      moreMetrics.appendChild(sparkBox);
+      advPanel.appendChild(moreMetrics);
+
+      const serversWrap = document.createElement('div');
+      serversWrap.id = 'vpn-menu-servers-wrap';
+
+      const searchWrap = document.createElement('div');
+      searchWrap.className = 'vpn-search-wrap';
+      const searchIco = document.createElement('span');
+      searchIco.className = 'vpn-search-icon';
+      searchIco.appendChild(createSvgIcon('icon-search', 13));
+      const searchInp = document.createElement('input');
+      searchInp.type = 'text';
+      searchInp.id = 'vpn-menu-search';
+      searchInp.className = 'vpn-search-input';
+      searchInp.placeholder = 'Browse from...';
+      searchInp.setAttribute('aria-label', 'Filter VPN servers');
+      searchInp.addEventListener('input', () => {
+        root._searchQuery = searchInp.value.trim().toLowerCase();
+        if (currentState && currentState.mode === 'vpn_menu') {
+          renderVpnMenu(currentState);
+        }
+      });
+      searchWrap.appendChild(searchIco);
+      searchWrap.appendChild(searchInp);
+      serversWrap.appendChild(searchWrap);
+
+      const tabsBar = document.createElement('div');
+      tabsBar.className = 'vpn-tabs-bar';
+      const tabsList = document.createElement('div');
+      tabsList.className = 'vpn-tabs-list';
+      const tabButtons = {};
+      for (const [tabKey, tabLabel] of [
+        ['all', 'All'],
+        ['sc', 'Secure Core'],
+        ['tor', 'Tor'],
+      ]) {
+        const tb = document.createElement('button');
+        tb.type = 'button';
+        tb.className = 'vpn-tab-btn' + (tabKey === 'all' ? ' is-active' : '');
+        tb.textContent = tabLabel;
+        tb.addEventListener('click', () => {
+          root._activeTab = tabKey;
+          for (const [k, btn] of Object.entries(tabButtons)) {
+            btn.classList.toggle('is-active', k === tabKey);
+          }
+          if (currentState && currentState.mode === 'vpn_menu') {
+            renderVpnMenu(currentState);
+          }
+        });
+        tabButtons[tabKey] = tb;
+        tabsList.appendChild(tb);
+      }
+      const syncRegionsBtn = document.createElement('button');
+      syncRegionsBtn.type = 'button';
+      syncRegionsBtn.id = 'vpn-menu-sync-regions';
+      syncRegionsBtn.className = 'vpn-mini-btn';
+      syncRegionsBtn.textContent = 'Sync';
+      syncRegionsBtn.title = 'Fetch live multi-region proxy servers';
+      syncRegionsBtn.addEventListener('click', () => {
+        syncRegionsBtn.textContent = 'Syncing...';
+        root._syncingRegions = true;
+        postIpc({ kind: 'sync_vpn_regions' });
+      });
+      tabsBar.appendChild(tabsList);
+
+      const countriesHdr = document.createElement('div');
+      countriesHdr.className = 'vpn-countries-hdr';
+      const countriesHdrLbl = document.createElement('span');
+      countriesHdrLbl.textContent = 'Countries (0)';
+      countriesHdr.appendChild(countriesHdrLbl);
+      countriesHdr.appendChild(syncRegionsBtn);
+      serversWrap.appendChild(countriesHdr);
+
+      const quickBtn = document.createElement('button');
+      quickBtn.type = 'button';
+      quickBtn.id = 'vpn-menu-quick-connect';
+      quickBtn.className = 'vpn-fastest-row';
+      const fastestBadge = document.createElement('span');
+      fastestBadge.className = 'vpn-fastest-badge';
+      fastestBadge.appendChild(createSvgIcon('icon-bolt', 12));
+      const quickTxt = document.createElement('span');
+      quickTxt.textContent = 'Fastest country';
+      quickBtn.appendChild(fastestBadge);
+      quickBtn.appendChild(quickTxt);
+      quickBtn.title = 'Quick Connect to fastest country';
+      quickBtn.addEventListener('click', () => {
+        postIpc({ kind: 'quick_connect_vpn' });
+      });
+      const optBtn = document.createElement('button');
+      optBtn.type = 'button';
+      optBtn.id = 'vpn-menu-optimize';
+      optBtn.textContent = 'Optimize Route';
+      optBtn.addEventListener('click', () => {
+        postIpc({ kind: 'optimize_vpn_route', auto_optimize: null });
+      });
+      serversWrap.appendChild(quickBtn);
+
+      const serversList = document.createElement('div');
+      serversList.id = 'vpn-menu-servers-list';
+      serversWrap.appendChild(serversList);
+      morePanel.appendChild(serversWrap);
+      root._expandedCountries = {};
+
+      const simpleFeaturesCard = document.createElement('div');
+      simpleFeaturesCard.className = 'vpn-features-glass';
+
+      const ksBtn = document.createElement('button');
+      ksBtn.type = 'button';
+      ksBtn.id = 'vpn-menu-ks-btn';
+      ksBtn.className = 'menu-item';
+      const ksLbl = document.createElement('span');
+      ksLbl.className = 'menu-label';
+      ksLbl.textContent = 'Kill Switch';
+      const ksVal = document.createElement('span');
+      ksVal.className = 'vpn-pill';
+      ksBtn.appendChild(ksLbl);
+      ksBtn.appendChild(ksVal);
+      ksBtn.addEventListener('click', () => {
+        postIpc({ kind: 'set_vpn_kill_switch', enabled: (root._vpn && root._vpn.kill_switch) === false });
+      });
+      simpleFeaturesCard.appendChild(ksBtn);
+      morePanel.appendChild(simpleFeaturesCard);
+
+      const advBtn = document.createElement('button');
+      advBtn.type = 'button';
+      advBtn.id = 'vpn-menu-advanced-btn';
+      advBtn.className = 'menu-item';
+      advBtn.setAttribute('aria-expanded', 'false');
+      const advLbl = document.createElement('span');
+      advLbl.className = 'menu-label';
+      advLbl.textContent = 'Advanced options';
+      const advChev = document.createElement('span');
+      advChev.className = 'vpn-more-chevron';
+      advChev.textContent = '▾';
+      advBtn.appendChild(advLbl);
+      advBtn.appendChild(advChev);
+      advBtn.addEventListener('click', () => {
+        root._advancedExpanded = !root._advancedExpanded;
+        advBtn.setAttribute('aria-expanded', root._advancedExpanded ? 'true' : 'false');
+        advPanel.classList.toggle('is-open', root._advancedExpanded);
+        reportSize();
+      });
+      morePanel.appendChild(advBtn);
+
+      const featuresCard = document.createElement('div');
+      featuresCard.className = 'vpn-features-glass';
+      tabsBar.appendChild(optBtn);
+      featuresCard.appendChild(tabsBar);
+
+      const nsRow = document.createElement('div');
+      nsRow.className = 'vpn-control-row';
+      const nsLbl = document.createElement('label');
+      nsLbl.htmlFor = 'vpn-menu-netshield';
+      nsLbl.textContent = 'NetShield';
+      const nsSel = document.createElement('select');
+      nsSel.id = 'vpn-menu-netshield';
+      nsSel.className = 'vpn-select';
+      nsSel.setAttribute('aria-label', 'NetShield mode');
+      for (const [val, text] of [
+        ['ads_trackers_malware', 'Ads, Trackers & Malware'],
+        ['malware_only', 'Malware Only'],
+        ['off', 'Off'],
+      ]) {
+        const o = document.createElement('option');
+        o.value = val;
+        o.textContent = text;
+        nsSel.appendChild(o);
+      }
+      nsSel.addEventListener('change', () => {
+        postIpc({ kind: 'set_net_shield_mode', mode: nsSel.value });
+      });
+      nsRow.appendChild(nsLbl);
+      nsRow.appendChild(nsSel);
+      featuresCard.appendChild(nsRow);
+
+      const nsStats = document.createElement('div');
+      nsStats.id = 'vpn-menu-netshield-stats';
+      nsStats.className = 'vpn-meta-line';
+      featuresCard.appendChild(nsStats);
+
+      const mhBtn = document.createElement('button');
+      mhBtn.type = 'button';
+      mhBtn.id = 'vpn-menu-multihop-btn';
+      mhBtn.className = 'menu-item';
+      const mhLbl = document.createElement('span');
+      mhLbl.className = 'menu-label';
+      mhLbl.textContent = 'Secure Core (Multi-Hop)';
+      const mhVal = document.createElement('span');
+      mhVal.className = 'vpn-pill';
+      mhBtn.appendChild(mhLbl);
+      mhBtn.appendChild(mhVal);
+      mhBtn.addEventListener('click', () => {
+        const curMh = Boolean(root._vpn && root._vpn.multihop_enabled);
+        postIpc({
+          kind: 'set_vpn_multihop',
+          enabled: !curMh,
+          entry_server_id: entrySel.value || null,
+        });
+      });
+      featuresCard.appendChild(mhBtn);
+
+      const entryRow = document.createElement('div');
+      entryRow.className = 'vpn-control-row';
+      const entryLbl = document.createElement('label');
+      entryLbl.htmlFor = 'vpn-menu-entry-server';
+      entryLbl.textContent = 'Entry server';
+      const entrySel = document.createElement('select');
+      entrySel.id = 'vpn-menu-entry-server';
+      entrySel.className = 'vpn-select';
+      entrySel.setAttribute('aria-label', 'Secure Core entry server');
+      entrySel.addEventListener('change', () => {
+        postIpc({
+          kind: 'set_vpn_multihop',
+          enabled: Boolean(root._vpn && root._vpn.multihop_enabled),
+          entry_server_id: entrySel.value || null,
+        });
+      });
+      entryRow.appendChild(entryLbl);
+      entryRow.appendChild(entrySel);
+      featuresCard.appendChild(entryRow);
+
+      const protoRow = document.createElement('div');
+      protoRow.className = 'vpn-control-row';
+      const protoLbl = document.createElement('label');
+      protoLbl.htmlFor = 'vpn-menu-protocol';
+      protoLbl.textContent = 'Protocol';
+      const protoInputs = document.createElement('div');
+      protoInputs.className = 'vpn-control-inputs';
+      const protoSel = document.createElement('select');
+      protoSel.id = 'vpn-menu-protocol';
+      protoSel.className = 'vpn-select';
+      protoSel.setAttribute('aria-label', 'VPN Protocol');
+      for (const [val, text] of [
+        ['auto', 'Auto'],
+        ['socks5', 'SOCKS5'],
+        ['http', 'HTTP'],
+        ['https', 'HTTPS'],
+        ['direct_doh', 'Direct DoH'],
+      ]) {
+        const o = document.createElement('option');
+        o.value = val;
+        o.textContent = text;
+        protoSel.appendChild(o);
+      }
+      const portInp = document.createElement('input');
+      portInp.id = 'vpn-menu-port';
+      portInp.className = 'vpn-port-input';
+      portInp.type = 'number';
+      portInp.min = '1';
+      portInp.max = '65535';
+      portInp.placeholder = 'Port';
+      portInp.setAttribute('aria-label', 'Port override');
+      const emitProtoPort = (fromPortInput) => {
+        const badInput = Boolean(portInp.validity && portInp.validity.badInput);
+        const rawP = portInp.value.trim();
+        const syncedPort = (root._vpn && typeof root._vpn.port_override === 'number' && Number.isFinite(root._vpn.port_override))
+          ? root._vpn.port_override
+          : null;
+        let port = null;
+        let portInvalid = false;
+        if (badInput) {
+          portInvalid = true;
+        } else if (rawP) {
+          if (/^\d+$/.test(rawP)) {
+            const parsed = parseInt(rawP, 10);
+            if (parsed >= 1 && parsed <= 65535) {
+              port = parsed;
+            } else {
+              portInvalid = true;
+            }
+          } else {
+            portInvalid = true;
+          }
+        }
+        if (portInvalid) {
+          root._portInvalidMsg = 'Port override must be an integer between 1 and 65535.';
+          errEl.textContent = root._portInvalidMsg;
+          errEl.classList.add('visible');
+          if (fromPortInput) return;
+          port = syncedPort;
+        } else {
+          root._portInvalidMsg = '';
+          const serverErr = root._vpn && root._vpn.last_error ? String(root._vpn.last_error) : '';
+          errEl.textContent = serverErr;
+          errEl.classList.toggle('visible', Boolean(serverErr));
+        }
+        postIpc({ kind: 'set_vpn_protocol_port', protocol: protoSel.value, port });
+      };
+      protoSel.addEventListener('change', () => emitProtoPort(false));
+      portInp.addEventListener('change', () => emitProtoPort(true));
+      protoInputs.appendChild(protoSel);
+      protoInputs.appendChild(portInp);
+      protoRow.appendChild(protoLbl);
+      protoRow.appendChild(protoInputs);
+      featuresCard.appendChild(protoRow);
+
+      const autoOptBtn = document.createElement('button');
+      autoOptBtn.type = 'button';
+      autoOptBtn.id = 'vpn-menu-auto-opt-btn';
+      autoOptBtn.className = 'menu-item';
+      const autoOptLbl = document.createElement('span');
+      autoOptLbl.className = 'menu-label';
+      autoOptLbl.textContent = 'Auto-optimize route';
+      const autoOptVal = document.createElement('span');
+      autoOptVal.className = 'vpn-pill';
+      autoOptBtn.appendChild(autoOptLbl);
+      autoOptBtn.appendChild(autoOptVal);
+      autoOptBtn.addEventListener('click', () => {
+        const curAuto = !root._vpn || root._vpn.auto_optimize_route !== false;
+        postIpc({ kind: 'optimize_vpn_route', auto_optimize: !curAuto });
+      });
+      featuresCard.appendChild(autoOptBtn);
+
+      const telemetryEl = document.createElement('div');
+      telemetryEl.id = 'vpn-menu-telemetry';
+      telemetryEl.className = 'vpn-meta-line';
+      featuresCard.appendChild(telemetryEl);
+
+      const summaryEl = document.createElement('div');
+      summaryEl.id = 'vpn-menu-summary';
+      summaryEl.className = 'vpn-meta-line';
+      featuresCard.appendChild(summaryEl);
+      advPanel.appendChild(featuresCard);
+
+      const testBtn = document.createElement('button');
+      testBtn.type = 'button';
+      testBtn.id = 'vpn-menu-test-btn';
+      testBtn.className = 'menu-item';
+      const testIcon = document.createElement('span');
+      testIcon.className = 'menu-icon';
+      testIcon.appendChild(createSvgIcon('icon-reload', 14));
+      const testLbl = document.createElement('span');
+      testLbl.className = 'menu-label';
+      testLbl.textContent = 'Test server latency';
+      testBtn.appendChild(testIcon);
+      testBtn.appendChild(testLbl);
+      testBtn.addEventListener('click', () => {
+        postIpc({ kind: 'test_vpn_connection' });
+      });
+      advPanel.appendChild(testBtn);
+
+      const checkIpBtn = document.createElement('button');
+      checkIpBtn.type = 'button';
+      checkIpBtn.id = 'vpn-menu-ipleak-btn';
+      checkIpBtn.className = 'menu-item';
+      const checkIpIcon = document.createElement('span');
+      checkIpIcon.className = 'menu-icon';
+      checkIpIcon.appendChild(createSvgIcon('icon-globe', 14));
+      const checkIpLbl = document.createElement('span');
+      checkIpLbl.className = 'menu-label';
+      checkIpLbl.textContent = 'Check IP & DNS leak (ipleak.net)';
+      checkIpBtn.appendChild(checkIpIcon);
+      checkIpBtn.appendChild(checkIpLbl);
+      checkIpBtn.addEventListener('click', () => {
+        postIpc({ kind: 'navigate', input: 'https://ipleak.net/' });
+        postIpc({ kind: 'close_bookmark_popup' });
+      });
+      advPanel.appendChild(checkIpBtn);
+      morePanel.appendChild(advPanel);
+
+      const botSep = document.createElement('div');
+      botSep.className = 'menu-sep';
+      morePanel.appendChild(botSep);
+
+      const settingsBtn = document.createElement('button');
+      settingsBtn.type = 'button';
+      settingsBtn.id = 'vpn-menu-settings-btn';
+      settingsBtn.className = 'menu-item';
+      const settingsIcon = document.createElement('span');
+      settingsIcon.className = 'menu-icon';
+      settingsIcon.appendChild(createSvgIcon('icon-settings', 14));
+      const settingsLbl = document.createElement('span');
+      settingsLbl.className = 'menu-label';
+      settingsLbl.textContent = 'VPN & Proxy settings';
+      settingsBtn.appendChild(settingsIcon);
+      settingsBtn.appendChild(settingsLbl);
+      settingsBtn.addEventListener('click', () => {
+        postIpc({ kind: 'open_settings', site: 'vpn' });
+        postIpc({ kind: 'close_bookmark_popup' });
+      });
+      morePanel.appendChild(settingsBtn);
+      root.appendChild(morePanel);
+
+      root._refs = {
+        hdr,
+        titleEl,
+        timerEl,
+        subEl,
+        epVal,
+        protoInfoVal,
+        loadVal,
+        loadFill,
+        trafficVal,
+        rateDnEl,
+        rateUpEl,
+        dnPath,
+        upPath,
+        toggleBtn,
+        toggleLbl,
+        moreBtn,
+        morePanel,
+        advBtn,
+        advPanel,
+        errEl,
+        serversWrap,
+        countriesHdrLbl,
+        syncRegionsBtn,
+        serversList,
+        ksVal,
+        nsSel,
+        nsStats,
+        mhVal,
+        entrySel,
+        protoSel,
+        portInp,
+        autoOptVal,
+        telemetryEl,
+        summaryEl,
+      };
+      root._connectedSince = null;
+      root._trafficHist = { dn: new Array(24).fill(0), up: new Array(24).fill(0), lastTx: null, lastRx: null, lastTs: 0 };
+      root._lastSizeSig = '';
+      mainCard.appendChild(root);
+    }
+
+    root._vpn = vpn;
+    const refs = root._refs;
+    const enabled = Boolean(vpn.enabled);
+    const hasErr = Boolean(enabled && vpn.last_error);
+    const isDirectDoh = Boolean(vpn.fallback_active || vpn.active_server_id === 'direct-doh');
+
+    refs.hdr.classList.toggle('is-error', hasErr);
+    refs.hdr.classList.toggle('is-connected', Boolean(enabled && !hasErr && !isDirectDoh));
+    refs.hdr.classList.toggle('is-doh', Boolean(enabled && !hasErr && isDirectDoh));
+
+    refs.titleEl.style.color = hasErr ? '#f87171' : (enabled ? (isDirectDoh ? '#38bdf8' : '#22e59f') : '#ffffff');
+    refs.titleEl.textContent = hasErr
+      ? 'Kill Switch Active'
+      : (enabled ? (isDirectDoh ? 'Protected (Direct DoH)' : 'Protected') : 'Disconnected');
+
+    if (enabled && !hasErr) {
+      if (!root._connectedSince) root._connectedSince = Date.now();
+      const sec = Math.max(0, Math.floor((Date.now() - root._connectedSince) / 1000));
+      const mins = Math.floor(sec / 60);
+      refs.timerEl.textContent = mins > 0 ? `· ${mins}m ${sec % 60}s` : `· ${sec} sec`;
+    } else {
+      root._connectedSince = null;
+      refs.timerEl.textContent = '';
+    }
+
+    const lat = typeof vpn.latency_ms === 'number' && Number.isFinite(vpn.latency_ms)
+      ? ` · ${vpn.latency_ms} ms`
+      : '';
+    const srvName = vpn.active_server_name || 'No server selected';
+    const modeTag = isDirectDoh && enabled ? ' [DoH]' : '';
+    const servers = Array.isArray(vpn.servers) ? vpn.servers : [];
+    const getMetric = (s, key) => (
+      s && s[key] !== undefined && s[key] !== null
+        ? s[key]
+        : (vpn.server_metrics && vpn.server_metrics[s.id] ? vpn.server_metrics[s.id][key] : undefined)
+    );
+    const activeSrvObj = servers.find((s) => s.id === vpn.active_server_id);
+    const activeCcSub = activeSrvObj
+      ? String(getMetric(activeSrvObj, 'country_code') || activeSrvObj.country || 'VPN').toUpperCase()
+      : '';
+    refs.subEl.textContent = '';
+    if (enabled && activeCcSub) {
+      refs.subEl.appendChild(createCountryFlagSvg(activeCcSub));
+    }
+    const subTxt = document.createElement('span');
+    subTxt.textContent = enabled
+      ? `${srvName}${modeTag}${lat}`
+      : 'Tap to connect to fastest foreign server';
+    refs.subEl.appendChild(subTxt);
+    refs.epVal.textContent = activeSrvObj && activeSrvObj.host && !isDirectDoh
+      ? `${activeSrvObj.host}:${activeSrvObj.port}`
+      : srvName;
+    const activeProtoLabel = isDirectDoh
+      ? 'Direct DoH (RFC 8484)'
+      : String(vpn.protocol_override || (activeSrvObj && activeSrvObj.protocol) || 'SOCKS5').toUpperCase() + (lat || '');
+    refs.protoInfoVal.textContent = activeProtoLabel;
+
+    const activeLoad = activeSrvObj ? Number(getMetric(activeSrvObj, 'load_pct') || 0) : 0;
+    const clampedLoad = Math.max(0, Math.min(100, Number.isFinite(activeLoad) ? activeLoad : 0));
+    refs.loadVal.textContent = `${clampedLoad}%`;
+    refs.loadFill.style.width = `${Math.max(6, clampedLoad)}%`;
+    refs.loadFill.style.background = clampedLoad >= 80 ? '#ef4444' : (clampedLoad >= 50 ? '#f59e0b' : '#22e59f');
+    refs.trafficVal.textContent = formatVpnBytes((Number(vpn.tx_bytes) || 0) + (Number(vpn.rx_bytes) || 0));
+
+    const hist = root._trafficHist;
+    const nowTs = Date.now();
+    const curTx = Number(vpn.tx_bytes) || 0;
+    const curRx = Number(vpn.rx_bytes) || 0;
+    let dnBps = 0;
+    let upBps = 0;
+    if (hist.lastTs > 0 && nowTs > hist.lastTs) {
+      const dt = Math.max(0.25, (nowTs - hist.lastTs) / 1000);
+      dnBps = Math.max(0, (curRx - (hist.lastRx ?? curRx)) / dt);
+      upBps = Math.max(0, (curTx - (hist.lastTx ?? curTx)) / dt);
+      hist.dn.push(dnBps);
+      hist.up.push(upBps);
+      if (hist.dn.length > 24) hist.dn.shift();
+      if (hist.up.length > 24) hist.up.shift();
+    }
+    hist.lastTx = curTx;
+    hist.lastRx = curRx;
+    hist.lastTs = nowTs;
+    const fmtRate = (bps) => (bps >= 1048576 ? `${(bps / 1048576).toFixed(1)} MB/s` : (bps >= 1024 ? `${(bps / 1024).toFixed(1)} KB/s` : `${Math.round(bps)} B/s`));
+    refs.rateDnEl.textContent = `↓ ${fmtRate(dnBps)}`;
+    refs.rateUpEl.textContent = `↑ ${fmtRate(upBps)}`;
+    const maxRate = Math.max(1024, ...hist.dn, ...hist.up);
+    const toPoints = (arr, yBase) => arr.map((v, i) => {
+      const x = ((i / Math.max(1, arr.length - 1)) * 340).toFixed(1);
+      const y = (yBase - Math.min(1, v / maxRate) * 26).toFixed(1);
+      return `${x},${y}`;
+    }).join(' ');
+    refs.dnPath.setAttribute('points', toPoints(hist.dn, 31));
+    refs.upPath.setAttribute('points', toPoints(hist.up, 32));
+
+    refs.toggleBtn.className = hasErr
+      ? 'vpn-cta-error'
+      : (enabled ? (isDirectDoh ? 'vpn-cta-doh' : 'vpn-cta-disconnect') : 'vpn-cta-connect');
+    refs.toggleLbl.textContent = enabled ? (hasErr ? 'Reconnect' : 'Connected') : 'Connect';
+    refs.toggleBtn.title = enabled ? 'Disconnect VPN' : 'Connect VPN';
+    refs.toggleBtn.setAttribute('aria-label', refs.toggleBtn.title);
+    refs.moreBtn.setAttribute('aria-expanded', root._moreExpanded ? 'true' : 'false');
+    refs.morePanel.classList.toggle('is-open', Boolean(root._moreExpanded));
+    refs.advBtn.setAttribute('aria-expanded', root._advancedExpanded ? 'true' : 'false');
+    refs.advPanel.classList.toggle('is-open', Boolean(root._advancedExpanded));
+
+    if (document.activeElement !== refs.portInp) {
+      root._portInvalidMsg = '';
+    }
+    const errText = vpn.last_error ? String(vpn.last_error) : (root._portInvalidMsg || '');
+    refs.errEl.textContent = errText;
+    refs.errEl.classList.toggle('visible', Boolean(errText));
+
+    refs.serversWrap.style.display = servers.length > 0 ? '' : 'none';
+    if (root._syncingRegions) {
+      root._syncingRegions = false;
+      refs.syncRegionsBtn.textContent = 'Sync';
+    }
+
+    const onlineServers = servers.filter((s) => getMetric(s, 'reachable') !== false || s.id === vpn.active_server_id);
+    const activeCc = activeSrvObj
+      ? String(getMetric(activeSrvObj, 'country_code') || activeSrvObj.country || 'VPN').toUpperCase()
+      : '';
+    const activeTab = root._activeTab || 'all';
+    const searchQ = root._searchQuery || '';
+    const visibleServers = onlineServers.filter((s) => {
+      const cc = String(getMetric(s, 'country_code') || s.country || 'VPN').toUpperCase();
+      const cname = countryFullName(cc);
+      if (activeTab === 'sc' && !getMetric(s, 'secure_core_entry')) return false;
+      if (activeTab === 'tor' && cc !== 'TOR' && !String(s.name || '').toLowerCase().includes('tor')) return false;
+      if (searchQ) {
+        const hay = `${cname} ${s.name || ''} ${cc} ${getMetric(s, 'city') || ''} ${s.host || ''}`.toLowerCase();
+        if (!hay.includes(searchQ)) return false;
+      }
+      return true;
+    });
+
+    const countryGroups = new Map();
+    for (const s of visibleServers) {
+      const cc = String(getMetric(s, 'country_code') || s.country || 'VPN').toUpperCase();
+      if (!countryGroups.has(cc)) {
+        countryGroups.set(cc, { cc, name: countryFullName(cc), servers: [] });
+      }
+      countryGroups.get(cc).servers.push(s);
+    }
+    const sortedCountries = Array.from(countryGroups.values()).sort((a, b) => a.name.localeCompare(b.name));
+    refs.countriesHdrLbl.textContent = `Countries (${sortedCountries.length})`;
+
+    const expandedList = [];
+    const listSig = sortedCountries.map((grp) => {
+      const isGroupActive = grp.cc === activeCc;
+      const isExpanded = Boolean(searchQ)
+        || (root._expandedCountries[grp.cc] !== undefined ? root._expandedCountries[grp.cc] : isGroupActive);
+      if (isExpanded) expandedList.push(grp.cc);
+      const srvSig = isExpanded
+        ? grp.servers.map((s) => `${s.id}:${s.id === vpn.active_server_id ? 1 : 0}:${s.name || ''}:${getMetric(s, 'city') || ''}:${getMetric(s, 'load_pct') ?? ''}:${getMetric(s, 'latency_ms') ?? ''}:${getMetric(s, 'reachable') ?? ''}:${s.protocol || ''}`).join(',')
+        : String(grp.servers.length);
+      return `${grp.cc}:${isGroupActive ? 1 : 0}:${isExpanded ? 1 : 0}:${srvSig}`;
+    }).join('|') + `|en=${enabled ? 1 : 0}|q=${searchQ}`;
+    const expandedSig = expandedList.join(',');
+
+    if (refs.serversList._sig !== listSig) {
+      refs.serversList._sig = listSig;
+      const prevListScroll = refs.serversList.scrollTop;
+      refs.serversList.textContent = '';
+      if (sortedCountries.length === 0) {
+        const emptyEl = document.createElement('div');
+        emptyEl.className = 'vpn-meta-line vpn-empty-note';
+        emptyEl.textContent = 'No online countries available — click Sync';
+        refs.serversList.appendChild(emptyEl);
+      } else {
+        for (const grp of sortedCountries) {
+          const isGroupActive = grp.cc === activeCc;
+          const isExpanded = Boolean(searchQ)
+            || (root._expandedCountries[grp.cc] !== undefined ? root._expandedCountries[grp.cc] : isGroupActive);
+
+          const groupWrap = document.createElement('div');
+          groupWrap.className = 'vpn-country-group';
+          groupWrap.dataset.countryCode = grp.cc;
+
+          const cRow = document.createElement('div');
+          cRow.className = 'vpn-country-row' + (isGroupActive ? ' is-active' : '');
+          cRow.setAttribute('role', 'button');
+          cRow.tabIndex = 0;
+          cRow.appendChild(createCountryFlagSvg(grp.cc));
+
+          const cName = document.createElement('span');
+          cName.className = 'vpn-country-name';
+          cName.textContent = grp.name;
+          cRow.appendChild(cName);
+
+          const connPill = document.createElement('span');
+          connPill.className = 'vpn-country-connect-pill';
+          connPill.textContent = isGroupActive && enabled ? 'Connected' : 'Connect';
+          cRow.appendChild(connPill);
+
+          const chevBtn = document.createElement('button');
+          chevBtn.type = 'button';
+          chevBtn.className = 'vpn-country-chev-btn';
+          chevBtn.setAttribute('aria-expanded', isExpanded ? 'true' : 'false');
+          chevBtn.setAttribute('aria-label', `Toggle ${grp.name} servers`);
+          chevBtn.textContent = '▾';
+          chevBtn.addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            root._expandedCountries[grp.cc] = !isExpanded;
+            if (currentState && currentState.mode === 'vpn_menu') {
+              renderVpnMenu(currentState);
+            }
+          });
+          cRow.appendChild(chevBtn);
+
+          const connectCountry = () => {
+            postIpc({ kind: 'select_vpn_region', country: grp.cc });
+          };
+          cRow.addEventListener('click', connectCountry);
+          cRow.addEventListener('keydown', (ev) => {
+            if (ev.key === 'Enter' || ev.key === ' ') {
+              ev.preventDefault();
+              connectCountry();
+            }
+          });
+          groupWrap.appendChild(cRow);
+
+          const subList = document.createElement('div');
+          subList.className = 'vpn-country-servers' + (isExpanded ? ' is-open' : '');
+          for (const s of grp.servers) {
+            const isActive = s.id === vpn.active_server_id;
+            const row = document.createElement('button');
+            row.type = 'button';
+            row.className = 'menu-item vpn-server-item' + (isActive ? ' is-active' : '');
+            row.dataset.serverId = s.id;
+
+            const mainCol = document.createElement('span');
+            mainCol.className = 'vpn-server-main';
+            const nameEl = document.createElement('span');
+            nameEl.className = 'vpn-server-name';
+            nameEl.textContent = isActive ? `✓ ${s.name || s.id}` : String(s.name || s.id);
+            const metaEl = document.createElement('span');
+            metaEl.className = 'vpn-server-sub';
+            const city = getMetric(s, 'city') || '';
+            const rawLoad = getMetric(s, 'load_pct');
+            const loadStr = typeof rawLoad === 'number' && Number.isFinite(rawLoad) ? `${rawLoad}%` : '0%';
+            const rawPing = getMetric(s, 'latency_ms');
+            const reachable = getMetric(s, 'reachable');
+            const pingStr = typeof rawPing === 'number' && Number.isFinite(rawPing)
+              ? `${rawPing} ms`
+              : (reachable === false ? 'Offline' : '—');
+            const scTag = getMetric(s, 'secure_core_entry') ? 'SC' : '';
+            metaEl.textContent = [city, loadStr, pingStr, scTag].filter(Boolean).join(' · ');
+            mainCol.appendChild(nameEl);
+            mainCol.appendChild(metaEl);
+            row.appendChild(mainCol);
+
+            const rightWrap = document.createElement('span');
+            rightWrap.className = 'vpn-row-right';
+            const protoEl = document.createElement('span');
+            protoEl.className = 'vpn-proto-pill';
+            const protoRaw = String(s.protocol || 'socks5');
+            protoEl.textContent = protoRaw === 'direct_doh' ? 'DoH' : protoRaw.toUpperCase();
+            rightWrap.appendChild(protoEl);
+            row.appendChild(rightWrap);
+
+            row.addEventListener('click', () => {
+              postIpc({ kind: 'select_vpn_server', id: s.id });
+            });
+            subList.appendChild(row);
+          }
+          groupWrap.appendChild(subList);
+          refs.serversList.appendChild(groupWrap);
+        }
+      }
+      refs.serversList.scrollTop = prevListScroll;
+    }
+
+    const ksOn = vpn.kill_switch !== false;
+    refs.ksVal.textContent = ksOn ? 'ON' : 'OFF';
+    refs.ksVal.classList.toggle('is-on', ksOn);
+
+    const nsMode = vpn.netshield || 'off';
+    if (document.activeElement !== refs.nsSel && Array.from(refs.nsSel.options).some((o) => o.value === nsMode)) {
+      refs.nsSel.value = nsMode;
+    }
+    const adsBlocked = Number.isFinite(Number(vpn.netshield_ads_blocked)) ? Number(vpn.netshield_ads_blocked) : 0;
+    const trackersBlocked = Number.isFinite(Number(vpn.netshield_trackers_blocked)) ? Number(vpn.netshield_trackers_blocked) : 0;
+    const malwareBlocked = Number.isFinite(Number(vpn.netshield_malware_blocked)) ? Number(vpn.netshield_malware_blocked) : 0;
+    refs.nsStats.textContent = `NetShield blocked — Ads: ${adsBlocked} · Trackers: ${trackersBlocked} · Malware: ${malwareBlocked}`;
+
+    const mhOn = Boolean(vpn.multihop_enabled);
+    refs.mhVal.textContent = mhOn ? 'ON' : 'OFF';
+    refs.mhVal.classList.toggle('is-on', mhOn);
+    if (document.activeElement !== refs.entrySel) {
+      const entryCandidates = servers.filter((s) => s.id !== vpn.active_server_id && s.protocol !== 'direct_doh');
+      const entrySig = entryCandidates.map((s) => `${s.id}:${s.name}`).join('|');
+      if (refs.entrySel._sig !== entrySig) {
+        refs.entrySel._sig = entrySig;
+        refs.entrySel.textContent = '';
+        const autoOpt = document.createElement('option');
+        autoOpt.value = '';
+        autoOpt.textContent = 'Auto (Best Entry)';
+        refs.entrySel.appendChild(autoOpt);
+        for (const s of entryCandidates) {
+          const o = document.createElement('option');
+          o.value = s.id;
+          const cc = getMetric(s, 'country_code') || s.country || '';
+          o.textContent = cc ? `[${cc}] ${s.name}` : (s.name || s.id);
+          refs.entrySel.appendChild(o);
+        }
+      }
+      const targetEntry = vpn.entry_server_id || '';
+      if (Array.from(refs.entrySel.options).some((o) => o.value === targetEntry)) {
+        refs.entrySel.value = targetEntry;
+      } else {
+        refs.entrySel.value = '';
+      }
+    }
+
+    const activeSrv = servers.find((s) => s.id === vpn.active_server_id);
+    const protoVal = vpn.protocol_override || (activeSrv && activeSrv.protocol) || 'auto';
+    if (document.activeElement !== refs.protoSel && Array.from(refs.protoSel.options).some((o) => o.value === protoVal)) {
+      refs.protoSel.value = protoVal;
+    }
+    if (document.activeElement !== refs.portInp) {
+      refs.portInp.value = typeof vpn.port_override === 'number' && Number.isFinite(vpn.port_override)
+        ? String(vpn.port_override)
+        : '';
+    }
+
+    const autoOptOn = vpn.auto_optimize_route !== false;
+    refs.autoOptVal.textContent = autoOptOn ? 'ON' : 'OFF';
+    refs.autoOptVal.classList.toggle('is-on', autoOptOn);
+    const rt = vpn.route_telemetry || {};
+    const routeLbl = rt.active_route_label ? String(rt.active_route_label) : 'Auto';
+    const optLat = typeof rt.optimized_latency_ms === 'number' && Number.isFinite(rt.optimized_latency_ms)
+      ? `${rt.optimized_latency_ms} ms`
+      : '—';
+    const directLat = typeof rt.direct_latency_ms === 'number' && Number.isFinite(rt.direct_latency_ms)
+      ? `${rt.direct_latency_ms} ms`
+      : '—';
+    const jitter = typeof rt.jitter_ms === 'number' && Number.isFinite(rt.jitter_ms)
+      ? `${rt.jitter_ms} ms`
+      : '—';
+    const saved = typeof rt.saved_ms === 'number' && Number.isFinite(rt.saved_ms)
+      ? `${rt.saved_ms} ms`
+      : '—';
+    refs.telemetryEl.textContent = `Route: ${routeLbl} · Ping: ${optLat} (Direct ${directLat}) · Jitter: ${jitter} · Saved: ${saved}`;
+
+    const dohLabel = vpn.doh_provider === 'ad_guard' ? 'adguard' : (vpn.doh_provider || 'cloudflare');
+    const bypassCount = Array.isArray(vpn.bypass_domains) ? vpn.bypass_domains.length : 0;
+    refs.summaryEl.textContent = `DoH: ${dohLabel} · Bypass: ${bypassCount} rule(s) · Public nodes are third-party proxies`;
+
+    mainCard.scrollTop = prevScrollTop;
+    const shellEl = document.getElementById('popup-shell');
+    const sizeSig = `${sortedCountries.length}:${expandedSig}:${Boolean(errText)}:${Boolean(root._moreExpanded)}:${Boolean(root._advancedExpanded)}`;
+    const widthMismatch = Boolean(
+      shellEl && Math.abs(Math.ceil(shellEl.getBoundingClientRect().width) - window.innerWidth) > 2
+    );
+    if (isInitialMount || state.fresh_open || sizeSig !== root._lastSizeSig || widthMismatch) {
+      root._lastSizeSig = sizeSig;
+      reportSize();
+    }
+  }
+
+  function renderVolumeMenu(state) {
+    const mainCard = document.getElementById('main-card');
+    const prevScrollTop = mainCard.scrollTop;
+    const wasVolumeMenu = mainCard.classList.contains('volume-menu-card');
+    mainCard.className = 'card volume-menu-card';
+
+    const allTabs = Array.isArray(state.tabs) ? state.tabs.filter((t) => t && !t.hibernated) : [];
+    const sortedTabs = allTabs.slice().sort((a, b) => {
+      const score = (t) => (t.audible ? 4 : 0) + (t.muted || (t.volume ?? 100) < 100 ? 2 : 0) + (t.active ? 1 : 0);
+      return score(b) - score(a);
+    });
+    const anyModified = allTabs.some((t) => t.muted || (typeof t.volume === 'number' && t.volume !== 100));
+    const sig = sortedTabs.map((t) => t.id).join(',');
+
+    if (wasVolumeMenu && mainCard.dataset.volSig === sig) {
+      const resetEl = document.getElementById('vol-reset-all');
+      if (resetEl) resetEl.disabled = !anyModified;
+      for (const tab of sortedTabs) {
+        const effVol = tab.muted ? 0 : (typeof tab.volume === 'number' ? tab.volume : 100);
+        const row = mainCard.querySelector(`.vol-row[data-tab-id="${tab.id}"]`);
+        if (!row) continue;
+        row.classList.toggle('is-audible', Boolean(tab.audible && !tab.muted));
+        const mbtn = row.querySelector('.vol-mute-btn');
+        if (mbtn) {
+          mbtn.className = 'vol-mute-btn' + (tab.muted ? ' muted' : '');
+          mbtn.title = tab.muted ? 'Unmute tab' : 'Mute tab';
+          mbtn.setAttribute('aria-label', mbtn.title);
+          mbtn.innerHTML = '';
+          mbtn.appendChild(createSvgIcon(tab.muted ? 'icon-volume-off' : 'icon-volume', 13));
+        }
+        const slider = row.querySelector('.vol-slider');
+        if (slider && document.activeElement !== slider) {
+          slider.value = String(effVol);
+        }
+        const pct = row.querySelector('.vol-pct');
+        if (pct && document.activeElement !== slider) {
+          pct.textContent = `${effVol}%`;
+          pct.classList.toggle('is-boosted', effVol > 100);
+        }
+      }
+      return;
+    }
+
+    mainCard.dataset.volSig = sig;
+    mainCard.innerHTML = '';
+    const header = document.createElement('div');
+    header.className = 'vol-header';
+    const title = document.createElement('span');
+    title.className = 'vol-header-title';
+    title.appendChild(createSvgIcon('icon-volume', 14));
+    title.appendChild(document.createTextNode('Tab Volume Manager'));
+    const resetBtn = document.createElement('button');
+    resetBtn.type = 'button';
+    resetBtn.className = 'vol-reset-btn';
+    resetBtn.id = 'vol-reset-all';
+    resetBtn.textContent = 'Reset all';
+    resetBtn.disabled = !anyModified;
+    resetBtn.addEventListener('click', () => {
+      postIpc({ kind: 'reset_all_tab_volumes' });
+    });
+    header.appendChild(title);
+    header.appendChild(resetBtn);
+    mainCard.appendChild(header);
+
+    const list = document.createElement('div');
+    list.className = 'vol-list';
+    if (sortedTabs.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'vol-empty';
+      empty.textContent = 'No active tabs open.';
+      list.appendChild(empty);
+    } else {
+      for (const tab of sortedTabs) {
+        const effVol = tab.muted ? 0 : (typeof tab.volume === 'number' ? tab.volume : 100);
+        const row = document.createElement('div');
+        row.className = 'vol-row' + (tab.audible && !tab.muted ? ' is-audible' : '');
+        row.dataset.tabId = String(tab.id);
+
+        const top = document.createElement('div');
+        top.className = 'vol-row-top';
+        const tbtn = document.createElement('button');
+        tbtn.type = 'button';
+        tbtn.className = 'vol-tab-title';
+        tbtn.textContent = tab.title || tab.url || 'New Tab';
+        tbtn.title = tab.title || tab.url || '';
+        tbtn.addEventListener('click', () => {
+          postIpc({ kind: 'select_tab', id: tab.id });
+          postIpc({ kind: 'close_bookmark_popup' });
+        });
+        top.appendChild(tbtn);
+        if (tab.audible) {
+          const badge = document.createElement('span');
+          badge.className = 'vol-badge';
+          badge.textContent = tab.muted ? 'Muted' : 'Playing';
+          top.appendChild(badge);
+        } else if (tab.active) {
+          const badge = document.createElement('span');
+          badge.className = 'vol-badge';
+          badge.textContent = 'Active';
+          top.appendChild(badge);
+        }
+        row.appendChild(top);
+
+        const ctrls = document.createElement('div');
+        ctrls.className = 'vol-controls';
+        const mbtn = document.createElement('button');
+        mbtn.type = 'button';
+        mbtn.className = 'vol-mute-btn' + (tab.muted ? ' muted' : '');
+        mbtn.title = tab.muted ? 'Unmute tab' : 'Mute tab';
+        mbtn.setAttribute('aria-label', mbtn.title);
+        mbtn.appendChild(createSvgIcon(tab.muted ? 'icon-volume-off' : 'icon-volume', 13));
+        mbtn.addEventListener('click', () => {
+          postIpc({ kind: 'toggle_mute_tab', id: tab.id });
+        });
+
+        const slider = document.createElement('input');
+        slider.type = 'range';
+        slider.min = '0';
+        slider.max = '200';
+        slider.value = String(effVol);
+        slider.className = 'vol-slider';
+        slider.setAttribute('aria-label', `Volume for ${tab.title || 'tab'}`);
+
+        const pct = document.createElement('span');
+        pct.className = 'vol-pct' + (effVol > 100 ? ' is-boosted' : '');
+        pct.textContent = `${effVol}%`;
+
+        slider.addEventListener('input', () => {
+          const val = Number(slider.value);
+          pct.textContent = `${val}%`;
+          pct.classList.toggle('is-boosted', val > 100);
+          postIpc({ kind: 'set_tab_volume', id: tab.id, volume: val });
+        });
+
+        ctrls.appendChild(mbtn);
+        ctrls.appendChild(slider);
+        ctrls.appendChild(pct);
+        row.appendChild(ctrls);
+        list.appendChild(row);
+      }
+    }
+    mainCard.appendChild(list);
+    mainCard.scrollTop = prevScrollTop;
+    reportSize();
+  }
+
+  function renderGroupContextMenu(state) {
+    const mainCard = document.getElementById('main-card');
+    mainCard.className = 'card';
+    mainCard.innerHTML = '';
+    const grp = state.group || { id: 0, name: 'Group', color: 'blue' };
+    const palette = {
+      blue: '#60a5fa', green: '#34d399', amber: '#fbbf24', red: '#f87171',
+      purple: '#c084fc', pink: '#f472b6', teal: '#2dd4bf', gray: '#9ca3af',
+    };
+    let chosenColor = grp.color || 'blue';
+    const box = document.createElement('div');
+    box.className = 'pw-box';
+    const title = document.createElement('div');
+    title.className = 'pw-title';
+    title.textContent = 'Edit Tab Group';
+    const inp = document.createElement('input');
+    inp.type = 'text';
+    inp.className = 'pw-input';
+    inp.value = grp.name || '';
+    inp.placeholder = 'Group name';
+    const swRow = document.createElement('div');
+    swRow.className = 'grp-swatch-row';
+    Object.entries(palette).forEach(([name, hex]) => {
+      const sw = document.createElement('button');
+      sw.type = 'button';
+      sw.className = 'grp-swatch' + (name === chosenColor ? ' selected' : '');
+      sw.style.background = hex;
+      sw.title = name;
+      sw.addEventListener('click', () => {
+        chosenColor = name;
+        swRow.querySelectorAll('.grp-swatch').forEach((s) => s.classList.remove('selected'));
+        sw.classList.add('selected');
+      });
+      swRow.appendChild(sw);
+    });
+    const acts = document.createElement('div');
+    acts.className = 'pw-actions';
+    const ungrp = document.createElement('button');
+    ungrp.type = 'button';
+    ungrp.className = 'pw-btn-ghost';
+    ungrp.textContent = 'Ungroup';
+    ungrp.addEventListener('click', () => {
+      postIpc({ kind: 'ungroup_tabs', group_id: grp.id });
+      postIpc({ kind: 'close_bookmark_popup' });
+    });
+    const save = document.createElement('button');
+    save.type = 'button';
+    save.className = 'pw-btn-primary';
+    save.textContent = 'Save';
+    save.addEventListener('click', () => {
+      postIpc({ kind: 'update_tab_group', group_id: grp.id, name: inp.value.trim() || grp.name, color: chosenColor });
+      postIpc({ kind: 'close_bookmark_popup' });
+    });
+    acts.appendChild(ungrp);
+    acts.appendChild(save);
+    box.appendChild(title);
+    box.appendChild(inp);
+    box.appendChild(swRow);
+    box.appendChild(acts);
+    mainCard.appendChild(box);
+    reportSize();
+  }
+
+  function permissionPromptPhrase(kind) {
+    const map = {
+      camera: 'use your camera',
+      microphone: 'use your microphone',
+      geolocation: 'know your location',
+      notifications: 'show notifications',
+      clipboard_read: 'read your clipboard',
+      autoplay: 'autoplay media',
+      multiple_automatic_downloads: 'download multiple files',
+      local_fonts: 'access your local fonts',
+      file_read_write: 'edit files on your device',
+      midi: 'use MIDI devices',
+      window_management: 'manage windows on your displays',
+      sensors: 'use motion sensors',
+    };
+    return map[kind] || (kind ? String(kind).replace(/_/g, ' ') : 'access a browser feature');
+  }
+
+  function renderPermissionPrompt(state) {
+    const mainCard = document.getElementById('main-card');
+    mainCard.className = 'card';
+    mainCard.innerHTML = '';
+    const box = document.createElement('div');
+    box.className = 'pw-box';
+    const title = document.createElement('div');
+    title.className = 'pw-title';
+    title.textContent = `${state.host || state.origin || 'This site'} wants to ${permissionPromptPhrase(state.kind)}`;
+    const sub = document.createElement('div');
+    sub.className = 'pw-sub';
+    const queued = Number(state.queued_count) || 0;
+    sub.textContent = queued > 0
+      ? `${state.origin || ''} · +${queued} more`
+      : (state.origin || '');
+    const acts = document.createElement('div');
+    acts.className = 'pw-actions';
+
+    const blockBtn = document.createElement('button');
+    blockBtn.type = 'button';
+    blockBtn.className = 'pw-btn-ghost';
+    blockBtn.id = 'perm-btn-block';
+    blockBtn.textContent = 'Block';
+    blockBtn.addEventListener('click', () => {
+      postIpc({ kind: 'resolve_permission_prompt', request_id: state.request_id, allow: false, remember: true });
+    });
+
+    const onceBtn = document.createElement('button');
+    onceBtn.type = 'button';
+    onceBtn.className = 'pw-btn-ghost';
+    onceBtn.id = 'perm-btn-once';
+    onceBtn.textContent = 'Allow once';
+    onceBtn.addEventListener('click', () => {
+      postIpc({ kind: 'resolve_permission_prompt', request_id: state.request_id, allow: true, remember: false });
+    });
+
+    const allowBtn = document.createElement('button');
+    allowBtn.type = 'button';
+    allowBtn.className = 'pw-btn-primary';
+    allowBtn.id = 'perm-btn-allow';
+    allowBtn.textContent = 'Allow';
+    allowBtn.addEventListener('click', () => {
+      postIpc({ kind: 'resolve_permission_prompt', request_id: state.request_id, allow: true, remember: true });
+    });
+
+    acts.appendChild(blockBtn);
+    acts.appendChild(onceBtn);
+    acts.appendChild(allowBtn);
+    box.appendChild(title);
+    box.appendChild(sub);
+    box.appendChild(acts);
+    mainCard.appendChild(box);
+    reportSize();
+  }
+
+  function renderPasswordPrompt(state) {
+    const mainCard = document.getElementById('main-card');
+    mainCard.className = 'card';
+    mainCard.innerHTML = '';
+    const box = document.createElement('div');
+    box.className = 'pw-box';
+    const title = document.createElement('div');
+    title.className = 'pw-title';
+    title.textContent = state.is_update
+      ? `Update password for ${state.host || state.origin}?`
+      : `Save password for ${state.host || state.origin}?`;
+    const sub = document.createElement('div');
+    sub.className = 'pw-sub';
+    sub.textContent = state.origin || '';
+    const userInp = document.createElement('input');
+    userInp.type = 'text';
+    userInp.className = 'pw-input';
+    userInp.id = 'pw-prompt-username';
+    userInp.placeholder = 'Username or email';
+    userInp.value = state.username || '';
+    const acts = document.createElement('div');
+    acts.className = 'pw-actions';
+    const noBtn = document.createElement('button');
+    noBtn.type = 'button';
+    noBtn.className = 'pw-btn-ghost';
+    noBtn.id = 'pw-prompt-dismiss';
+    noBtn.textContent = 'Not now';
+    noBtn.addEventListener('click', () => postIpc({ kind: 'dismiss_pending_credential' }));
+    const saveBtn = document.createElement('button');
+    saveBtn.type = 'button';
+    saveBtn.className = 'pw-btn-primary';
+    saveBtn.id = 'pw-prompt-save';
+    saveBtn.textContent = state.is_update ? 'Update' : 'Save';
+    saveBtn.addEventListener('click', () => {
+      postIpc({ kind: 'save_pending_credential', username: userInp.value.trim() });
+    });
+    acts.appendChild(noBtn);
+    acts.appendChild(saveBtn);
+    box.appendChild(title);
+    box.appendChild(sub);
+    box.appendChild(userInp);
+    box.appendChild(acts);
+    mainCard.appendChild(box);
+    reportSize();
+  }
+
+  function renderTabSearch(state) {
+    const mainCard = document.getElementById('main-card');
+    mainCard.className = 'card app-menu-card';
+    mainCard.innerHTML = '';
+    const wrap = document.createElement('div');
+    wrap.style.cssText = 'padding:8px 10px;display:flex;flex-direction:column;gap:8px;min-width:300px;';
+    const inp = document.createElement('input');
+    inp.type = 'search';
+    inp.className = 'pw-input';
+    inp.placeholder = 'Search open tabs...';
+    inp.setAttribute('aria-label', 'Search open tabs');
+    wrap.appendChild(inp);
+
+    const list = document.createElement('div');
+    list.style.cssText = 'display:flex;flex-direction:column;gap:2px;max-height:360px;overflow-y:auto;';
+    wrap.appendChild(list);
+
+    const allTabs = Array.isArray(state.tabs) ? state.tabs : [];
+    let selectedIdx = 0;
+    let visibleTabs = allTabs;
+
+    function drawList() {
+      const q = (inp.value || '').trim().toLowerCase();
+      visibleTabs = q
+        ? allTabs.filter((t) =>
+            (t.title || '').toLowerCase().includes(q)
+            || (t.url || '').toLowerCase().includes(q)
+            || (t.group_name || '').toLowerCase().includes(q))
+        : allTabs;
+      if (selectedIdx >= visibleTabs.length) selectedIdx = Math.max(0, visibleTabs.length - 1);
+      list.textContent = '';
+      if (!visibleTabs.length) {
+        const empty = document.createElement('div');
+        empty.className = 'folder-empty';
+        empty.textContent = 'No matching tabs.';
+        list.appendChild(empty);
+        reportSize();
+        return;
+      }
+      visibleTabs.forEach((t, idx) => {
+        const row = document.createElement('button');
+        row.type = 'button';
+        row.className = 'menu-item';
+        row.style.cssText = 'height:auto;padding:6px 8px;border-radius:6px;display:flex;align-items:center;gap:8px;justify-content:space-between;'
+          + (idx === selectedIdx ? 'background:color-mix(in srgb,var(--accent) 18%,transparent);' : '');
+        const left = document.createElement('span');
+        left.style.cssText = 'display:flex;align-items:center;gap:7px;min-width:0;flex:1;text-align:left;';
+        if (t.group_color) {
+          const groupPalette = {
+            blue: '#60a5fa', green: '#34d399', amber: '#fbbf24', red: '#f87171',
+            purple: '#c084fc', pink: '#f472b6', teal: '#2dd4bf', gray: '#9ca3af',
+          };
+          const resolvedColor = groupPalette[t.group_color]
+            || (/^#[0-9a-fA-F]{3,8}$/.test(t.group_color) ? t.group_color : '#94a3b8');
+          const dot = document.createElement('span');
+          dot.style.cssText = 'width:8px;height:8px;border-radius:999px;flex:none;';
+          dot.style.background = resolvedColor;
+          left.appendChild(dot);
+        }
+        const txt = document.createElement('span');
+        txt.style.cssText = 'min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
+        txt.textContent = (t.hibernated ? '[Sleeping] ' : '') + (t.title || t.url || 'Tab');
+        left.appendChild(txt);
+        row.appendChild(left);
+
+        const closeBtn = document.createElement('span');
+        closeBtn.textContent = '×';
+        closeBtn.title = 'Close tab';
+        closeBtn.style.cssText = 'padding:0 5px;font-size:14px;opacity:0.75;';
+        closeBtn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          postIpc({ kind: 'close_tab', id: t.id });
+        });
+        row.appendChild(closeBtn);
+        row.addEventListener('click', () => {
+          postIpc({ kind: 'select_tab', id: t.id });
+          postIpc({ kind: 'close_bookmark_popup' });
+        });
+        list.appendChild(row);
+      });
+      reportSize();
+    }
+
+    inp.addEventListener('input', () => { selectedIdx = 0; drawList(); });
+    inp.addEventListener('keydown', (ev) => {
+      if (ev.key === 'ArrowDown') { ev.preventDefault(); selectedIdx = Math.min(visibleTabs.length - 1, selectedIdx + 1); drawList(); }
+      else if (ev.key === 'ArrowUp') { ev.preventDefault(); selectedIdx = Math.max(0, selectedIdx - 1); drawList(); }
+      else if (ev.key === 'Enter' && visibleTabs[selectedIdx]) {
+        ev.preventDefault();
+        postIpc({ kind: 'select_tab', id: visibleTabs[selectedIdx].id });
+        postIpc({ kind: 'close_bookmark_popup' });
+      } else if (ev.key === 'Escape') {
+        postIpc({ kind: 'close_bookmark_popup' });
+      }
+    });
+
+    if (state.has_closed_tabs) {
+      const foot = document.createElement('button');
+      foot.type = 'button';
+      foot.className = 'btn';
+      foot.textContent = 'Reopen last closed tab';
+      foot.addEventListener('click', () => {
+        postIpc({ kind: 'reopen_closed_tab' });
+        postIpc({ kind: 'close_bookmark_popup' });
+      });
+      wrap.appendChild(foot);
+    }
+    mainCard.appendChild(wrap);
+    drawList();
+    setTimeout(() => inp.focus(), 10);
+  }
+
+  function renderTaskManager(state) {
+    const mainCard = document.getElementById('main-card');
+    mainCard.className = 'card app-menu-card';
+    mainCard.innerHTML = '';
+    const wrap = document.createElement('div');
+    wrap.style.cssText = 'padding:10px 12px;display:flex;flex-direction:column;gap:8px;min-width:312px;';
+    const head = document.createElement('div');
+    head.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;';
+    const totalMb = Math.round((Number(state.total_memory_bytes) || 0) / (1024 * 1024));
+    const title = document.createElement('div');
+    title.style.cssText = 'font-size:13px;font-weight:700;';
+    title.textContent = `Task Manager (${totalMb} MB)`;
+    const sleepAll = document.createElement('button');
+    sleepAll.type = 'button';
+    sleepAll.className = 'btn';
+    sleepAll.textContent = 'Sleep background';
+    sleepAll.addEventListener('click', () => postIpc({ kind: 'sleep_background' }));
+    head.appendChild(title);
+    head.appendChild(sleepAll);
+    wrap.appendChild(head);
+
+    const list = document.createElement('div');
+    list.style.cssText = 'display:flex;flex-direction:column;gap:6px;max-height:380px;overflow-y:auto;';
+    const tabs = Array.isArray(state.tabs) ? state.tabs : [];
+    for (const t of tabs) {
+      const row = document.createElement('div');
+      row.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 8px;border-radius:6px;border:1px solid var(--border);';
+      const info = document.createElement('div');
+      info.style.cssText = 'min-width:0;flex:1;';
+      const nm = document.createElement('div');
+      nm.style.cssText = 'font-size:12px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer;';
+      nm.textContent = t.title || t.url || 'Tab';
+      nm.addEventListener('click', () => { postIpc({ kind: 'select_tab', id: t.id }); postIpc({ kind: 'close_bookmark_popup' }); });
+      const sub = document.createElement('div');
+      sub.style.cssText = 'font-size:11px;color:var(--text-muted);font-variant-numeric:tabular-nums;';
+      const mb = t.hibernated ? 'Sleeping' : (t.memory_bytes ? `${Math.round(t.memory_bytes / (1024 * 1024))} MB` : '—');
+      sub.textContent = `${mb}${t.active ? ' · Active' : ''}${t.audible ? ' · Audio' : ''}`;
+      info.appendChild(nm);
+      info.appendChild(sub);
+
+      const act = document.createElement('div');
+      act.style.cssText = 'display:flex;gap:4px;flex:none;';
+      if (!t.active && !t.hibernated) {
+        const slp = document.createElement('button');
+        slp.type = 'button';
+        slp.className = 'btn';
+        slp.style.cssText = 'height:24px;padding:0 8px;font-size:11px;';
+        slp.textContent = 'Sleep';
+        slp.addEventListener('click', () => postIpc({ kind: 'sleep_tab', id: t.id }));
+        act.appendChild(slp);
+      }
+      const end = document.createElement('button');
+      end.type = 'button';
+      end.className = 'btn';
+      end.style.cssText = 'height:24px;padding:0 8px;font-size:11px;color:#f87171;';
+      end.textContent = 'End';
+      end.addEventListener('click', () => postIpc({ kind: 'close_tab', id: t.id }));
+      act.appendChild(end);
+
+      row.appendChild(info);
+      row.appendChild(act);
+      list.appendChild(row);
+    }
+    wrap.appendChild(list);
+    mainCard.appendChild(wrap);
+    reportSize();
+  }
+
   window.__veloSetPopupState = function(state) {
     if (!state) return;
+    const isIncog = Boolean(state.is_incognito);
+    if (!isIncog && state.theme) {
+      document.documentElement.setAttribute('data-theme', state.theme);
+    } else {
+      document.documentElement.removeAttribute('data-theme');
+    }
+    if (!isIncog && typeof state.accent_hex === 'string' && /^#[0-9a-fA-F]{6}$/.test(state.accent_hex)) {
+      document.documentElement.style.setProperty('--accent', state.accent_hex);
+    } else {
+      document.documentElement.style.removeProperty('--accent');
+    }
+    document.body.classList.toggle('incognito', isIncog);
     currentState = state;
+    const mainCard = document.getElementById('main-card');
+    if (mainCard && state.mode !== 'vpn_menu') {
+      delete mainCard.dataset.activeMode;
+    }
+    if (mainCard && (state.mode !== 'volume_menu' || state.fresh_open)) {
+      delete mainCard.dataset.volSig;
+    }
     if (state.mode === 'folder') {
       renderFolder(state);
     } else if (state.mode === 'edit' || state.mode === 'add_folder') {
       renderForm(state);
     } else if (state.mode === 'tab_context') {
       renderTabContextMenu(state);
+    } else if (state.mode === 'app_menu') {
+      renderAppMenu(state);
+    } else if (state.mode === 'profile_menu') {
+      renderProfileMenu(state);
+    } else if (state.mode === 'vpn_menu') {
+      renderVpnMenu(state);
+    } else if (state.mode === 'volume_menu') {
+      renderVolumeMenu(state);
+    } else if (state.mode === 'group_context') {
+      renderGroupContextMenu(state);
+    } else if (state.mode === 'permission_prompt') {
+      renderPermissionPrompt(state);
+    } else if (state.mode === 'password_prompt') {
+      renderPasswordPrompt(state);
+    } else if (state.mode === 'titlebar_context') {
+      renderTitlebarContextMenu(state);
+    } else if (state.mode === 'page_context') {
+      renderPageContextMenu(state);
+    } else if (state.mode === 'qr_code') {
+      renderQrCode(state);
+    } else if (state.mode === 'tab_search') {
+      renderTabSearch(state);
+    } else if (state.mode === 'task_manager') {
+      renderTaskManager(state);
     } else {
       renderContextMenu(state);
     }
@@ -1037,6 +5590,33 @@
     if (e.key === 'Escape') {
       e.preventDefault();
       postIpc({ kind: 'close_bookmark_popup' });
+      return;
+    }
+    const tag = document.activeElement && document.activeElement.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+    const card = document.getElementById('main-card');
+    if (!card) return;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Home' || e.key === 'End') {
+      const items = Array.from(card.querySelectorAll('.menu-item:not(:disabled), .folder-row, .zoom-pill-btn'))
+        .filter((el) => el.offsetParent !== null);
+      if (!items.length) return;
+      e.preventDefault();
+      const idx = items.indexOf(document.activeElement);
+      let nextIdx = 0;
+      if (e.key === 'ArrowDown') nextIdx = idx === -1 ? 0 : (idx + 1) % items.length;
+      else if (e.key === 'ArrowUp') nextIdx = idx === -1 ? items.length - 1 : (idx - 1 + items.length) % items.length;
+      else if (e.key === 'Home') nextIdx = 0;
+      else if (e.key === 'End') nextIdx = items.length - 1;
+      items[nextIdx].focus();
+    } else if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+      const activeEl = document.activeElement;
+      if (activeEl && activeEl.hasAttribute && activeEl.hasAttribute('aria-expanded')) {
+        const expanded = activeEl.getAttribute('aria-expanded') === 'true';
+        if ((e.key === 'ArrowRight' && !expanded) || (e.key === 'ArrowLeft' && expanded)) {
+          e.preventDefault();
+          activeEl.click();
+        }
+      }
     }
   }, true);
 

@@ -1,16 +1,22 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod popup_controller;
+mod split_view;
 mod webview_hooks;
+
+#[cfg(test)]
+use split_view::reconcile_split_tabs;
 mod win32;
 
-use std::cell::Cell;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use tao::dpi::{LogicalSize, PhysicalPosition};
+use tao::dpi::LogicalSize;
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy, EventLoopWindowTarget};
 use tao::platform::windows::{WindowBuilderExtWindows, WindowExtWindows};
@@ -22,69 +28,124 @@ use wry::{
 };
 
 use tpt_browser::adblock::ShieldEngine;
-use tpt_browser::ipc::{
-    check_source_internal, is_app_menu_popup_ipc_command_allowed, is_ipc_command_allowed,
-    is_popup_ipc_command_allowed, is_settings_popup_ipc_command_allowed,
-    is_visual_search_panel_ipc_command_allowed, parse_ipc_command,
-    parse_visual_search_overlay_ipc, validate_page_meta_update, IpcCommand,
-    VisualSearchOverlayCommand,
+use tpt_browser::extensions::{
+    build_extension_page_url, extract_extension_archive, read_manifest_meta,
+    remove_managed_extension_dir, resolve_unpacked_extension_dir,
 };
+use tpt_browser::ipc::{
+    check_source_internal, is_bookmarks_tab_ipc_allowed, is_internal_tab_url_allowed_for_command,
+    is_ipc_command_allowed, is_omnibox_popup_ipc_command_allowed, is_popup_ipc_command_allowed,
+    is_settings_popup_ipc_command_allowed, is_tab_hover_popup_ipc_command_allowed,
+    parse_ipc_command, validate_page_meta_update, IpcCommand,
+};
+use tpt_browser::omnibox::{build_omnibox_suggestions, OmniboxContext};
 use tpt_browser::privacy::FingerprintGuard;
-use tpt_browser::shortcuts::{is_rapid_tab_churn, should_accept_shortcut_event, TAB_SETTLE_DELAY};
+use tpt_browser::shortcuts::{
+    is_known_shortcut_action, is_rapid_tab_churn, normalize_shortcut_combo, set_shortcut_overrides,
+    should_accept_shortcut_event, TAB_SETTLE_DELAY,
+};
 use tpt_browser::storage::{
-    normalize_permission_origin, BookmarkBarVisibility, BookmarkNode, BrowserState,
-    DownloadEntry, DownloadState, PermissionDecision, SavedTab, SitePermissionKind,
-    SitePermissionRule, TrackingPreventionLevel, VisualSearchProvider,
+    normalize_credential_origin, normalize_permission_origin, BookmarkBarVisibility, BookmarkNode,
+    BrowserState, DownloadEntry, DownloadState, FingerprintProtection, PermissionDecision,
+    ProfilesRegistry, SavedTab, SavedTabGroup, SearchEngine, SitePermissionKind,
+    SitePermissionRule, StoredExtensionSource, TrackingPreventionLevel,
 };
 use tpt_browser::tab_manager::{
-    ActivateOutcome, HistoryTraversalDirection, TabStateMachine, IDLE_HIBERNATE_DURATION,
+    ActivateOutcome, HistoryTraversalDirection, TabGroup, TabInfo, TabStateMachine,
     MAX_LIVE_BACKGROUND_TABS,
 };
 use tpt_browser::ui::{
-    build_chrome_sync_payload, build_ui_sync_payload_cached, CookieEntry, ObservedPermissionSite,
-    APP_MENU_POPUP_HTML, BOOKMARK_POPUP_HTML, CHROME_COMPACT_HEIGHT, CHROME_HEIGHT, CHROME_HTML,
-    DOWNLOADS_HTML, HISTORY_HTML, NEWTAB_HTML, SETTINGS_HTML, SETTINGS_POPUP_HTML,
-    VISUAL_SEARCH_EMPTY_HTML, VISUAL_SEARCH_HEADER_HEIGHT, VISUAL_SEARCH_OVERLAY_HTML,
-    VISUAL_SEARCH_PANEL_HTML,
+    build_chrome_sync_payload, build_ui_sync_payload_for_urls, generate_qr_svg_path,
+    BrowserExtensionEntry, CookieEntry, ObservedPermissionSite, BOOKMARKS_HTML,
+    BOOKMARK_POPUP_HTML, CHROME_COMPACT_HEIGHT, CHROME_HEIGHT, CHROME_HTML, DOWNLOADS_HTML,
+    HISTORY_HTML, INTERNAL_TOUCHPAD_GESTURE_SCRIPT, NEWTAB_HTML, OMNIBOX_POPUP_HTML,
+    SETTINGS_HTML, SETTINGS_POPUP_HTML, TAB_HOVER_POPUP_HTML,
 };
 use tpt_browser::url_cleaner::{
-    clean_tracking_url, extract_host, is_file_url, is_http_or_https, is_internal_url,
-    is_safe_navigation_url_for_tab, resolve_input, resolve_quick_find_url, DOWNLOADS_URL,
-    HISTORY_URL, NEWTAB_URL, SETTINGS_URL,
+    build_google_translate_text_url, build_google_translate_url, build_search_url_with_engine,
+    clean_tracking_url, extract_host, is_extension_url, is_file_url, is_http_or_https,
+    is_internal_url, is_safe_navigation_url_for_tab, is_view_source_http_url, resolve_input,
+    resolve_input_with_options, resolve_quick_find_url, upgrade_http_to_https_if_eligible,
+    BOOKMARKS_URL, DOWNLOADS_URL, HISTORY_URL, NEWTAB_URL, SETTINGS_URL,
 };
-use tpt_browser::visual_search::{
-    build_hover_visual_search_script, build_visual_search_request, detect_image_mime_from_bytes,
-    encode_base64, parse_image_data_url, VisualSearchQuery, MAX_VISUAL_SEARCH_IMAGE_BYTES,
+use tpt_browser::vpn::{
+    parse_server_import, DohProvider, VpnConfig, VpnProtocol, VpnProxyServer, VpnServer,
+    VpnServerMeta, VpnStatusSnapshot,
 };
 
 use webview_hooks::{
-    apply_profile_privacy_settings, cached_user_agent, cancel_download_op,
-    capture_webview_clip_jpeg, capture_webview_viewport_jpeg, cleanup_window_download_ops,
-    clear_webview_browsing_data, configure_webview_and_navigate, delete_all_webview_cookies,
-    delete_webview_cookie, delete_webview_cookies_for_domain, fetch_webview_cookies,
-    fetch_webview_profile_permissions, harden_chrome_webview, harden_internal_webview,
-    install_favicon_listener, install_focus_tracker, install_history_listener,
-    install_native_adblocker, install_native_downloads, install_native_shortcuts,
-    install_permission_listener, install_side_panel_history_listener,
-    install_visual_search_context_menu, is_webview_playing_audio, navigate_webview_visual_search,
-    pause_download_op, remove_download_op, resume_download_op, set_webview_memory_level,
-    set_webview_profile_permission, suspend_background_webview, try_webview_go_back,
-    try_webview_history_step, with_disabled_shield_hosts, BROWSER_ARGS, NEXT_DOWNLOAD_ID,
+    add_webview_extension, apply_profile_privacy_settings, cancel_download_op,
+    cancel_pending_page_context_menu, cancel_pending_permission_requests_for_tab,
+    cancel_pending_permission_requests_for_window, capture_tab_preview_jpeg,
+    capture_webview_screenshot, cleanup_window_download_ops, clear_webview_browsing_data,
+    complete_pending_page_context_menu, complete_pending_permission_request,
+    configure_webview_and_navigate, copy_webview_image_at_point, delete_all_webview_cookies,
+    delete_webview_cookie, delete_webview_cookies_for_domain, fetch_tab_memory_usage,
+    fetch_webview_cookies, fetch_webview_extensions, fetch_webview_profile_permissions,
+    harden_chrome_webview, harden_internal_webview, install_audio_listener,
+    install_content_ipc_listener, install_favicon_listener, install_focus_tracker,
+    install_history_listener, install_native_adblocker, install_native_downloads,
+    install_native_shortcuts, install_page_context_menu, install_permission_listener,
+    install_process_failed_listener, install_zoom_listener, is_webview_alive,
+    is_webview_playing_audio, pause_download_op, reload_webview_in_place, remove_download_op,
+    remove_webview_extension, reparent_webview, resume_download_op, run_webview_find,
+    run_webview_media_action_at_point, set_webview_extension_enabled, set_webview_force_dark,
+    set_webview_memory_level, set_webview_muted,
+    set_webview_profile_permission, set_webview_timezone_override, set_webview_volume,
+    stop_webview_find, suspend_background_webview, sync_webview_cdp_fingerprint_overrides_on_reuse,
+    timezone_for_vpn_country, trigger_webview_print, trigger_webview_save_as,
+    try_webview_history_step, webview_main_frame_id, with_disabled_shield_hosts,
+    PageContextMenuData, RawBrowserExtension, TabEventRoute, WebViewProcessFailureKind,
+    NEXT_DOWNLOAD_ID,
 };
 use win32::{
-    apply_embedded_window_icon, apply_popup_dark_rounded_dwm, clamp_popup_origin, client_size_px,
-    ensure_parent_clip_children, install_event_loop_msg_hook, install_window_subclass,
-    is_default_browser, is_hwnd_tree_focused, is_non_default_desktop,
-    is_window_still_focused_or_active, mark_host_window, pick_folder_dialog,
-    pick_image_file_dialog, prompt_set_default_browser, register_default_browser_capabilities,
-    reveal_file_in_explorer, set_process_app_user_model_id, shell_open_path, user_downloads_dir,
-    window_client_origin_px, SingleInstanceGuard,
+    apply_embedded_window_icon, apply_popup_dark_rounded_dwm, apply_popup_noactivate_style,
+    bring_window_to_front, cancel_window_move, clamp_popup_size_to_work_area,
+    clamp_rect_to_work_area, client_size_px, cursor_screen_pos, ensure_parent_clip_children,
+    get_clipboard_sequence_number, hide_window_direct, install_event_loop_msg_hook,
+    set_window_bounds_px,
+    install_window_subclass, is_cursor_in_screen_rect, is_default_browser, is_escape_key_down,
+    is_hwnd_tree_focused, is_left_mouse_button_down, is_non_default_desktop,
+    is_window_still_focused_or_active, mark_host_window, monitor_work_area_for_owner,
+    monitor_work_area_for_point, open_path_in_explorer, pick_extension_file_dialog,
+    pick_folder_dialog, pick_open_file_dialog, pick_save_file_dialog,
+    prompt_set_default_browser, register_default_browser_capabilities,
+    reveal_file_in_explorer, send_window_to_bottom, set_attached_tab_drag_timer, set_clipboard_text,
+    set_process_app_user_model_id, set_session_end_callback, shell_open_path,
+    show_window_no_activate, topmost_window_index, user_downloads_dir, window_client_origin_px,
+    FullscreenExitOverlay, SingleInstanceGuard,
 };
 
 const DARK_BG: (u8, u8, u8, u8) = (24, 25, 28, 255);
 const POPUP_BG: (u8, u8, u8, u8) = (35, 36, 41, 255);
-const VISUAL_SEARCH_PANEL_COMPACT_WIDTH: f64 = 420.0;
-const VISUAL_SEARCH_PANEL_WIDE_WIDTH: f64 = 580.0;
+
+fn fullscreen_exit_trigger_rect_px(
+    origin_x: i32,
+    origin_y: i32,
+    win_w: i32,
+    scale: f64,
+    visible: bool,
+) -> (i32, i32, i32, i32) {
+    let strip_h = if visible { 96.0 } else { 8.0 };
+    (
+        origin_x,
+        origin_y,
+        origin_x.saturating_add(win_w.max(1)),
+        origin_y.saturating_add((strip_h * scale).round().max(1.0) as i32),
+    )
+}
+
+fn fullscreen_exit_popup_pos_px(
+    origin_x: i32,
+    origin_y: i32,
+    win_w: i32,
+    popup_w_px: i32,
+    scale: f64,
+) -> (i32, i32) {
+    let x = origin_x + ((win_w - popup_w_px) / 2).max(0);
+    let y = origin_y + (20.0 * scale).round() as i32;
+    (x, y)
+}
 
 #[derive(Debug, Clone)]
 pub enum WindowEventKind {
@@ -98,8 +159,22 @@ pub enum WindowEventKind {
     SettingsPopupIpcMessage {
         raw: String,
     },
-    AppMenuPopupIpcMessage {
+    TabHoverPopupIpcMessage {
         raw: String,
+    },
+    OmniboxPopupIpcMessage {
+        raw: String,
+    },
+    TabPreviewCaptured {
+        tab_id: u64,
+        data_url: String,
+    },
+    CheckTabHoverCursor,
+    CheckFullscreenExitCursor,
+    FullscreenExitAnimStep {
+        x: i32,
+        y: i32,
+        alpha: u8,
     },
     TitleChanged {
         tab_id: u64,
@@ -160,37 +235,61 @@ pub enum WindowEventKind {
         origin: String,
         kind: SitePermissionKind,
     },
-    VisualSearchPanelIpcMessage {
-        raw: String,
-    },
-    VisualSearchOverlayIpcMessage {
-        raw: String,
-    },
-    VisualSearchEmptyIpcMessage {
-        raw: String,
-    },
-    StartVisualSearchCapture,
-    VisualSearchImageUrl {
-        url: String,
-    },
-    VisualSearchImageBytes {
-        bytes: Vec<u8>,
-        mime: String,
-        filename: String,
-    },
-    VisualSearchViewportCaptured {
+    PermissionRequested {
+        request_id: u64,
         tab_id: u64,
-        jpeg_bytes: Vec<u8>,
+        origin: String,
+        kind: SitePermissionKind,
     },
-    VisualSearchPanelHistoryChanged {
-        url: Option<String>,
-        can_go_back: bool,
+    PageContextMenuRequested {
+        data: PageContextMenuData,
     },
-    VisualSearchPanelLoadChanged {
-        loading: bool,
+    TabAudioChanged {
+        tab_id: u64,
+        audible: bool,
+        muted: bool,
     },
-    OpenVisualSearchResultTab {
+    TabFocused {
+        tab_id: u64,
+    },
+    ZoomChanged {
+        tab_id: u64,
+        zoom_factor: f64,
+    },
+    FindResultChanged {
+        tab_id: u64,
+        seq: u64,
+        active_match: u32,
+        match_count: u32,
+    },
+    NativeBackForwardStarting {
+        tab_id: u64,
         url: String,
+    },
+    ExtensionsLoaded {
+        extensions: Vec<RawBrowserExtension>,
+    },
+    ExtensionAdded {
+        result: Result<(String, String), String>,
+        path: String,
+        managed: bool,
+    },
+    ExtensionRemoved {
+        id: String,
+        ok: bool,
+    },
+    RefreshExtensionsRequested,
+    TabMemoryUsageLoaded {
+        memory_by_tab: HashMap<u64, u64>,
+    },
+    GoogleAccountDetected {
+        email: String,
+        name: Option<String>,
+        avatar_url: Option<String>,
+    },
+    WebViewProcessFailed {
+        tab_id: Option<u64>,
+        failure: WebViewProcessFailureKind,
     },
     CloseWindow,
 }
@@ -206,24 +305,92 @@ pub enum UserEvent {
     SyncBookmarkState,
     OpenExternalUrl(String),
     AutoHibernateTick,
+    FilterListsUpdated,
+    SyncProfiles,
+    VpnStateUpdated {
+        scope_id: u64,
+    },
+    VpnConfigSynced {
+        window_id: WindowId,
+        scope_id: u64,
+        op_epoch: u64,
+        op_seq: u64,
+    },
+    OpenProfileWindow {
+        profile_id: String,
+        initial_url: Option<String>,
+    },
+    OpenDetachedTabWindow {
+        source_window_id: WindowId,
+        profile_id: String,
+        is_incognito: bool,
+        tab: Box<TabInfo>,
+        transfer_token: Option<u64>,
+        grab_offset_x: f64,
+        cursor_pos: Option<(i32, i32)>,
+    },
+    StartFloatingTabDrag {
+        window_id: WindowId,
+        grab_offset_x: f64,
+    },
+    WindowMoving(WindowId),
+    WindowMoveFinished(WindowId),
+    AttachedTabDragTick(WindowId),
+    CloseWindowDeferred(WindowId),
+    SessionEnding,
 }
 
 struct TabWebView {
     webview: WebView,
     alive: Arc<AtomicBool>,
+    route: TabEventRoute,
+    vpn_scope_id: u64,
     visible: Cell<Option<bool>>,
     bounds_px: Cell<Option<(i32, i32, i32, i32)>>,
+    // Keep last so WebView drops before any incognito temp profile dir it owns.
+    _dir_guard: Option<Arc<TempDirGuard>>,
 }
 
 impl TabWebView {
-    fn new(webview: WebView, alive: Arc<AtomicBool>) -> Self {
+    fn new(
+        webview: WebView,
+        alive: Arc<AtomicBool>,
+        route: TabEventRoute,
+        vpn_scope_id: u64,
+        dir_guard: Option<Arc<TempDirGuard>>,
+    ) -> Self {
         Self {
             webview,
             alive,
+            route,
+            vpn_scope_id,
             visible: Cell::new(None),
             bounds_px: Cell::new(None),
+            _dir_guard: dir_guard,
         }
     }
+}
+
+static NEXT_TRANSFER_TOKEN: AtomicU64 = AtomicU64::new(1);
+thread_local! {
+    static PENDING_TRANSFERRED_WEBVIEWS: std::cell::RefCell<HashMap<u64, TabWebView>> =
+        std::cell::RefCell::new(HashMap::new());
+}
+
+fn stash_transferred_webview(tw: TabWebView) -> u64 {
+    let token = NEXT_TRANSFER_TOKEN.fetch_add(1, Ordering::Relaxed);
+    PENDING_TRANSFERRED_WEBVIEWS.with(|slot| {
+        slot.borrow_mut().insert(token, tw);
+    });
+    token
+}
+
+fn take_transferred_webview(token: u64) -> Option<TabWebView> {
+    PENDING_TRANSFERRED_WEBVIEWS.with(|slot| slot.borrow_mut().remove(&token))
+}
+
+fn clear_pending_transferred_webviews() {
+    PENDING_TRANSFERRED_WEBVIEWS.with(|slot| slot.borrow_mut().clear());
 }
 
 impl Drop for TabWebView {
@@ -233,15 +400,39 @@ impl Drop for TabWebView {
 }
 
 pub fn generate_session_seed() -> u64 {
+    static SEED_COUNTER: AtomicU64 = AtomicU64::new(1);
+    let seq = SEED_COUNTER.fetch_add(1, Ordering::Relaxed);
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos() as u64)
         .unwrap_or(0x9E37_79B9_7F4A_7C15);
     let pid = std::process::id() as u64;
-    nanos ^ (pid.rotate_left(17)) ^ 0xA5A5_5A5A_F0F0_0F0F
+    let mut z = nanos
+        ^ pid.rotate_left(17)
+        ^ seq.wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        ^ 0xA5A5_5A5A_F0F0_0F0F;
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    let out = z ^ (z >> 31);
+    if out == 0 { 1 } else { out }
 }
 
-pub fn should_reuse_existing_webview(
+pub fn is_history_or_settings_url(url: &str) -> bool {
+    url.eq_ignore_ascii_case(HISTORY_URL) || url.eq_ignore_ascii_case(SETTINGS_URL)
+}
+
+/// Only internal `velo://` pages use `wry`'s `with_ipc_handler` (`window.ipc`).
+/// External web tabs attach `add_WebMessageReceived` natively so `window.ipc` is never polluted.
+pub fn should_use_wry_ipc_bridge(is_internal_tab: bool) -> bool {
+    is_internal_tab
+}
+
+/// Enables native WebView2 pinch-zoom and two-finger swipe history gestures on web content tabs.
+pub fn should_enable_touchpad_gestures(is_internal_tab: bool) -> bool {
+    !is_internal_tab
+}
+
+fn should_reuse_existing_webview(
     old_url: &str,
     new_url: &str,
     old_shield: bool,
@@ -252,6 +443,7 @@ pub fn should_reuse_existing_webview(
         && !is_internal_url(old_url)
         && !is_internal_url(new_url)
         && is_file_url(old_url) == is_file_url(new_url)
+        && is_extension_url(old_url) == is_extension_url(new_url)
         && old_shield == new_shield
 }
 
@@ -271,94 +463,71 @@ fn physical_rect(x: i32, y: i32, w: i32, h: i32) -> Rect {
     }
 }
 
-fn compute_chrome_rect_px(window: &Window, show_bookmarks_bar: bool) -> (i32, i32, i32, i32) {
-    let (w, _) = client_size_px(window);
-    (0, 0, w.max(1), chrome_height_px(window, show_bookmarks_bar).max(1))
+fn compute_chrome_rect_px(
+    window: &Window,
+    show_bookmarks_bar: bool,
+    vertical_tabs: bool,
+    split_active: bool,
+) -> (i32, i32, i32, i32) {
+    let (w, h) = client_size_px(window);
+    if vertical_tabs || split_active {
+        (0, 0, w.max(1), h.max(1))
+    } else {
+        (0, 0, w.max(1), chrome_height_px(window, show_bookmarks_bar).max(1))
+    }
 }
 
 fn compute_chrome_rect(window: &Window, show_bookmarks_bar: bool) -> Rect {
-    let (x, y, w, h) = compute_chrome_rect_px(window, show_bookmarks_bar);
+    let (x, y, w, h) = compute_chrome_rect_px(window, show_bookmarks_bar, false, false);
     physical_rect(x, y, w, h)
 }
 
-pub fn compute_visual_search_panel_width_px(win_w_px: i32, scale: f64, wide: bool) -> i32 {
-    let safe_w = win_w_px.max(1);
-    let safe_scale = if scale.is_finite() && scale > 0.0 {
-        scale
-    } else {
-        1.0
-    };
-    let desired_log = if wide {
-        VISUAL_SEARCH_PANEL_WIDE_WIDTH
-    } else {
-        VISUAL_SEARCH_PANEL_COMPACT_WIDTH
-    };
-    let desired_px = (desired_log * safe_scale).round() as i32;
-    let min_content_px = ((340.0 * safe_scale).round() as i32).min((safe_w * 45) / 100);
-    let max_panel_px = (safe_w - min_content_px - 1).max(1);
-    let min_panel_px = ((320.0 * safe_scale).round() as i32)
-        .min(safe_w / 2)
-        .min(max_panel_px);
-    desired_px.clamp(min_panel_px.max(1), max_panel_px)
+fn vertical_sidebar_width_px(window: &Window, collapsed: bool) -> i32 {
+    let logical = if collapsed { 52.0 } else { 220.0 };
+    (logical * window.scale_factor()).round().max(1.0) as i32
 }
 
-type SplitPanelRects = ((i32, i32, i32, i32), (i32, i32, i32, i32));
-
-pub fn compute_split_rects_px(
-    win_w_px: i32,
-    win_h_px: i32,
-    top: i32,
-    scale: f64,
-    panel_open: bool,
-    panel_wide: bool,
-) -> ((i32, i32, i32, i32), Option<SplitPanelRects>) {
-    let safe_w = win_w_px.max(1);
-    let avail_h = (win_h_px - top).max(1);
-    if !panel_open {
-        return ((0, top, safe_w, avail_h), None);
-    }
-    let safe_scale = if scale.is_finite() && scale > 0.0 {
-        scale
-    } else {
-        1.0
-    };
-    let panel_w = compute_visual_search_panel_width_px(safe_w, safe_scale, panel_wide);
-    let content_w = (safe_w - panel_w - 1).max(1);
-    let panel_x = content_w + 1;
-    let header_h = ((VISUAL_SEARCH_HEADER_HEIGHT * safe_scale).round() as i32)
-        .clamp(1, (avail_h - 1).max(1));
-    let results_y = top + header_h;
-    let results_h = (avail_h - header_h).max(1);
-    (
-        (0, top, content_w, avail_h),
-        Some((
-            (panel_x, top, panel_w, header_h),
-            (panel_x, results_y, panel_w, results_h),
-        )),
-    )
+fn vertical_top_bar_height_px(window: &Window, show_bookmarks_bar: bool) -> i32 {
+    let logical = if show_bookmarks_bar { 76.0 } else { 44.0 };
+    (logical * window.scale_factor()).round().max(1.0) as i32
 }
 
-fn compute_split_content_and_panel_rects_px(
+fn compute_content_rect_px(
     window: &Window,
     is_fullscreen: bool,
     show_bookmarks_bar: bool,
-    panel_open: bool,
-    panel_wide: bool,
-) -> ((i32, i32, i32, i32), Option<SplitPanelRects>) {
+    vertical_tabs: bool,
+    vertical_tabs_collapsed: bool,
+) -> (i32, i32, i32, i32) {
     let (w, h) = client_size_px(window);
-    let top = if is_fullscreen {
-        0
-    } else {
-        chrome_height_px(window, show_bookmarks_bar)
-    };
-    compute_split_rects_px(
-        w,
-        h,
-        top,
-        window.scale_factor(),
-        !is_fullscreen && panel_open,
-        panel_wide,
-    )
+    if is_fullscreen {
+        return (0, 0, w.max(1), h.max(1));
+    }
+    if vertical_tabs {
+        let left = vertical_sidebar_width_px(window, vertical_tabs_collapsed).min(w.saturating_sub(80).max(0));
+        let top = vertical_top_bar_height_px(window, show_bookmarks_bar);
+        return (left, top, (w - left).max(1), (h - top).max(1));
+    }
+    let top = chrome_height_px(window, show_bookmarks_bar);
+    let avail_h = (h - top).max(1);
+    (0, top, w.max(1), avail_h)
+}
+
+fn compute_content_rect(
+    window: &Window,
+    is_fullscreen: bool,
+    show_bookmarks_bar: bool,
+    vertical_tabs: bool,
+    vertical_tabs_collapsed: bool,
+) -> Rect {
+    let (x, y, w, h) = compute_content_rect_px(
+        window,
+        is_fullscreen,
+        show_bookmarks_bar,
+        vertical_tabs,
+        vertical_tabs_collapsed,
+    );
+    physical_rect(x, y, w, h)
 }
 
 fn focus_webview_if_needed(wv: &WebView) {
@@ -368,8 +537,43 @@ fn focus_webview_if_needed(wv: &WebView) {
     }
 }
 
-static NEXT_INCOGNITO_DIR_ID: std::sync::atomic::AtomicU64 =
-    std::sync::atomic::AtomicU64::new(1);
+const NORMAL_VPN_SCOPE_ID: u64 = 0;
+static NEXT_VPN_SCOPE_ID: AtomicU64 = AtomicU64::new(1);
+static NEXT_CUSTOM_VPN_ID: AtomicU64 = AtomicU64::new(1);
+static NEXT_INCOGNITO_DIR_ID: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Clone)]
+struct VpnSyncState {
+    mutation_epoch: Arc<AtomicU64>,
+    in_flight_bg_ops: Arc<AtomicUsize>,
+    stale_proxy_unreconciled: Arc<AtomicBool>,
+    bg_op_seq: Arc<AtomicU64>,
+    bg_op_lock: Arc<Mutex<()>>,
+    authoritative_mirror: Arc<Mutex<VpnConfig>>,
+}
+
+impl VpnSyncState {
+    fn new(mut initial_cfg: VpnConfig) -> Self {
+        initial_cfg.normalize();
+        Self {
+            mutation_epoch: Arc::new(AtomicU64::new(0)),
+            in_flight_bg_ops: Arc::new(AtomicUsize::new(0)),
+            stale_proxy_unreconciled: Arc::new(AtomicBool::new(false)),
+            bg_op_seq: Arc::new(AtomicU64::new(0)),
+            bg_op_lock: Arc::new(Mutex::new(())),
+            authoritative_mirror: Arc::new(Mutex::new(initial_cfg)),
+        }
+    }
+}
+
+struct VpnSessionContext {
+    scope_id: u64,
+    vpn_proxy: Option<Arc<VpnProxyServer>>,
+    vpn_bind_error: Option<String>,
+    shield: Arc<ShieldEngine>,
+    sync: VpnSyncState,
+    browser_args: String,
+}
 
 struct TempDirGuard(std::path::PathBuf);
 
@@ -379,7 +583,14 @@ impl Drop for TempDirGuard {
     }
 }
 
-pub fn should_show_bookmarks_bar(vis: BookmarkBarVisibility, active_url: &str) -> bool {
+pub fn should_show_bookmarks_bar(
+    vis: BookmarkBarVisibility,
+    active_url: &str,
+    has_bookmarks: bool,
+) -> bool {
+    if !has_bookmarks {
+        return false;
+    }
     match vis {
         BookmarkBarVisibility::Always => true,
         BookmarkBarVisibility::OnlyOnNewTabs => active_url.eq_ignore_ascii_case(NEWTAB_URL),
@@ -409,58 +620,76 @@ struct FloatingPopupHost {
     pending_script: Option<String>,
     desired_screen_xy: (i32, i32),
     last_size_px: (i32, i32),
+    anchor_right: bool,
+    open_mode: Option<String>,
     open_folder_id: Option<u64>,
-    last_blur_hide: Option<(Option<u64>, Instant)>,
+    last_blur_hide: Option<(Option<String>, Option<u64>, Instant)>,
 }
 
-struct VisualSearchPanel {
-    header_webview: WebView,
-    results_webview: WebView,
-    alive: Arc<AtomicBool>,
-    header_ready: bool,
-    wide: bool,
-    loading: bool,
-    can_go_back: bool,
-    current_url: Option<String>,
-    showing_empty_page: bool,
-    cdp_configured: bool,
-    last_query: Option<VisualSearchQuery>,
-    header_visible: Cell<Option<bool>>,
-    results_visible: Cell<Option<bool>>,
-    header_bounds_px: Cell<Option<(i32, i32, i32, i32)>>,
-    results_bounds_px: Cell<Option<(i32, i32, i32, i32)>>,
+struct ActiveFindSession {
+    tab_id: u64,
+    query: String,
+    seq: u64,
+    active_match: u32,
+    match_count: u32,
 }
 
-impl Drop for VisualSearchPanel {
-    fn drop(&mut self) {
-        self.alive.store(false, Ordering::Release);
-    }
+#[derive(Debug, Clone)]
+struct PendingCredential {
+    origin: String,
+    host: String,
+    username: String,
+    password: String,
+    is_update: bool,
 }
 
-struct VisualSearchOverlay {
-    webview: WebView,
-    ready: bool,
-    pending_data_url: Option<String>,
-    visible: Cell<Option<bool>>,
-    bounds_px: Cell<Option<(i32, i32, i32, i32)>>,
+#[derive(Debug, Clone)]
+struct PendingPermissionPrompt {
+    request_id: u64,
+    tab_id: u64,
+    origin: String,
+    host: String,
+    kind: SitePermissionKind,
 }
+
+type OpenControllersRegistry = Arc<Mutex<HashMap<WindowId, (String, Arc<RwLock<BrowserState>>, bool)>>>;
 
 struct BrowserController {
     window: Window,
     proxy: EventLoopProxy<UserEvent>,
+    web_context_dir: std::path::PathBuf,
     web_context: WebContext,
     chrome_webview: WebView,
     content_webviews: HashMap<u64, TabWebView>,
     bookmark_popup: Option<FloatingPopupHost>,
     settings_popup: Option<FloatingPopupHost>,
-    app_menu_popup: Option<FloatingPopupHost>,
-    visual_search_panel: Option<VisualSearchPanel>,
-    visual_search_overlay: Option<VisualSearchOverlay>,
+    tab_hover_popup: Option<FloatingPopupHost>,
+    omnibox_popup: Option<FloatingPopupHost>,
+    hovered_tab_id: Option<u64>,
+    hovered_tab_rect_px: Option<(i32, i32, i32, i32)>,
+    tab_hover_watch_active: Arc<AtomicBool>,
+    tab_hover_watch_gen: Arc<AtomicU64>,
+    fullscreen_exit_popup: Option<FullscreenExitOverlay>,
+    fullscreen_watch_active: Arc<AtomicBool>,
+    fullscreen_watch_gen: Arc<AtomicU64>,
+    tab_previews: HashMap<u64, (String, Instant)>,
+    tab_memory_bytes: HashMap<u64, u64>,
+    last_tab_memory_fetch: Option<Instant>,
+    omnibox_width_log: f64,
     tabs: TabStateMachine,
+    profile_id: String,
+    profiles: Arc<RwLock<ProfilesRegistry>>,
     state: Arc<RwLock<BrowserState>>,
+    open_controllers: OpenControllersRegistry,
     shield: Arc<ShieldEngine>,
-    session_seed: u64,
+    vpn_scope_id: u64,
+    vpn_proxy: Option<Arc<VpnProxyServer>>,
+    vpn_bind_error: Option<String>,
+    vpn_sync: VpnSyncState,
+    browser_args: String,
     is_fullscreen: bool,
+    browser_fullscreen: bool,
+    html_fullscreen: bool,
     is_incognito: bool,
     is_secondary_window: bool,
     incognito_downloads: Vec<DownloadEntry>,
@@ -469,30 +698,77 @@ struct BrowserController {
     incognito_permissions: Option<Arc<RwLock<Vec<SitePermissionRule>>>>,
     incognito_default_permissions: Option<Arc<RwLock<BTreeMap<SitePermissionKind, PermissionDecision>>>>,
     incognito_tracking_prevention: TrackingPreventionLevel,
-    incognito_visual_search_provider: Option<Arc<RwLock<VisualSearchProvider>>>,
-    incognito_visual_search_hover_enabled: bool,
+    incognito_fingerprint_protection: FingerprintProtection,
+    incognito_force_dark_mode: bool,
+    incognito_force_dark_excluded: HashSet<String>,
+    last_applied_vpn_tz: Cell<Option<&'static str>>,
+    incognito_vpn: Option<VpnConfig>,
     is_default_browser: bool,
     dismissed_download_id: Option<u64>,
     session_download_ids: HashSet<u64>,
     download_exists_cache: HashMap<u64, bool>,
     cached_cookies: Vec<CookieEntry>,
+    cached_newtab_bg_data_url: Option<String>,
+    cached_extensions: Vec<BrowserExtensionEntry>,
+    extension_status: Option<String>,
+    data_transfer_status: Option<String>,
     observed_permissions: Vec<ObservedPermissionSite>,
     settings_filter_site: Option<String>,
+    settings_section: Option<String>,
+    settings_section_seq: u64,
+    history_initial_tab: Option<String>,
+    history_tab_seq: u64,
+    last_page_context_menu: Option<PageContextMenuData>,
     state_dirty: bool,
     last_adblock_sync: Instant,
     last_new_tab_at: Option<Instant>,
+    last_content_bg_tab_at: Option<Instant>,
     last_cycle_tab_at: Option<Instant>,
     last_tab_churn_at: Option<Instant>,
     tab_settle_seq: u64,
     deferred_newtab_focus_address: bool,
     deferred_focus_content: bool,
+    find_bar_open: bool,
+    find_query: String,
+    find_seq: u64,
+    find_session: Option<ActiveFindSession>,
     pending_tab_settle: Arc<Mutex<Option<(u64, Instant)>>>,
     tab_settle_thread_active: Arc<AtomicBool>,
     chrome_visible: Cell<Option<bool>>,
     chrome_bounds_px: Cell<Option<(i32, i32, i32, i32)>>,
     last_focus_was_chrome: Arc<AtomicBool>,
+    last_webview_recovery: Option<Instant>,
+    consecutive_recovery_count: u8,
+    split_tabs: Cell<Option<(u64, u64)>>,
+    split_active_pane_is_right: Cell<bool>,
+    split_ratio: f64,
+    pending_credential: Option<PendingCredential>,
+    active_permission_prompt: Option<PendingPermissionPrompt>,
+    pending_permission_prompts: VecDeque<PendingPermissionPrompt>,
     // Keep last so child WebViews and WebContext drop before deleting the temporary profile dir.
-    _incognito_dir_guard: Option<TempDirGuard>,
+    _incognito_dir_guard: Option<Arc<TempDirGuard>>,
+}
+
+fn should_allow_webview_recovery(
+    last_recovery: Option<Instant>,
+    consecutive_count: u8,
+    now: Instant,
+    is_browser_exit: bool,
+) -> (bool, u8) {
+    if let Some(prev) = last_recovery {
+        let elapsed = now.saturating_duration_since(prev);
+        if is_browser_exit && elapsed < Duration::from_secs(2) {
+            return (false, consecutive_count);
+        }
+        if elapsed >= Duration::from_secs(30) {
+            return (true, 1);
+        }
+        if consecutive_count >= 5 {
+            return (false, consecutive_count);
+        }
+        return (true, consecutive_count.saturating_add(1));
+    }
+    (true, 1)
 }
 
 impl BrowserController {
@@ -502,7 +778,8 @@ impl BrowserController {
     ) -> WebViewBuilder<'a> {
         let builder = WebViewBuilder::new_with_web_context(web_context)
             .with_focused(false)
-            .with_browser_accelerator_keys(false);
+            .with_browser_accelerator_keys(false)
+            .with_browser_extensions_enabled(!is_incognito);
         if is_incognito {
             builder.with_incognito(true)
         } else {
@@ -510,56 +787,24 @@ impl BrowserController {
         }
     }
 
-    fn new(
-        window: Window,
-        proxy: EventLoopProxy<UserEvent>,
-        state: Arc<RwLock<BrowserState>>,
-        shield: Arc<ShieldEngine>,
+    #[allow(clippy::too_many_arguments)]
+    fn build_chrome_webview(
+        web_context: &mut WebContext,
+        window: &Window,
+        window_id: WindowId,
+        proxy: &EventLoopProxy<UserEvent>,
+        browser_args: &str,
         is_incognito: bool,
-        is_secondary_window: bool,
-        restored_tabs: &[SavedTab],
-        initial_url: Option<&str>,
-    ) -> Result<Self, wry::Error> {
-        window.set_background_color(Some(DARK_BG));
-        apply_embedded_window_icon(&window);
-        ensure_parent_clip_children(&window);
-        install_window_subclass(&window, proxy.clone());
-        if !is_incognito {
-            mark_host_window(&window);
-        }
-
-        let window_id = window.id();
-        let (mut web_context, _incognito_dir_guard) = if is_incognito {
-            let id = NEXT_INCOGNITO_DIR_ID.fetch_add(1, Ordering::Relaxed);
-            let dir = std::env::temp_dir()
-                .join("TptBrowser")
-                .join(format!("incognito_{}_{}", std::process::id(), id));
-            let _ = std::fs::create_dir_all(&dir);
-            (WebContext::new(Some(dir.clone())), Some(TempDirGuard(dir)))
-        } else {
-            let profile_dir = if is_non_default_desktop() {
-                BrowserState::app_data_dir().join("profile_sandbox")
-            } else {
-                BrowserState::profile_dir()
-            };
-            (WebContext::new(Some(profile_dir)), None)
-        };
-
-        let initial_vis = state
-            .read()
-            .map(|s| s.bookmark_bar_visibility)
-            .unwrap_or_default();
-        let show_initial_bookmarks = initial_vis == BookmarkBarVisibility::Always
-            || (initial_vis == BookmarkBarVisibility::OnlyOnNewTabs
-                && initial_url.is_none()
-                && restored_tabs.is_empty());
-        let chrome_rect = compute_chrome_rect(&window, show_initial_bookmarks);
+        show_bookmarks: bool,
+        last_focus_was_chrome: &Arc<AtomicBool>,
+    ) -> Result<WebView, wry::Error> {
+        let chrome_rect = compute_chrome_rect(window, show_bookmarks);
         let chrome_proxy = proxy.clone();
         let allow_chrome_html = Arc::new(AtomicBool::new(true));
-        let chrome_webview = Self::new_webview_builder(&mut web_context, is_incognito)
+        let chrome_webview = Self::new_webview_builder(web_context, is_incognito)
             .with_bounds(chrome_rect)
             .with_background_color(DARK_BG)
-            .with_additional_browser_args(BROWSER_ARGS)
+            .with_additional_browser_args(browser_args)
             .with_html(CHROME_HTML)
             .with_devtools(false)
             .with_navigation_handler(move |url| {
@@ -579,14 +824,99 @@ impl BrowserController {
                     },
                 });
             })
-            .build_as_child(&window)?;
-        let last_focus_was_chrome = Arc::new(AtomicBool::new(false));
+            .build_as_child(window)?;
         harden_chrome_webview(&chrome_webview);
-        install_native_shortcuts(&chrome_webview, window_id, proxy.clone());
-        install_focus_tracker(&chrome_webview, Arc::clone(&last_focus_was_chrome), true);
+        let chrome_route = TabEventRoute::new(window_id, None, Arc::clone(last_focus_was_chrome));
+        install_native_shortcuts(&chrome_webview, chrome_route.clone(), proxy.clone());
+        install_focus_tracker(&chrome_webview, chrome_route.clone(), true, proxy.clone());
+        install_process_failed_listener(&chrome_webview, chrome_route, proxy.clone());
+        Ok(chrome_webview)
+    }
 
-        let mut tabs = TabStateMachine::new();
-        if !is_incognito && !restored_tabs.is_empty() {
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        window: Window,
+        proxy: EventLoopProxy<UserEvent>,
+        profile_id: String,
+        profiles: Arc<RwLock<ProfilesRegistry>>,
+        state: Arc<RwLock<BrowserState>>,
+        open_controllers: OpenControllersRegistry,
+        vpn_ctx: &VpnSessionContext,
+        is_incognito: bool,
+        is_secondary_window: bool,
+        restored_tabs: &[SavedTab],
+        initial_url: Option<&str>,
+        start_maximized: bool,
+        detached_tab: Option<(TabInfo, Option<TabWebView>)>,
+    ) -> Result<Self, wry::Error> {
+        let shield = Arc::clone(&vpn_ctx.shield);
+        let vpn_scope_id = vpn_ctx.scope_id;
+        let vpn_proxy = vpn_ctx.vpn_proxy.clone();
+        let vpn_bind_error = vpn_ctx.vpn_bind_error.clone();
+        let vpn_sync = vpn_ctx.sync.clone();
+        let browser_args = vpn_ctx.browser_args.clone();
+        window.set_background_color(Some(DARK_BG));
+        apply_embedded_window_icon(&window);
+        ensure_parent_clip_children(&window);
+        install_window_subclass(&window, proxy.clone());
+        if !is_incognito {
+            mark_host_window(&window);
+        }
+
+        let window_id = window.id();
+        let (web_context_dir, mut web_context, _incognito_dir_guard) = if is_incognito {
+            let id = NEXT_INCOGNITO_DIR_ID.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir()
+                .join("TptBrowser")
+                .join(format!("incognito_{}_{}", std::process::id(), id));
+            let _ = std::fs::create_dir_all(&dir);
+            (
+                dir.clone(),
+                WebContext::new(Some(dir.clone())),
+                Some(Arc::new(TempDirGuard(dir))),
+            )
+        } else {
+            let profile_dir = if is_non_default_desktop() {
+                BrowserState::app_data_dir().join("profile_sandbox")
+            } else {
+                BrowserState::profile_dir_for(&profile_id)
+            };
+            (
+                profile_dir.clone(),
+                WebContext::new(Some(profile_dir)),
+                None,
+            )
+        };
+
+        let (initial_vis, has_initial_bookmarks) = state
+            .read()
+            .map(|s| (s.bookmark_bar_visibility, !s.bookmarks.is_empty()))
+            .unwrap_or((BookmarkBarVisibility::Always, false));
+        let show_initial_bookmarks = has_initial_bookmarks
+            && (initial_vis == BookmarkBarVisibility::Always
+                || (initial_vis == BookmarkBarVisibility::OnlyOnNewTabs
+                    && initial_url.is_none()
+                    && restored_tabs.is_empty()));
+        let last_focus_was_chrome = Arc::new(AtomicBool::new(false));
+        let chrome_webview = Self::build_chrome_webview(
+            &mut web_context,
+            &window,
+            window_id,
+            &proxy,
+            &browser_args,
+            is_incognito,
+            show_initial_bookmarks,
+            &last_focus_was_chrome,
+        )?;
+
+        let mut transferred_initial_wv: Option<TabWebView> = None;
+        let mut tabs = if let Some((det_tab, det_wv)) = detached_tab {
+            transferred_initial_wv = det_wv;
+            TabStateMachine::from_transferred_tab(det_tab)
+        } else {
+            TabStateMachine::new()
+        };
+        if transferred_initial_wv.is_none() && tabs.tabs().len() == 1 && !is_incognito && !restored_tabs.is_empty() && tabs.active_tab().is_some_and(|t| t.url == NEWTAB_URL) {
             let first = &restored_tabs[0];
             let first_id = tabs.active_tab_id();
             tabs.update_tab_meta(
@@ -597,8 +927,38 @@ impl BrowserController {
             if first.pinned {
                 tabs.toggle_pin(first_id);
             }
+            let saved_groups: Vec<TabGroup> = state
+                .read()
+                .map(|s| {
+                    s.saved_tab_groups
+                        .iter()
+                        .map(|g| TabGroup {
+                            id: g.id,
+                            name: g.name.clone(),
+                            color: g.color.clone(),
+                            collapsed: g.collapsed,
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            if !saved_groups.is_empty() {
+                tabs.restore_groups(saved_groups.clone());
+                if let Some(gid) = first.group_id {
+                    let _ = tabs.set_tab_group(first_id, Some(gid));
+                }
+            }
+            let has_later_active = restored_tabs[1..].iter().any(|t| t.active);
             for saved in &restored_tabs[1..] {
-                tabs.new_restored_tab(&saved.url, &saved.title, saved.pinned, false);
+                let new_tid = tabs.new_restored_tab(&saved.url, &saved.title, saved.pinned, saved.active);
+                if let Some(gid) = saved.group_id {
+                    let _ = tabs.set_tab_group(new_tid, Some(gid));
+                }
+            }
+            if !saved_groups.is_empty() {
+                tabs.prune_empty_groups();
+            }
+            if has_later_active && !first.pinned {
+                tabs.hibernate_tab(first_id);
             }
             if let Some(arg_url) = initial_url {
                 let resolved = resolve_input(arg_url);
@@ -608,23 +968,36 @@ impl BrowserController {
             let initial_tab_id = tabs.active_tab_id();
             let resolved = resolve_input(arg_url);
             tabs.update_tab_meta(initial_tab_id, None, Some(resolved));
+        } else if !is_incognito && restored_tabs.is_empty() {
+            if let Some(home) = state.read().ok().and_then(|s| s.homepage_url.clone()) {
+                let initial_tab_id = tabs.active_tab_id();
+                tabs.update_tab_meta(initial_tab_id, None, Some(home));
+            }
         }
 
+        let initial_split_ratio = state
+            .read()
+            .map(|s| s.split_ratio.clamp(0.2, 0.8))
+            .unwrap_or(0.5);
         let (
             incognito_disabled_shield,
             incognito_yt_nonstop,
             incognito_permissions,
             incognito_default_permissions,
             initial_tracking_prevention,
+            initial_fingerprint_protection,
             initial_permission_rules,
-            incognito_visual_search_provider,
-            incognito_visual_search_hover_enabled,
+            incognito_vpn,
         ) = {
             let guard = state.read().ok();
             let yt_nonstop = guard.as_ref().map(|s| s.yt_nonstop_enabled).unwrap_or(true);
             let tracking = guard
                 .as_ref()
                 .map(|s| s.tracking_prevention)
+                .unwrap_or_default();
+            let fingerprint_protection = guard
+                .as_ref()
+                .map(|s| s.fingerprint_protection)
                 .unwrap_or_default();
             let rules = guard
                 .as_ref()
@@ -634,14 +1007,6 @@ impl BrowserController {
                 .as_ref()
                 .map(|s| s.default_permissions.clone())
                 .unwrap_or_default();
-            let vs_provider = guard
-                .as_ref()
-                .map(|s| s.visual_search_provider)
-                .unwrap_or_default();
-            let vs_hover = guard
-                .as_ref()
-                .map(|s| s.visual_search_hover_enabled)
-                .unwrap_or(true);
             let shield_hosts = if is_incognito {
                 let hosts = guard
                     .as_ref()
@@ -653,16 +1018,20 @@ impl BrowserController {
             };
             let incog_perms = is_incognito.then(|| Arc::new(RwLock::new(rules.clone())));
             let incog_defs = is_incognito.then(|| Arc::new(RwLock::new(defaults)));
-            let incog_vs_prov = is_incognito.then(|| Arc::new(RwLock::new(vs_provider)));
+            let incog_vpn = is_incognito.then(|| {
+                let mut cfg = guard.as_ref().map(|s| s.vpn.clone()).unwrap_or_default();
+                cfg.normalize();
+                cfg
+            });
             (
                 shield_hosts,
                 yt_nonstop,
                 incog_perms,
                 incog_defs,
                 tracking,
+                fingerprint_protection,
                 rules,
-                incog_vs_prov,
-                vs_hover,
+                incog_vpn,
             )
         };
 
@@ -671,23 +1040,58 @@ impl BrowserController {
             initial_tracking_prevention,
             &initial_permission_rules,
         );
+        if !is_incognito {
+            fetch_webview_extensions(&chrome_webview, window_id, proxy.clone());
+        }
 
+        let initial_newtab_bg = if is_incognito {
+            None
+        } else {
+            state.read().ok().and_then(|st| {
+                st.newtab.bg_image_file.as_deref().and_then(|f| {
+                    BrowserState::load_newtab_background_data_url(
+                        &BrowserState::profile_dir_for(&profile_id),
+                        f,
+                    )
+                })
+            })
+        };
         let mut controller = Self {
             window,
             proxy,
+            web_context_dir,
             web_context,
             chrome_webview,
             content_webviews: HashMap::new(),
             bookmark_popup: None,
             settings_popup: None,
-            app_menu_popup: None,
-            visual_search_panel: None,
-            visual_search_overlay: None,
+            tab_hover_popup: None,
+            omnibox_popup: None,
+            hovered_tab_id: None,
+            hovered_tab_rect_px: None,
+            tab_hover_watch_active: Arc::new(AtomicBool::new(false)),
+            tab_hover_watch_gen: Arc::new(AtomicU64::new(0)),
+            fullscreen_exit_popup: None,
+            fullscreen_watch_active: Arc::new(AtomicBool::new(false)),
+            fullscreen_watch_gen: Arc::new(AtomicU64::new(0)),
+            tab_previews: HashMap::new(),
+            tab_memory_bytes: HashMap::new(),
+            last_tab_memory_fetch: None,
+            omnibox_width_log: 520.0,
             tabs,
+            profile_id,
+            profiles,
             state,
+            open_controllers,
             shield,
-            session_seed: generate_session_seed(),
+            vpn_scope_id,
+            vpn_proxy,
+            vpn_bind_error,
+            vpn_sync,
+            browser_args,
             is_fullscreen: false,
+            browser_fullscreen: false,
+            html_fullscreen: false,
             is_incognito,
             is_secondary_window,
             incognito_downloads: Vec::new(),
@@ -696,37 +1100,64 @@ impl BrowserController {
             incognito_permissions,
             incognito_default_permissions,
             incognito_tracking_prevention: initial_tracking_prevention,
-            incognito_visual_search_provider,
-            incognito_visual_search_hover_enabled,
+            incognito_fingerprint_protection: initial_fingerprint_protection,
+            incognito_force_dark_mode: false,
+            incognito_force_dark_excluded: HashSet::new(),
+            last_applied_vpn_tz: Cell::new(None),
+            incognito_vpn,
             is_default_browser: is_default_browser(),
             dismissed_download_id: None,
             session_download_ids: HashSet::new(),
             download_exists_cache: HashMap::new(),
             cached_cookies: Vec::new(),
+            cached_newtab_bg_data_url: initial_newtab_bg,
+            cached_extensions: Vec::new(),
+            extension_status: None,
+            data_transfer_status: None,
             observed_permissions: Vec::new(),
             settings_filter_site: None,
+            settings_section: None,
+            settings_section_seq: 0,
+            history_initial_tab: None,
+            history_tab_seq: 0,
+            last_page_context_menu: None,
             state_dirty: false,
             last_adblock_sync: Instant::now() - Duration::from_secs(1),
             last_new_tab_at: None,
+            last_content_bg_tab_at: None,
             last_cycle_tab_at: None,
             last_tab_churn_at: None,
             tab_settle_seq: 0,
             deferred_newtab_focus_address: false,
             deferred_focus_content: false,
+            find_bar_open: false,
+            find_query: String::new(),
+            find_seq: 0,
+            find_session: None,
             pending_tab_settle: Arc::new(Mutex::new(None)),
             tab_settle_thread_active: Arc::new(AtomicBool::new(false)),
             chrome_visible: Cell::new(None),
             chrome_bounds_px: Cell::new(None),
             last_focus_was_chrome,
+            last_webview_recovery: None,
+            consecutive_recovery_count: 0,
+            split_tabs: Cell::new(None),
+            split_active_pane_is_right: Cell::new(false),
+            split_ratio: initial_split_ratio,
+            pending_credential: None,
+            active_permission_prompt: None,
+            pending_permission_prompts: VecDeque::new(),
             _incognito_dir_guard,
         };
 
         controller.refresh_download_exists_cache();
         let active_id = controller.tabs.active_tab_id();
-        controller.spawn_or_rebuild_tab_webview(active_id);
+        controller.attach_or_spawn_tab_webview(active_id, transferred_initial_wv);
         controller.sync_ui();
         controller.window.set_visible(true);
-        controller.window.set_maximized(true);
+        if start_maximized {
+            controller.window.set_maximized(true);
+        }
         controller.update_visibility_and_bounds();
         ensure_parent_clip_children(&controller.window);
         controller.window.set_focus();
@@ -747,6 +1178,225 @@ impl BrowserController {
         }
 
         Ok(controller)
+    }
+
+    fn vpn_status_snapshot(&self) -> VpnStatusSnapshot {
+        let mut snap = if let Some(proxy) = &self.vpn_proxy {
+            proxy.snapshot()
+        } else {
+            let cfg = if self.is_incognito {
+                self.incognito_vpn.clone().unwrap_or_default()
+            } else {
+                self.state.read().map(|s| s.vpn.clone()).unwrap_or_default()
+            };
+            tpt_browser::ui::vpn_snapshot_from_config(&cfg, self.vpn_bind_error.clone())
+        };
+        add_shield_counts_to_snapshot(&mut snap, self.shield.netshield_counts());
+        snap
+    }
+
+    fn apply_vpn_mutation(&mut self, mutate: impl FnOnce(&mut VpnConfig) -> bool) -> bool {
+        let proxy_snap = read_reconcile_vpn_snapshot(
+            self.vpn_proxy.as_deref(),
+            &self.vpn_sync,
+        );
+        let updated = if self.is_incognito {
+            if let Some(ref mut vpn) = self.incognito_vpn {
+                if !reconcile_and_mutate_vpn_config(vpn, proxy_snap.as_ref(), mutate) {
+                    None
+                } else {
+                    Some(vpn.clone())
+                }
+            } else {
+                None
+            }
+        } else if let Ok(mut st) = self.state.write() {
+            if !reconcile_and_mutate_vpn_config(&mut st.vpn, proxy_snap.as_ref(), mutate) {
+                None
+            } else {
+                let _ = st.save_async_for(&self.profile_id);
+                Some(st.vpn.clone())
+            }
+        } else {
+            None
+        };
+        if let Some(cfg) = updated {
+            {
+                let mut mirror = self
+                    .vpn_sync
+                    .authoritative_mirror
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                *mirror = cfg.clone();
+                record_vpn_user_mutation(&self.vpn_sync);
+                self.shield.set_netshield_mode(cfg.netshield);
+                if let Some(proxy) = &self.vpn_proxy {
+                    proxy.update_config(cfg);
+                }
+            }
+            let _ = self.proxy.send_event(UserEvent::VpnStateUpdated {
+                scope_id: self.vpn_scope_id,
+            });
+            true
+        } else {
+            false
+        }
+    }
+
+    fn push_authoritative_vpn_to_proxy(&self) {
+        let cfg_opt = if self.is_incognito {
+            self.incognito_vpn.clone()
+        } else {
+            self.state.read().ok().map(|s| s.vpn.clone())
+        };
+        if let Some(mut cfg) = cfg_opt {
+            cfg.normalize();
+            {
+                let mut mirror = self
+                    .vpn_sync
+                    .authoritative_mirror
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                *mirror = cfg.clone();
+                self.shield.set_netshield_mode(cfg.netshield);
+                if let Some(proxy) = &self.vpn_proxy {
+                    proxy.update_config(cfg);
+                }
+            }
+            let _ = self.proxy.send_event(UserEvent::VpnStateUpdated {
+                scope_id: self.vpn_scope_id,
+            });
+        }
+    }
+
+    fn sync_vpn_snapshot_from_proxy(&mut self, op_epoch: u64, op_seq: u64) {
+        let Some(proxy) = &self.vpn_proxy else {
+            decrement_in_flight_bg_ops(&self.vpn_sync);
+            return;
+        };
+        if self.is_incognito {
+            if let Some(ref mut vpn) = self.incognito_vpn {
+                apply_epoch_guarded_vpn_sync(
+                    op_epoch,
+                    op_seq,
+                    &self.vpn_sync,
+                    proxy,
+                    &self.shield,
+                    vpn,
+                );
+            } else {
+                decrement_in_flight_bg_ops(&self.vpn_sync);
+            }
+        } else if let Ok(mut st) = self.state.write() {
+            if apply_epoch_guarded_vpn_sync(
+                op_epoch,
+                op_seq,
+                &self.vpn_sync,
+                proxy,
+                &self.shield,
+                &mut st.vpn,
+            ) {
+                let _ = st.save_async_for(&self.profile_id);
+            }
+        } else {
+            decrement_in_flight_bg_ops(&self.vpn_sync);
+        }
+        self.sync_ui();
+        self.refresh_open_vpn_menu();
+    }
+
+    fn refresh_open_vpn_menu(&mut self) {
+        let is_open_vpn_menu = self.bookmark_popup.as_ref().is_some_and(|popup| {
+            (popup.visible || popup.pending_show) && popup.open_mode.as_deref() == Some("vpn_menu")
+        });
+        if !is_open_vpn_menu {
+            return;
+        }
+        let Some(raw_json) = self.build_bookmark_popup_payload("vpn_menu", None, None) else {
+            return;
+        };
+        let escaped = Self::escape_script_json(&raw_json);
+        let js = format!("window.__veloSetPopupState && window.__veloSetPopupState({escaped});");
+        if let Some(popup) = &mut self.bookmark_popup {
+            if popup.ready {
+                let _ = popup.webview.evaluate_script(&js);
+            } else {
+                popup.pending_script = Some(js);
+            }
+        }
+    }
+
+    fn refresh_open_volume_menu(&mut self) {
+        let is_open_volume_menu = self.bookmark_popup.as_ref().is_some_and(|popup| {
+            (popup.visible || popup.pending_show) && popup.open_mode.as_deref() == Some("volume_menu")
+        });
+        if !is_open_volume_menu {
+            return;
+        }
+        let Some(raw_json) = self.build_bookmark_popup_payload("volume_menu", None, None) else {
+            return;
+        };
+        let escaped = Self::escape_script_json(&raw_json);
+        let js = format!("window.__veloSetPopupState && window.__veloSetPopupState({escaped});");
+        if let Some(popup) = &mut self.bookmark_popup {
+            if popup.ready {
+                let _ = popup.webview.evaluate_script(&js);
+            } else {
+                popup.pending_script = Some(js);
+            }
+        }
+    }
+
+    fn search_engine(&self) -> SearchEngine {
+        self.state
+            .read()
+            .map(|s| s.search_engine)
+            .unwrap_or_default()
+    }
+
+    fn strip_tracking_params(&self) -> bool {
+        self.state
+            .read()
+            .map(|s| s.strip_tracking_params)
+            .unwrap_or(true)
+    }
+
+    fn https_only_mode(&self) -> bool {
+        self.state
+            .read()
+            .map(|s| s.https_only_mode)
+            .unwrap_or(false)
+    }
+
+    fn tab_hover_preview_enabled(&self) -> bool {
+        self.state
+            .read()
+            .map(|s| s.tab_hover_preview_enabled)
+            .unwrap_or(true)
+    }
+
+    fn default_zoom_factor(&self) -> f64 {
+        let pct = self
+            .state
+            .read()
+            .map(|s| s.default_zoom_percent)
+            .unwrap_or(100)
+            .clamp(50, 200);
+        f64::from(pct) / 100.0
+    }
+
+    fn zoom_factor_for_url(&self, url: &str) -> f64 {
+        if !self.is_incognito && is_http_or_https(url) {
+            if let Some(host) = extract_host(url) {
+                let key = host.to_ascii_lowercase();
+                if let Ok(st) = self.state.read() {
+                    if let Some(&pct) = st.per_site_zoom.get(&key) {
+                        return f64::from(pct.clamp(50, 300)) / 100.0;
+                    }
+                }
+            }
+        }
+        self.default_zoom_factor()
     }
 
     fn is_shield_enabled_for_url(&self, url: &str) -> bool {
@@ -775,24 +1425,14 @@ impl BrowserController {
             .unwrap_or(true)
     }
 
-    fn active_visual_search_provider(&self) -> VisualSearchProvider {
-        if let Some(incog) = &self.incognito_visual_search_provider {
-            return incog.read().map(|g| *g).unwrap_or_default();
-        }
-        self.state
-            .read()
-            .map(|s| s.visual_search_provider)
-            .unwrap_or_default()
-    }
-
-    fn is_visual_search_hover_enabled(&self) -> bool {
+    fn fingerprint_protection(&self) -> FingerprintProtection {
         if self.is_incognito {
-            return self.incognito_visual_search_hover_enabled;
+            return self.incognito_fingerprint_protection;
         }
         self.state
             .read()
-            .map(|s| s.visual_search_hover_enabled)
-            .unwrap_or(true)
+            .map(|s| s.fingerprint_protection)
+            .unwrap_or_default()
     }
 
     fn is_youtube_url(url: &str) -> bool {
@@ -828,8 +1468,13 @@ impl BrowserController {
         if let Ok(mut st) = self.state.write() {
             if f(&mut st) {
                 if immediate {
-                    let _ = st.save();
-                    self.state_dirty = false;
+                    match st.save_async_for(&self.profile_id) {
+                        Ok(()) => self.state_dirty = false,
+                        Err(err) => {
+                            eprintln!("tpt-browser: failed to save state: {err}");
+                            self.state_dirty = true;
+                        }
+                    }
                 } else {
                     self.state_dirty = true;
                 }
@@ -844,8 +1489,9 @@ impl BrowserController {
             return;
         }
         if let Ok(st) = self.state.read() {
-            if st.save().is_ok() {
-                self.state_dirty = false;
+            match st.save_async_for(&self.profile_id) {
+                Ok(()) => self.state_dirty = false,
+                Err(err) => eprintln!("tpt-browser: failed to flush dirty state: {err}"),
             }
         }
     }
@@ -879,19 +1525,32 @@ impl BrowserController {
         };
 
         let shield_enabled = self.is_shield_enabled_for_url(&tab_info.url);
-        let hover_script =
-            build_hover_visual_search_script(self.is_visual_search_hover_enabled());
-        // Hover script runs before FingerprintGuard so it captures rawPost before bridge globals are deleted.
+        let fp_mode = if shield_enabled {
+            self.fingerprint_protection()
+        } else {
+            FingerprintProtection::Off
+        };
+        let tab_seed = generate_session_seed();
         let init_script = format!(
             "{}\n{}\n{}\n{}",
+            self.shield.build_youtube_adblock_script(shield_enabled),
             self.shield.build_shield_script(shield_enabled),
             self.shield
                 .build_yt_nonstop_script(self.is_yt_nonstop_enabled()),
-            hover_script,
-            FingerprintGuard::build_init_script(self.session_seed)
+            FingerprintGuard::build_init_script_with_mode(tab_seed, fp_mode)
         );
 
         let window_id = self.window.id();
+        let route = TabEventRoute::new(
+            window_id,
+            Some(tab_id),
+            Arc::clone(&self.last_focus_was_chrome),
+        );
+        let ipc_route = route.clone();
+        let title_route = route.clone();
+        let nav_route = route.clone();
+        let popup_route = route.clone();
+        let load_route = route.clone();
         let ipc_proxy = self.proxy.clone();
         let title_proxy = self.proxy.clone();
         let nav_proxy = self.proxy.clone();
@@ -912,78 +1571,71 @@ impl BrowserController {
 
         let is_internal_tab = is_internal_url(&tab_info.url);
         let is_file_tab = is_file_url(&tab_info.url);
+        let is_extension_tab = is_extension_url(&tab_info.url);
         let allow_initial_data = Arc::new(AtomicBool::new(is_internal_tab));
 
         let is_active = self.tabs.active_tab_id() == tab_id;
         let show_bookmarks = self.show_bookmarks_bar();
-        let (content_px, _) = compute_split_content_and_panel_rects_px(
+        let (vert_tabs, vert_collapsed) = self
+            .state
+            .read()
+            .map(|s| (s.vertical_tabs, s.vertical_tabs_collapsed))
+            .unwrap_or((false, false));
+        let rect = compute_content_rect(
             &self.window,
             self.is_fullscreen,
             show_bookmarks,
-            self.visual_search_panel.is_some(),
-            self.visual_search_panel.as_ref().is_some_and(|p| p.wide),
+            vert_tabs,
+            vert_collapsed,
         );
-        let rect = physical_rect(content_px.0, content_px.1, content_px.2, content_px.3);
-        let initially_visible =
-            is_active && (self.visual_search_overlay.is_none() || self.is_fullscreen);
-        self.tabs.set_loading(tab_id, !is_internal_tab);
+        self.tabs.set_audio_state(tab_id, Some(false), None);
 
         let mut builder = Self::new_webview_builder(&mut self.web_context, self.is_incognito)
             .with_bounds(rect)
             .with_background_color(DARK_BG)
-            .with_additional_browser_args(BROWSER_ARGS)
+            .with_additional_browser_args(&self.browser_args)
             .with_devtools(!is_internal_tab)
-            .with_visible(initially_visible)
-            .with_ipc_handler(move |req| {
-                let _ = ipc_proxy.send_event(UserEvent::Window {
-                    window_id,
-                    kind: WindowEventKind::IpcMessage {
-                        source_tab_id: Some(tab_id),
-                        raw: req.body().clone(),
-                    },
-                });
-            })
+            .with_hotkeys_zoom(should_enable_touchpad_gestures(is_internal_tab))
+            .with_back_forward_navigation_gestures(should_enable_touchpad_gestures(
+                is_internal_tab,
+            ))
+            .with_visible(is_active)
             .with_document_title_changed_handler(move |title| {
                 let _ = title_proxy.send_event(UserEvent::Window {
-                    window_id,
-                    kind: WindowEventKind::TitleChanged { tab_id, title },
+                    window_id: title_route.window_id(),
+                    kind: WindowEventKind::TitleChanged {
+                        tab_id: title_route.tab_id(),
+                        title,
+                    },
                 });
             })
             .with_on_page_load_handler(move |event, _url| {
                 let loading = matches!(event, PageLoadEvent::Started);
                 let _ = load_proxy.send_event(UserEvent::Window {
-                    window_id,
-                    kind: WindowEventKind::PageLoadChanged { tab_id, loading },
+                    window_id: load_route.window_id(),
+                    kind: WindowEventKind::PageLoadChanged {
+                        tab_id: load_route.tab_id(),
+                        loading,
+                    },
                 });
             })
             .with_navigation_handler(move |nav_url| {
-                let trimmed_nav = nav_url.trim();
-                if trimmed_nav.len() >= 7 && trimmed_nav[..7].eq_ignore_ascii_case("velo://") {
-                    return false;
-                }
-                if trimmed_nav.starts_with("blob:") || trimmed_nav.eq_ignore_ascii_case("about:blank")
-                {
-                    return true;
-                }
-                if trimmed_nav.starts_with("data:text/html")
-                    && allow_initial_data.swap(false, Ordering::SeqCst)
-                {
-                    return true;
-                }
-
-                if !is_safe_navigation_url_for_tab(&nav_url, is_file_tab) {
-                    return false;
-                }
-
-                if is_internal_tab {
-                    let _ = nav_proxy.send_event(UserEvent::Window {
-                        window_id,
-                        kind: WindowEventKind::ForceNavigateTab {
-                            tab_id,
-                            url: nav_url,
-                        },
-                    });
-                    return false;
+                match evaluate_navigation_precheck(&nav_url, is_file_tab, is_internal_tab, || {
+                    allow_initial_data.swap(false, Ordering::SeqCst)
+                }) {
+                    NavigationPrecheck::AllowImmediate => return true,
+                    NavigationPrecheck::Block => return false,
+                    NavigationPrecheck::RedirectFromInternal => {
+                        let _ = nav_proxy.send_event(UserEvent::Window {
+                            window_id: nav_route.window_id(),
+                            kind: WindowEventKind::ForceNavigateTab {
+                                tab_id: nav_route.tab_id(),
+                                url: nav_url,
+                            },
+                        });
+                        return false;
+                    }
+                    NavigationPrecheck::CheckShield => {}
                 }
 
                 let current_host = nav_live_host.lock().ok().and_then(|g| g.clone());
@@ -1002,24 +1654,36 @@ impl BrowserController {
 
                 if blocked {
                     let _ = nav_proxy.send_event(UserEvent::Window {
-                        window_id,
-                        kind: WindowEventKind::AdBlocked { tab_id },
+                        window_id: nav_route.window_id(),
+                        kind: WindowEventKind::AdBlocked {
+                            tab_id: nav_route.tab_id(),
+                        },
                     });
                     return false;
                 }
 
-                let is_auth_nav = ShieldEngine::is_auth_exempt_host(current_host.as_deref())
+                let (strip_tracking, https_only) = nav_state
+                    .read()
+                    .map(|st| (st.strip_tracking_params, st.https_only_mode))
+                    .unwrap_or((true, false));
+                let is_auth_nav = is_view_source_http_url(&nav_url)
+                    || ShieldEngine::is_auth_exempt_host(current_host.as_deref())
                     || ShieldEngine::is_auth_exempt_host(extract_host(&nav_url).as_deref());
-                let cleaned = if is_auth_nav {
+                let mut cleaned = if is_auth_nav || !strip_tracking {
                     nav_url.clone()
                 } else {
                     clean_tracking_url(&nav_url)
                 };
+                if https_only {
+                    if let Some(upgraded) = upgrade_http_to_https_if_eligible(&cleaned) {
+                        cleaned = upgraded;
+                    }
+                }
                 if cleaned != nav_url {
                     let _ = nav_proxy.send_event(UserEvent::Window {
-                        window_id,
+                        window_id: nav_route.window_id(),
                         kind: WindowEventKind::NavigateCleaned {
-                            tab_id,
+                            tab_id: nav_route.tab_id(),
                             clean_url: cleaned,
                         },
                     });
@@ -1030,9 +1694,9 @@ impl BrowserController {
                     *guard = extract_host(&nav_url);
                 }
                 let _ = nav_proxy.send_event(UserEvent::Window {
-                    window_id,
+                    window_id: nav_route.window_id(),
                     kind: WindowEventKind::TabUrlChanged {
-                        tab_id,
+                        tab_id: nav_route.tab_id(),
                         url: nav_url,
                     },
                 });
@@ -1044,11 +1708,16 @@ impl BrowserController {
                 let is_blank = popup_url.trim().is_empty()
                     || popup_url.trim().eq_ignore_ascii_case("about:blank");
 
-                if !is_blank && !is_http_or_https(&popup_url) && !(is_file_tab && is_file_url(&popup_url)) {
+                if !is_blank
+                    && !is_http_or_https(&popup_url)
+                    && !is_extension_url(&popup_url)
+                    && !is_view_source_http_url(&popup_url)
+                    && !(is_file_tab && is_file_url(&popup_url))
+                {
                     return NewWindowResponse::Deny;
                 }
 
-                let blocked = if is_blank {
+                let blocked = if is_blank || is_extension_url(&popup_url) {
                     false
                 } else {
                     with_disabled_shield_hosts(
@@ -1067,8 +1736,10 @@ impl BrowserController {
 
                 if blocked {
                     let _ = popup_proxy.send_event(UserEvent::Window {
-                        window_id,
-                        kind: WindowEventKind::AdBlocked { tab_id },
+                        window_id: popup_route.window_id(),
+                        kind: WindowEventKind::AdBlocked {
+                            tab_id: popup_route.tab_id(),
+                        },
                     });
                     return NewWindowResponse::Deny;
                 }
@@ -1081,18 +1752,71 @@ impl BrowserController {
                     return NewWindowResponse::Allow;
                 }
 
-                let cleaned = clean_tracking_url(&popup_url);
-                if is_http_or_https(&cleaned) || (is_file_tab && is_file_url(&cleaned)) {
+                if has_explicit_size {
+                    let is_same_site = current_host
+                        .as_deref()
+                        .zip(extract_host(&popup_url))
+                        .is_some_and(|(cur, pop)| {
+                            ShieldEngine::registrable_domain(cur)
+                                .eq_ignore_ascii_case(ShieldEngine::registrable_domain(&pop))
+                        });
+                    let should_block_popup = !is_same_site
+                        && popup_state
+                            .read()
+                            .map(|st| {
+                                st.block_popups
+                                    && !current_host.as_deref().is_some_and(|h| {
+                                        st.allowed_popup_hosts.contains(&h.to_ascii_lowercase())
+                                    })
+                            })
+                            .unwrap_or(true);
+                    if should_block_popup {
+                        let _ = popup_proxy.send_event(UserEvent::Window {
+                            window_id: popup_route.window_id(),
+                            kind: WindowEventKind::AdBlocked {
+                                tab_id: popup_route.tab_id(),
+                            },
+                        });
+                        return NewWindowResponse::Deny;
+                    }
+                }
+
+                let strip_tracking = popup_state
+                    .read()
+                    .map(|st| st.strip_tracking_params)
+                    .unwrap_or(true);
+                let target_url = if is_extension_url(&popup_url) || !strip_tracking {
+                    popup_url
+                } else {
+                    clean_tracking_url(&popup_url)
+                };
+                if is_http_or_https(&target_url)
+                    || is_extension_url(&target_url)
+                    || is_view_source_http_url(&target_url)
+                    || (is_file_tab && is_file_url(&target_url))
+                {
                     let _ = popup_proxy.send_event(UserEvent::Window {
-                        window_id,
+                        window_id: popup_route.window_id(),
                         kind: WindowEventKind::OpenPopupInNewTab {
-                            url: cleaned,
-                            after_tab_id: tab_id,
+                            url: target_url,
+                            after_tab_id: popup_route.tab_id(),
                         },
                     });
                 }
                 NewWindowResponse::Deny
             });
+
+        if should_use_wry_ipc_bridge(is_internal_tab) {
+            builder = builder.with_ipc_handler(move |req| {
+                let _ = ipc_proxy.send_event(UserEvent::Window {
+                    window_id: ipc_route.window_id(),
+                    kind: WindowEventKind::IpcMessage {
+                        source_tab_id: Some(ipc_route.tab_id()),
+                        raw: req.body().clone(),
+                    },
+                });
+            });
+        }
 
         if tab_info.url.eq_ignore_ascii_case(HISTORY_URL) {
             builder = builder.with_html(HISTORY_HTML);
@@ -1100,13 +1824,19 @@ impl BrowserController {
             builder = builder.with_html(DOWNLOADS_HTML);
         } else if tab_info.url.eq_ignore_ascii_case(SETTINGS_URL) {
             builder = builder.with_html(SETTINGS_HTML);
+        } else if tab_info.url.eq_ignore_ascii_case(BOOKMARKS_URL) {
+            builder = builder.with_html(BOOKMARKS_HTML);
+        } else if tab_info.url.eq_ignore_ascii_case("about:blank") {
+            builder = builder.with_html("<!DOCTYPE html><html><head><meta charset=\"UTF-8\"><title>about:blank</title></head><body></body></html>");
         } else if is_internal_tab {
             builder = builder.with_html(NEWTAB_HTML);
         } else {
-            if let Some(ua) = cached_user_agent() {
-                builder = builder.with_user_agent(ua);
+            if !is_extension_tab {
+                builder = builder.with_initialization_script_for_main_only(&init_script, false);
             }
-            builder = builder.with_initialization_script_for_main_only(&init_script, false);
+        }
+        if is_internal_tab {
+            builder = builder.with_initialization_script(INTERNAL_TOUCHPAD_GESTURE_SCRIPT);
         }
 
         if let Ok(wv) = builder.build_as_child(&self.window) {
@@ -1114,66 +1844,129 @@ impl BrowserController {
             if is_internal_tab {
                 harden_internal_webview(&wv);
             } else {
-                install_history_listener(&wv, window_id, tab_id, self.proxy.clone());
-                install_favicon_listener(&wv, window_id, tab_id, self.proxy.clone());
+                install_content_ipc_listener(&wv, route.clone(), self.proxy.clone());
+                install_history_listener(&wv, route.clone(), self.proxy.clone());
+                install_favicon_listener(&wv, route.clone(), self.proxy.clone());
                 install_native_downloads(
                     &wv,
-                    window_id,
+                    route.clone(),
                     Arc::clone(&self.state),
                     self.proxy.clone(),
                 );
-                install_native_adblocker(
-                    &wv,
-                    window_id,
-                    tab_id,
-                    Arc::clone(&self.shield),
-                    adblock_state,
-                    self.incognito_disabled_shield.clone(),
-                    Arc::clone(&live_host),
-                    self.proxy.clone(),
-                );
+                if !is_extension_tab {
+                    install_native_adblocker(
+                        &wv,
+                        route.clone(),
+                        Arc::clone(&self.shield),
+                        adblock_state,
+                        self.incognito_disabled_shield.clone(),
+                        Arc::clone(&live_host),
+                        self.proxy.clone(),
+                    );
+                }
                 install_permission_listener(
                     &wv,
-                    window_id,
+                    route.clone(),
                     Arc::clone(&self.state),
                     self.incognito_permissions.clone(),
                     self.incognito_default_permissions.clone(),
                     self.proxy.clone(),
                 );
-                install_visual_search_context_menu(
-                    &wv,
-                    window_id,
-                    Arc::clone(&self.state),
-                    self.incognito_visual_search_provider.clone(),
-                    self.proxy.clone(),
-                );
+                install_page_context_menu(&wv, route.clone(), self.proxy.clone());
+                install_audio_listener(&wv, route.clone(), self.proxy.clone());
+                if tab_info.muted {
+                    let _ = set_webview_muted(&wv, true);
+                }
+                if tab_info.volume != 100 {
+                    let _ = set_webview_volume(&wv, tab_info.volume);
+                }
             }
-            install_native_shortcuts(&wv, window_id, self.proxy.clone());
-            install_focus_tracker(&wv, Arc::clone(&self.last_focus_was_chrome), false);
+            install_native_shortcuts(&wv, route.clone(), self.proxy.clone());
+            install_zoom_listener(&wv, route.clone(), self.proxy.clone());
+            install_focus_tracker(&wv, route.clone(), false, self.proxy.clone());
+            install_process_failed_listener(&wv, route.clone(), self.proxy.clone());
             set_webview_memory_level(&wv, !is_active);
-            if (tab_info.zoom_factor - 1.0).abs() > f64::EPSILON {
-                let _ = wv.zoom(tab_info.zoom_factor);
+            let default_zoom = if is_internal_tab {
+                1.0
+            } else {
+                self.zoom_factor_for_url(&tab_info.url)
+            };
+            let effective_zoom = if (tab_info.zoom_factor - 1.0).abs() > f64::EPSILON {
+                tab_info.zoom_factor
+            } else {
+                default_zoom
+            };
+            if (effective_zoom - 1.0).abs() > f64::EPSILON {
+                let _ = wv.zoom(effective_zoom);
             }
             if !is_internal_tab {
-                configure_webview_and_navigate(&wv, tab_info.url, Arc::clone(&alive));
+                let target_url_for_dark = tab_info.url.clone();
+                configure_webview_and_navigate(
+                    &wv,
+                    tab_info.url,
+                    Arc::clone(&alive),
+                    fp_mode,
+                    tab_seed,
+                );
+                if self.is_force_dark_enabled_for_url(&target_url_for_dark) {
+                    set_webview_force_dark(&wv, true);
+                }
+                if let Some(tz) = self.active_vpn_timezone_override() {
+                    set_webview_timezone_override(&wv, Some(tz));
+                }
             }
-            self.content_webviews
-                .insert(tab_id, TabWebView::new(wv, alive));
+            self.content_webviews.insert(
+                tab_id,
+                TabWebView::new(
+                    wv,
+                    alive,
+                    route,
+                    self.vpn_scope_id,
+                    self._incognito_dir_guard.clone(),
+                ),
+            );
+            self.tabs.set_loading(tab_id, !is_internal_tab);
+        } else {
+            self.tabs.set_loading(tab_id, false);
         }
     }
 
+    fn attach_or_spawn_tab_webview(&mut self, tab_id: u64, transferred: Option<TabWebView>) {
+        if let Some(tw) = transferred {
+            if tw.vpn_scope_id == self.vpn_scope_id
+                && tw.alive.load(Ordering::Acquire)
+                && is_webview_alive(&tw.webview)
+                && reparent_webview(&tw.webview, self.window.hwnd())
+            {
+                tw.route
+                    .rebind(self.window.id(), tab_id, Arc::clone(&self.last_focus_was_chrome));
+                tw.visible.set(None);
+                tw.bounds_px.set(None);
+                set_webview_memory_level(&tw.webview, false);
+                if let Some(tab) = self.tabs.get_tab(tab_id).filter(|t| is_http_or_https(&t.url)) {
+                    set_webview_force_dark(&tw.webview, self.is_force_dark_enabled_for_url(&tab.url));
+                    set_webview_timezone_override(&tw.webview, self.active_vpn_timezone_override());
+                }
+                self.content_webviews.insert(tab_id, tw);
+                self.tabs.set_loading(tab_id, false);
+                return;
+            }
+        }
+        self.spawn_or_rebuild_tab_webview(tab_id);
+    }
+
     fn show_bookmarks_bar(&self) -> bool {
-        let vis = self
+        let (vis, has_bookmarks) = self
             .state
             .read()
-            .map(|s| s.bookmark_bar_visibility)
-            .unwrap_or_default();
+            .map(|s| (s.bookmark_bar_visibility, !s.bookmarks.is_empty()))
+            .unwrap_or((BookmarkBarVisibility::Always, false));
         let active_url = self
             .tabs
             .active_tab()
             .map(|t| t.url.as_str())
             .unwrap_or(NEWTAB_URL);
-        should_show_bookmarks_bar(vis, active_url)
+        should_show_bookmarks_bar(vis, active_url, has_bookmarks)
     }
 
     fn popup_window_id(&self) -> Option<WindowId> {
@@ -1184,690 +1977,56 @@ impl BrowserController {
         self.settings_popup.as_ref().map(|p| p.window.id())
     }
 
-    fn app_menu_popup_window_id(&self) -> Option<WindowId> {
-        self.app_menu_popup.as_ref().map(|p| p.window.id())
+    fn tab_hover_popup_window_id(&self) -> Option<WindowId> {
+        self.tab_hover_popup.as_ref().map(|p| p.window.id())
+    }
+
+    fn omnibox_popup_window_id(&self) -> Option<WindowId> {
+        self.omnibox_popup.as_ref().map(|p| p.window.id())
     }
 
     fn mutate_bookmarks_state(&self, f: impl FnOnce(&mut BrowserState) -> bool) -> bool {
+        if self.is_incognito {
+            return false;
+        }
         let Ok(mut st) = self.state.write() else {
             return false;
         };
         if !f(&mut st) {
             return false;
         }
-        let _ = st.save();
+        if let Err(err) = st.save_async_for(&self.profile_id) {
+            eprintln!("tpt-browser: failed to save bookmarks state: {err}");
+        }
         true
     }
 
     fn notify_bookmarks_changed(&self) {
         self.update_visibility_and_bounds();
         self.sync_ui();
+        self.refresh_open_app_menu();
         let _ = self.proxy.send_event(UserEvent::SyncBookmarkState);
     }
 
     fn hide_owned_popup(slot: &mut Option<FloatingPopupHost>, from_blur: bool) {
         if let Some(popup) = slot {
             if from_blur {
-                popup.last_blur_hide = Some((popup.open_folder_id, Instant::now()));
+                popup.last_blur_hide = Some((
+                    popup.open_mode.clone(),
+                    popup.open_folder_id,
+                    Instant::now(),
+                ));
             } else {
                 popup.last_blur_hide = None;
             }
             popup.visible = false;
             popup.pending_show = false;
+            popup.anchor_right = false;
+            popup.open_mode = None;
             popup.open_folder_id = None;
-            let _ = popup.window.set_visible(false);
-        }
-    }
-
-    fn hide_bookmark_popup(&mut self, from_blur: bool) {
-        Self::hide_owned_popup(&mut self.bookmark_popup, from_blur);
-    }
-
-    fn hide_settings_popup(&mut self, from_blur: bool) {
-        Self::hide_owned_popup(&mut self.settings_popup, from_blur);
-    }
-
-    fn hide_app_menu_popup(&mut self, from_blur: bool) {
-        Self::hide_owned_popup(&mut self.app_menu_popup, from_blur);
-    }
-
-    fn hide_all_popups(&mut self) {
-        self.hide_bookmark_popup(false);
-        self.hide_settings_popup(false);
-        self.hide_app_menu_popup(false);
-    }
-
-    fn should_hide_popup_host_on_blur(popup: Option<&FloatingPopupHost>) -> bool {
-        let Some(popup) = popup else {
-            return false;
-        };
-        if !popup.visible || popup.pending_show {
-            return false;
-        }
-        let still_inside = is_window_still_focused_or_active(popup.window.hwnd() as isize);
-        should_hide_popup_on_blur(still_inside)
-    }
-
-    fn should_hide_popup_on_window_blur(&self) -> bool {
-        Self::should_hide_popup_host_on_blur(self.bookmark_popup.as_ref())
-    }
-
-    fn should_hide_settings_popup_on_blur(&self) -> bool {
-        Self::should_hide_popup_host_on_blur(self.settings_popup.as_ref())
-    }
-
-    fn should_hide_app_menu_popup_on_blur(&self) -> bool {
-        Self::should_hide_popup_host_on_blur(self.app_menu_popup.as_ref())
-    }
-
-    fn build_app_menu_popup_payload(&self, collapse_submenus: bool) -> Option<String> {
-        let state_guard = self.state.read().ok()?;
-        let active_tab = self.tabs.active_tab();
-        let active_url = active_tab
-            .map(|t| t.url.clone())
-            .unwrap_or_else(|| NEWTAB_URL.to_string());
-        let active_is_http = is_http_or_https(&active_url);
-        let active_is_internal = is_internal_url(&active_url);
-        let active_bookmarked = state_guard.is_bookmarked(&active_url);
-        let zoom_percent = active_tab
-            .map(|t| (t.zoom_factor * 100.0).round() as u32)
-            .unwrap_or(100);
-        let downloads = if self.is_incognito {
-            self.incognito_downloads.as_slice()
-        } else {
-            state_guard.downloads.as_slice()
-        };
-        let (_, active_downloads_count) = tpt_browser::ui::select_active_download_badge(
-            downloads,
-            None,
-            Some(&self.session_download_ids),
-        );
-        let val = serde_json::json!({
-            "is_incognito": self.is_incognito,
-            "zoom_percent": zoom_percent,
-            "is_fullscreen": self.is_fullscreen,
-            "active_is_http": active_is_http,
-            "active_is_internal": active_is_internal,
-            "active_bookmarked": active_bookmarked,
-            "bookmark_bar_visibility": state_guard.bookmark_bar_visibility,
-            "active_downloads_count": active_downloads_count,
-            "is_default_browser": self.is_default_browser,
-            "collapse_submenus": collapse_submenus,
-        });
-        serde_json::to_string(&val).ok()
-    }
-
-    fn ensure_app_menu_popup(
-        &mut self,
-        target_loop: &EventLoopWindowTarget<UserEvent>,
-    ) -> Option<&mut FloatingPopupHost> {
-        if self.app_menu_popup.is_none() {
-            self.app_menu_popup = Self::create_owned_popup(
-                &self.window,
-                target_loop,
-                &mut self.web_context,
-                self.is_incognito,
-                APP_MENU_POPUP_HTML,
-                284.0,
-                520.0,
-                self.proxy.clone(),
-                |raw| WindowEventKind::AppMenuPopupIpcMessage { raw },
-            );
-        }
-        self.app_menu_popup.as_mut()
-    }
-
-    fn show_app_menu_popup(
-        &mut self,
-        target_loop: &EventLoopWindowTarget<UserEvent>,
-        x: f64,
-        y: f64,
-    ) {
-        self.hide_bookmark_popup(false);
-        self.hide_settings_popup(false);
-        if let Some(popup) = self.app_menu_popup.as_mut() {
-            if popup.visible || popup.pending_show {
-                self.hide_app_menu_popup(false);
-                return;
-            }
-            if let Some((_, at)) = popup.last_blur_hide.take() {
-                if at.elapsed() < Duration::from_millis(300) {
-                    return;
-                }
-            }
-        }
-        let scale = self.window.scale_factor();
-        let (origin_x, origin_y) = window_client_origin_px(&self.window);
-        let (cw, _) = client_size_px(&self.window);
-        let pop_w_px = (284.0 * scale).round() as i32;
-        let rel_x = ((x * scale).round() as i32 - pop_w_px)
-            .min(cw - pop_w_px - 8)
-            .max(8);
-        let screen_x = origin_x + rel_x;
-        let screen_y = origin_y + (y * scale).round() as i32;
-        let Some(raw_json) = self.build_app_menu_popup_payload(true) else {
-            return;
-        };
-        let js = format!("window.__veloSetAppMenuState && window.__veloSetAppMenuState({raw_json});");
-        let Some(popup) = self.ensure_app_menu_popup(target_loop) else {
-            return;
-        };
-        popup.desired_screen_xy = (screen_x, screen_y);
-        popup.last_blur_hide = None;
-        popup.pending_show = true;
-        if popup.ready {
             popup.pending_script = None;
-            let _ = popup.webview.evaluate_script(&js);
-        } else {
-            popup.pending_script = Some(js);
-        }
-    }
-
-    fn resize_app_menu_popup(&mut self, width_log: f64, height_log: f64) {
-        Self::resize_owned_popup(
-            &self.window,
-            &mut self.app_menu_popup,
-            width_log,
-            height_log,
-            260.0,
-            340.0,
-            120.0,
-            720.0,
-        );
-    }
-
-    fn sync_app_menu_popup(&self, collapse_submenus: bool) {
-        let Some(popup) = &self.app_menu_popup else {
-            return;
-        };
-        if !popup.ready || (!popup.visible && !popup.pending_show) {
-            return;
-        }
-        let Some(raw_json) = self.build_app_menu_popup_payload(collapse_submenus) else {
-            return;
-        };
-        let js = format!("window.__veloSetAppMenuState && window.__veloSetAppMenuState({raw_json});");
-        let _ = popup.webview.evaluate_script(&js);
-    }
-
-    fn print_active_page(&self) {
-        if self
-            .tabs
-            .active_tab()
-            .is_some_and(|t| !is_internal_url(&t.url))
-        {
-            self.eval_on_active("window.print();");
-        }
-    }
-
-    fn translate_active_page(&mut self) {
-        let Some(url) = self.tabs.active_tab().map(|t| t.url.clone()) else {
-            return;
-        };
-        if !is_http_or_https(&url) {
-            return;
-        }
-        let encoded: String = url::form_urlencoded::byte_serialize(url.as_bytes()).collect();
-        let translate_url = format!("https://translate.google.com/translate?sl=auto&tl=en&u={encoded}");
-        self.open_url_in_new_tab(&translate_url);
-    }
-
-    fn build_bookmark_popup_payload(
-        &self,
-        mode: &str,
-        target_id: Option<u64>,
-        parent_folder_id: Option<u64>,
-    ) -> Option<String> {
-        if mode == "tab_context" {
-            let tab_id = target_id?;
-            let tabs = self.tabs.tabs();
-            let tab_index = tabs.iter().position(|t| t.id == tab_id)?;
-            let t = &tabs[tab_index];
-            let has_other_tabs = tabs.iter().any(|o| o.id != tab_id && !o.pinned);
-            let has_tabs_right = tabs[tab_index + 1..].iter().any(|o| !o.pinned);
-            let val = serde_json::json!({
-                "mode": "tab_context",
-                "tab": {
-                    "id": t.id,
-                    "title": t.title,
-                    "url": t.url,
-                    "active": t.id == self.tabs.active_tab_id(),
-                    "pinned": t.pinned,
-                    "hibernated": t.hibernated,
-                },
-                "tab_index": tab_index,
-                "tabs_count": tabs.len(),
-                "has_other_tabs": has_other_tabs,
-                "has_tabs_right": has_tabs_right,
-            });
-            return serde_json::to_string(&val).ok();
-        }
-
-        let state_guard = self.state.read().ok()?;
-        let active_url = self
-            .tabs
-            .active_tab()
-            .map(|t| t.url.clone())
-            .unwrap_or_else(|| NEWTAB_URL.to_string());
-        let active_is_http = is_http_or_https(&active_url);
-        let active_bookmarked = state_guard.is_bookmarked(&active_url);
-        let target = target_id.and_then(|id| state_guard.find_bookmark_node(id)).cloned();
-        let folder = if mode == "folder" {
-            target_id.and_then(|id| state_guard.find_bookmark_node(id)).cloned()
-        } else {
-            None
-        };
-        let folders: Vec<serde_json::Value> = state_guard
-            .bookmarks
-            .iter()
-            .filter_map(|n| match n {
-                BookmarkNode::Folder { id, title, .. } => {
-                    Some(serde_json::json!({ "id": id, "title": title }))
-                }
-                BookmarkNode::Link { .. } => None,
-            })
-            .collect();
-        let val = serde_json::json!({
-            "mode": mode,
-            "target": target,
-            "parent_folder_id": parent_folder_id,
-            "folder": folder,
-            "folders": folders,
-            "active_is_http": active_is_http,
-            "active_bookmarked": active_bookmarked,
-            "bookmark_bar_visibility": state_guard.bookmark_bar_visibility,
-        });
-        serde_json::to_string(&val).ok()
-    }
-
-    fn build_settings_popup_payload(&self, force_default_tab: bool) -> Option<String> {
-        let state_guard = self.state.read().ok()?;
-        let active_url = self
-            .tabs
-            .active_tab()
-            .map(|t| t.url.clone())
-            .unwrap_or_else(|| NEWTAB_URL.to_string());
-        let target_origin = self
-            .settings_filter_site
-            .as_deref()
-            .and_then(normalize_permission_origin)
-            .or_else(|| normalize_permission_origin(&active_url));
-        let (tracking_prevention, site_permissions, default_permissions) = if self.is_incognito {
-            let rules = self
-                .incognito_permissions
-                .as_ref()
-                .and_then(|l| l.read().ok())
-                .map(|g| g.clone())
-                .unwrap_or_default();
-            let defs = self
-                .incognito_default_permissions
-                .as_ref()
-                .and_then(|l| l.read().ok())
-                .map(|g| BrowserState::default_permission_entries(&g))
-                .unwrap_or_else(|| BrowserState::default_permission_entries(&state_guard.default_permissions));
-            (self.incognito_tracking_prevention, rules, defs)
-        } else {
-            (
-                state_guard.tracking_prevention,
-                state_guard.site_permissions.clone(),
-                BrowserState::default_permission_entries(&state_guard.default_permissions),
-            )
-        };
-        let val = serde_json::json!({
-            "is_incognito": self.is_incognito,
-            "active_url": active_url,
-            "target_origin": target_origin,
-            "settings_filter_site": self.settings_filter_site,
-            "tracking_prevention": tracking_prevention,
-            "clear_cookies_on_exit": state_guard.clear_cookies_on_exit,
-            "site_permissions": site_permissions,
-            "default_permissions": default_permissions,
-            "observed_permissions": self.observed_permissions,
-            "cookies": self.cached_cookies,
-            "force_default_tab": force_default_tab,
-        });
-        serde_json::to_string(&val).ok()
-    }
-
-    fn create_owned_popup(
-        owner: &Window,
-        target_loop: &EventLoopWindowTarget<UserEvent>,
-        web_context: &mut WebContext,
-        is_incognito: bool,
-        html: &'static str,
-        init_w: f64,
-        init_h: f64,
-        proxy: EventLoopProxy<UserEvent>,
-        wrap_ipc: impl Fn(String) -> WindowEventKind + 'static,
-    ) -> Option<FloatingPopupHost> {
-        let popup_window = WindowBuilder::new()
-            .with_title("")
-            .with_decorations(false)
-            .with_resizable(false)
-            .with_visible(false)
-            .with_undecorated_shadow(false)
-            .with_skip_taskbar(true)
-            .with_owner_window(owner.hwnd())
-            .with_inner_size(LogicalSize::new(init_w, init_h))
-            .build(target_loop)
-            .ok()?;
-        popup_window.set_background_color(Some(POPUP_BG));
-        apply_popup_dark_rounded_dwm(&popup_window);
-
-        let main_window_id = owner.id();
-        let allow_popup_html = Arc::new(AtomicBool::new(true));
-        let scale = owner.scale_factor();
-        let init_w_px = (init_w * scale).round().max(1.0) as i32;
-        let init_h_px = (init_h * scale).round().max(1.0) as i32;
-        let init_bounds = physical_rect(0, 0, init_w_px, init_h_px);
-        let popup_webview = Self::new_webview_builder(web_context, is_incognito)
-            .with_bounds(init_bounds)
-            .with_transparent(false)
-            .with_background_color(POPUP_BG)
-            .with_additional_browser_args(BROWSER_ARGS)
-            .with_html(html)
-            .with_devtools(false)
-            .with_navigation_handler(move |url| {
-                let u = url.trim();
-                if u.eq_ignore_ascii_case("about:blank") {
-                    return true;
-                }
-                u.starts_with("data:text/html") && allow_popup_html.swap(false, Ordering::SeqCst)
-            })
-            .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
-            .with_ipc_handler(move |req| {
-                let _ = proxy.send_event(UserEvent::Window {
-                    window_id: main_window_id,
-                    kind: wrap_ipc(req.body().clone()),
-                });
-            })
-            .build_as_child(&popup_window)
-            .ok()?;
-        harden_chrome_webview(&popup_webview);
-        Some(FloatingPopupHost {
-            window: popup_window,
-            webview: popup_webview,
-            visible: false,
-            pending_show: false,
-            ready: false,
-            pending_script: None,
-            desired_screen_xy: (0, 0),
-            last_size_px: (init_w_px, init_h_px),
-            open_folder_id: None,
-            last_blur_hide: None,
-        })
-    }
-
-    fn ensure_bookmark_popup(
-        &mut self,
-        target_loop: &EventLoopWindowTarget<UserEvent>,
-    ) -> Option<&mut FloatingPopupHost> {
-        if self.bookmark_popup.is_none() {
-            self.bookmark_popup = Self::create_owned_popup(
-                &self.window,
-                target_loop,
-                &mut self.web_context,
-                self.is_incognito,
-                BOOKMARK_POPUP_HTML,
-                260.0,
-                320.0,
-                self.proxy.clone(),
-                |raw| WindowEventKind::PopupIpcMessage { raw },
-            );
-        }
-        self.bookmark_popup.as_mut()
-    }
-
-    fn ensure_settings_popup(
-        &mut self,
-        target_loop: &EventLoopWindowTarget<UserEvent>,
-    ) -> Option<&mut FloatingPopupHost> {
-        if self.settings_popup.is_none() {
-            self.settings_popup = Self::create_owned_popup(
-                &self.window,
-                target_loop,
-                &mut self.web_context,
-                self.is_incognito,
-                SETTINGS_POPUP_HTML,
-                396.0,
-                460.0,
-                self.proxy.clone(),
-                |raw| WindowEventKind::SettingsPopupIpcMessage { raw },
-            );
-        }
-        self.settings_popup.as_mut()
-    }
-
-    fn show_bookmark_popup(
-        &mut self,
-        target_loop: &EventLoopWindowTarget<UserEvent>,
-        mode: &str,
-        target_id: Option<u64>,
-        parent_folder_id: Option<u64>,
-        x: f64,
-        y: f64,
-    ) {
-        self.hide_settings_popup(false);
-        self.hide_app_menu_popup(false);
-        if mode == "folder" {
-            if let Some(fid) = target_id {
-                if let Some(popup) = &mut self.bookmark_popup {
-                    if popup.visible && popup.open_folder_id == Some(fid) {
-                        self.hide_bookmark_popup(false);
-                        return;
-                    }
-                    if !popup.visible {
-                        if let Some((Some(prev_fid), at)) = popup.last_blur_hide {
-                            if prev_fid == fid && at.elapsed() < Duration::from_millis(300) {
-                                popup.last_blur_hide = None;
-                                return;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        let Some(raw_json) = self.build_bookmark_popup_payload(mode, target_id, parent_folder_id) else {
-            return;
-        };
-        let escaped_json = Self::escape_script_json(&raw_json);
-        let js = format!("window.__veloSetPopupState && window.__veloSetPopupState({escaped_json});");
-
-        let (origin_x, origin_y) = window_client_origin_px(&self.window);
-        let scale = self.window.scale_factor();
-        let desired_x = origin_x + (x * scale).round() as i32;
-        let desired_y = origin_y + (y * scale).round() as i32;
-
-        let (est_w_log, est_h_log) = match mode {
-            "folder" => (264.0, 260.0),
-            "edit" | "add_folder" => (300.0, 210.0),
-            _ => (268.0, 340.0),
-        };
-        let est_w_px = (est_w_log * scale).round().max(1.0) as i32;
-        let est_h_px = (est_h_log * scale).round().max(1.0) as i32;
-
-        let open_folder = (mode == "folder").then_some(target_id).flatten();
-        let Some(popup) = self.ensure_bookmark_popup(target_loop) else {
-            return;
-        };
-        let was_visible = popup.visible;
-        popup.desired_screen_xy = (desired_x, desired_y);
-        popup.last_size_px = (est_w_px, est_h_px);
-        popup.open_folder_id = open_folder;
-        popup.last_blur_hide = None;
-        popup.pending_show = !was_visible;
-
-        if popup.ready {
-            popup.pending_script = None;
-            let _ = popup.webview.evaluate_script(&js);
-        } else {
-            popup.pending_script = Some(js);
-        }
-    }
-
-    fn show_settings_popup(
-        &mut self,
-        target_loop: &EventLoopWindowTarget<UserEvent>,
-        site: Option<String>,
-        x: f64,
-        y: f64,
-    ) {
-        self.hide_bookmark_popup(false);
-        self.hide_app_menu_popup(false);
-        self.settings_filter_site = site
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty() && s.len() <= 255);
-        self.refresh_settings_data();
-
-        let (origin_x, origin_y) = window_client_origin_px(&self.window);
-        let (cw, _) = client_size_px(&self.window);
-        let scale = self.window.scale_factor();
-        let pop_w_px = (396.0 * scale).round() as i32;
-
-        let desired_x = if x <= 0.0 && y <= 0.0 {
-            origin_x + (cw - pop_w_px - 14).max(8)
-        } else if (x * scale) > (cw as f64 * 0.5) {
-            // Right-aligned under toolbar tray button so it stays within window edge.
-            origin_x + ((x * scale).round() as i32 - pop_w_px).max(8)
-        } else {
-            origin_x + (x * scale).round() as i32
-        };
-        let desired_y = if y <= 0.0 {
-            origin_y + ((CHROME_COMPACT_HEIGHT - 2.0) * scale).round() as i32
-        } else {
-            origin_y + (y * scale).round() as i32
-        };
-
-        let Some(raw_json) = self.build_settings_popup_payload(true) else {
-            return;
-        };
-        let escaped_json = Self::escape_script_json(&raw_json);
-        let js = format!(
-            "window.__veloSetSettingsPopupState && window.__veloSetSettingsPopupState({escaped_json});"
-        );
-
-        let est_w_px = pop_w_px.max(1);
-        let est_h_px = (460.0 * scale).round().max(1.0) as i32;
-        let Some(popup) = self.ensure_settings_popup(target_loop) else {
-            return;
-        };
-        let was_visible = popup.visible;
-        popup.desired_screen_xy = (desired_x, desired_y);
-        popup.last_size_px = (est_w_px, est_h_px);
-        popup.last_blur_hide = None;
-        popup.pending_show = !was_visible;
-
-        if popup.ready {
-            popup.pending_script = None;
-            let _ = popup.webview.evaluate_script(&js);
-        } else {
-            popup.pending_script = Some(js);
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn resize_owned_popup(
-        owner: &Window,
-        popup_opt: &mut Option<FloatingPopupHost>,
-        width_log: f64,
-        height_log: f64,
-        min_w: f64,
-        max_w: f64,
-        min_h: f64,
-        max_h: f64,
-    ) {
-        let owner_hwnd = owner.hwnd();
-        let scale = owner.scale_factor();
-        let Some(popup) = popup_opt else {
-            return;
-        };
-        let w_log = width_log.clamp(min_w, max_w);
-        let h_log = height_log.clamp(min_h, max_h);
-        let w_px = (w_log * scale).round().max(1.0) as i32;
-        let h_px = (h_log * scale).round().max(1.0) as i32;
-        popup.last_size_px = (w_px, h_px);
-        let (clamped_x, clamped_y) = clamp_popup_origin(
-            owner_hwnd,
-            popup.desired_screen_xy.0,
-            popup.desired_screen_xy.1,
-            w_px,
-            h_px,
-        );
-        popup.window.set_inner_size(LogicalSize::new(w_log, h_log));
-        let (cw, ch) = client_size_px(&popup.window);
-        let _ = popup
-            .webview
-            .set_bounds(physical_rect(0, 0, cw.max(w_px), ch.max(h_px)));
-        popup
-            .window
-            .set_outer_position(PhysicalPosition::new(clamped_x, clamped_y));
-        if popup.pending_show {
-            popup.pending_show = false;
-            popup.visible = true;
-            popup.window.set_visible(true);
-            popup.window.set_focus();
-            let _ = popup.webview.focus();
-        }
-    }
-
-    fn resize_bookmark_popup(&mut self, width_log: f64, height_log: f64) {
-        Self::resize_owned_popup(
-            &self.window,
-            &mut self.bookmark_popup,
-            width_log,
-            height_log,
-            140.0,
-            620.0,
-            48.0,
-            560.0,
-        );
-    }
-
-    fn resize_settings_popup(&mut self, width_log: f64, height_log: f64) {
-        Self::resize_owned_popup(
-            &self.window,
-            &mut self.settings_popup,
-            width_log,
-            height_log,
-            340.0,
-            480.0,
-            180.0,
-            540.0,
-        );
-    }
-
-    fn sync_settings_popup(&self, force_default_tab: bool) {
-        let Some(popup) = &self.settings_popup else {
-            return;
-        };
-        if !popup.visible && !popup.pending_show {
-            return;
-        }
-        let Some(raw_json) = self.build_settings_popup_payload(force_default_tab) else {
-            return;
-        };
-        let escaped_json = Self::escape_script_json(&raw_json);
-        let js = format!(
-            "window.__veloSetSettingsPopupState && window.__veloSetSettingsPopupState({escaped_json});"
-        );
-        let _ = popup.webview.evaluate_script(&js);
-    }
-
-    fn refresh_open_folder_popup(&self) {
-        let Some(popup) = &self.bookmark_popup else {
-            return;
-        };
-        if !popup.visible {
-            return;
-        }
-        let Some(fid) = popup.open_folder_id else {
-            return;
-        };
-        if let Some(raw_json) = self.build_bookmark_popup_payload("folder", Some(fid), None) {
-            let escaped = Self::escape_script_json(&raw_json);
-            let js = format!("window.__veloSetPopupState && window.__veloSetPopupState({escaped});");
-            let _ = popup.webview.evaluate_script(&js);
+            popup.window.set_visible(false);
+            hide_window_direct(&popup.window);
         }
     }
 
@@ -1876,36 +2035,19 @@ impl BrowserController {
             if self.chrome_visible.get() != Some(false) {
                 self.chrome_visible.set(Some(false));
                 let _ = self.chrome_webview.set_visible(false);
-                set_webview_memory_level(&self.chrome_webview, true);
             }
+            let active_id = self.tabs.active_tab_id();
             for (&tab_id, tw) in &self.content_webviews {
                 if tw.visible.get() != Some(false) {
                     tw.visible.set(Some(false));
                     let _ = tw.webview.set_visible(false);
                     set_webview_memory_level(&tw.webview, true);
-                    if !self.is_youtube_tab_keepalive(tab_id)
+                    if tab_id != active_id
+                        && !self.is_youtube_tab_keepalive(tab_id)
                         && self.tabs.get_tab(tab_id).is_some_and(|t| !t.loading)
                     {
                         suspend_background_webview(&tw.webview);
                     }
-                }
-            }
-            if let Some(panel) = &self.visual_search_panel {
-                if panel.header_visible.get() != Some(false) {
-                    panel.header_visible.set(Some(false));
-                    let _ = panel.header_webview.set_visible(false);
-                    set_webview_memory_level(&panel.header_webview, true);
-                }
-                if panel.results_visible.get() != Some(false) {
-                    panel.results_visible.set(Some(false));
-                    let _ = panel.results_webview.set_visible(false);
-                    set_webview_memory_level(&panel.results_webview, true);
-                }
-            }
-            if let Some(overlay) = &self.visual_search_overlay {
-                if overlay.visible.get() != Some(false) {
-                    overlay.visible.set(Some(false));
-                    let _ = overlay.webview.set_visible(false);
                 }
             }
             return;
@@ -1915,12 +2057,36 @@ impl BrowserController {
         if self.chrome_visible.get() != Some(want_chrome_visible) {
             self.chrome_visible.set(Some(want_chrome_visible));
             let _ = self.chrome_webview.set_visible(want_chrome_visible);
-            set_webview_memory_level(&self.chrome_webview, self.is_fullscreen);
         }
+        let (vert_tabs, vert_collapsed) = self
+            .state
+            .read()
+            .map(|s| (s.vertical_tabs, s.vertical_tabs_collapsed))
+            .unwrap_or((false, false));
+        self.reconcile_split_tabs_to_active();
+        let split_tabs_exist_and_awake = self.split_tabs.get().filter(|&(l, r)| {
+            l != r
+                && self.tabs.get_tab(l).is_some_and(|t| !t.hibernated)
+                && self.tabs.get_tab(r).is_some_and(|t| !t.hibernated)
+        });
+        let valid_split = split_tabs_exist_and_awake.filter(|&(l, r)| {
+            self.content_webviews.contains_key(&l) && self.content_webviews.contains_key(&r)
+        });
+        if should_clear_invalid_split_tabs(
+            self.split_tabs.get(),
+            split_tabs_exist_and_awake.is_some(),
+            valid_split.is_some(),
+            self.has_pending_tab_settle(),
+        ) {
+            self.split_tabs.set(None);
+            self.split_active_pane_is_right.set(false);
+        }
+        let split_active = valid_split.is_some() && !self.is_fullscreen;
+        let full_chrome = !self.is_fullscreen && (vert_tabs || split_active);
         let chrome_px = if self.is_fullscreen {
             (-1000, -1000, 1, 1)
         } else {
-            compute_chrome_rect_px(&self.window, show_bookmarks)
+            compute_chrome_rect_px(&self.window, show_bookmarks, vert_tabs, split_active)
         };
         if self.chrome_bounds_px.get() != Some(chrome_px) {
             self.chrome_bounds_px.set(Some(chrome_px));
@@ -1931,81 +2097,58 @@ impl BrowserController {
                 chrome_px.3,
             ));
         }
+        if full_chrome {
+            use wry::WebViewExtWindows;
+            send_window_to_bottom(self.chrome_webview.hwnd().0 as isize);
+        }
 
-        let (content_px, panel_rects) = compute_split_content_and_panel_rects_px(
+        let content_px = compute_content_rect_px(
             &self.window,
             self.is_fullscreen,
             show_bookmarks,
-            self.visual_search_panel.is_some(),
-            self.visual_search_panel.as_ref().is_some_and(|p| p.wide),
+            vert_tabs,
+            vert_collapsed,
         );
         let active_id = self.tabs.active_tab_id();
-        let overlay_active =
-            self.visual_search_overlay.as_ref().is_some_and(|o| o.ready) && !self.is_fullscreen;
 
-        if let Some(overlay) = &self.visual_search_overlay {
-            if overlay_active {
-                if overlay.bounds_px.get() != Some(content_px) {
-                    overlay.bounds_px.set(Some(content_px));
-                    let _ = overlay.webview.set_bounds(physical_rect(
-                        content_px.0,
-                        content_px.1,
-                        content_px.2,
-                        content_px.3,
-                    ));
-                }
-                if overlay.visible.get() != Some(true) {
-                    overlay.visible.set(Some(true));
-                    let _ = overlay.webview.set_visible(true);
-                }
-            } else if overlay.visible.get() != Some(false) {
-                overlay.visible.set(Some(false));
-                let _ = overlay.webview.set_visible(false);
-            }
-        }
-
-        if let Some(panel) = &self.visual_search_panel {
-            if let Some((header_px, results_px)) = panel_rects {
-                if panel.header_bounds_px.get() != Some(header_px) {
-                    panel.header_bounds_px.set(Some(header_px));
-                    let _ = panel.header_webview.set_bounds(physical_rect(
-                        header_px.0,
-                        header_px.1,
-                        header_px.2,
-                        header_px.3,
-                    ));
-                }
-                if panel.header_visible.get() != Some(true) {
-                    panel.header_visible.set(Some(true));
-                    set_webview_memory_level(&panel.header_webview, false);
-                    let _ = panel.header_webview.set_visible(true);
-                }
-                if panel.results_bounds_px.get() != Some(results_px) {
-                    panel.results_bounds_px.set(Some(results_px));
-                    let _ = panel.results_webview.set_bounds(physical_rect(
-                        results_px.0,
-                        results_px.1,
-                        results_px.2,
-                        results_px.3,
-                    ));
-                }
-                if panel.results_visible.get() != Some(true) {
-                    panel.results_visible.set(Some(true));
-                    set_webview_memory_level(&panel.results_webview, false);
-                    let _ = panel.results_webview.set_visible(true);
-                }
-            } else {
-                if panel.header_visible.get() != Some(false) {
-                    panel.header_visible.set(Some(false));
-                    let _ = panel.header_webview.set_visible(false);
-                    set_webview_memory_level(&panel.header_webview, true);
-                }
-                if panel.results_visible.get() != Some(false) {
-                    panel.results_visible.set(Some(false));
-                    let _ = panel.results_webview.set_visible(false);
-                    set_webview_memory_level(&panel.results_webview, true);
+        if let Some((left_id, right_id)) = valid_split.filter(|_| !self.is_fullscreen) {
+            let scale = self.window.scale_factor().max(0.5);
+            let divider_w = (6.0 * scale).round().max(4.0) as i32;
+            let indicator_h = (2.0 * scale).round().max(2.0) as i32;
+            let avail_w = (content_px.2 - divider_w).max(2);
+            let left_w = ((avail_w as f64) * self.split_ratio.clamp(0.2, 0.8))
+                .round()
+                .clamp(1.0, (avail_w - 1) as f64) as i32;
+            let right_w = (avail_w - left_w).max(1);
+            let pane_h = (content_px.3 - indicator_h).max(1);
+            let left_rect = (content_px.0, content_px.1 + indicator_h, left_w, pane_h);
+            let right_rect = (
+                content_px.0 + left_w + divider_w,
+                content_px.1 + indicator_h,
+                right_w,
+                pane_h,
+            );
+            for (pane_id, rect) in [(left_id, left_rect), (right_id, right_rect)] {
+                if let Some(tw) = self.content_webviews.get(&pane_id) {
+                    if tw.bounds_px.get() != Some(rect) {
+                        tw.bounds_px.set(Some(rect));
+                        let _ = tw.webview.set_bounds(physical_rect(rect.0, rect.1, rect.2, rect.3));
+                    }
+                    if tw.visible.get() != Some(true) {
+                        tw.visible.set(Some(true));
+                        set_webview_memory_level(&tw.webview, false);
+                        let _ = tw.webview.set_visible(true);
+                    }
                 }
             }
+            for (&tab_id, tw) in &self.content_webviews {
+                if tab_id != left_id && tab_id != right_id && tw.visible.get() != Some(false) {
+                    tw.visible.set(Some(false));
+                    let _ = tw.webview.set_visible(false);
+                    set_webview_memory_level(&tw.webview, true);
+                }
+            }
+            return;
         }
 
         if let Some(active_tw) = self.content_webviews.get(&active_id) {
@@ -2018,11 +2161,10 @@ impl BrowserController {
                     content_px.3,
                 ));
             }
-            let want_active_visible = !overlay_active;
-            if active_tw.visible.get() != Some(want_active_visible) {
-                active_tw.visible.set(Some(want_active_visible));
-                set_webview_memory_level(&active_tw.webview, !want_active_visible);
-                let _ = active_tw.webview.set_visible(want_active_visible);
+            if active_tw.visible.get() != Some(true) {
+                active_tw.visible.set(Some(true));
+                set_webview_memory_level(&active_tw.webview, false);
+                let _ = active_tw.webview.set_visible(true);
             }
             if self.is_fullscreen {
                 focus_webview_if_needed(&active_tw.webview);
@@ -2033,38 +2175,182 @@ impl BrowserController {
                 tw.visible.set(Some(false));
                 let _ = tw.webview.set_visible(false);
                 set_webview_memory_level(&tw.webview, true);
-                if !self.is_youtube_tab_keepalive(tab_id)
-                    && self.tabs.get_tab(tab_id).is_some_and(|t| !t.loading)
-                {
-                    suspend_background_webview(&tw.webview);
+            }
+        }
+    }
+
+    fn recover_from_process_failure(
+        &mut self,
+        tab_id: Option<u64>,
+        failure: WebViewProcessFailureKind,
+    ) {
+        let now = Instant::now();
+        let is_browser_exit = failure == WebViewProcessFailureKind::BrowserProcess;
+        let (allow, next_count) = should_allow_webview_recovery(
+            self.last_webview_recovery,
+            self.consecutive_recovery_count,
+            now,
+            is_browser_exit,
+        );
+        if !allow {
+            return;
+        }
+        self.last_webview_recovery = Some(now);
+        self.consecutive_recovery_count = next_count;
+
+        match failure {
+            WebViewProcessFailureKind::BrowserProcess => {
+                self.content_webviews.clear();
+                self.tab_memory_bytes.clear();
+                self.bookmark_popup = None;
+                self.settings_popup = None;
+                self.tab_hover_popup = None;
+                self.omnibox_popup = None;
+                self.fullscreen_exit_popup = None;
+
+                let mut new_ctx = WebContext::new(Some(self.web_context_dir.clone()));
+                if let Ok(new_chrome) = Self::build_chrome_webview(
+                    &mut new_ctx,
+                    &self.window,
+                    self.window.id(),
+                    &self.proxy,
+                    &self.browser_args,
+                    self.is_incognito,
+                    self.show_bookmarks_bar(),
+                    &self.last_focus_was_chrome,
+                ) {
+                    let (tracking, rules) = if self.is_incognito {
+                        let rules = self
+                            .incognito_permissions
+                            .as_ref()
+                            .and_then(|p| p.read().ok().map(|r| r.clone()))
+                            .unwrap_or_default();
+                        (self.incognito_tracking_prevention, rules)
+                    } else {
+                        self.state
+                            .read()
+                            .map(|s| (s.tracking_prevention, s.site_permissions.clone()))
+                            .unwrap_or_default()
+                    };
+                    apply_profile_privacy_settings(&new_chrome, tracking, &rules);
+                    self.chrome_webview = new_chrome;
+                    self.web_context = new_ctx;
+                    self.chrome_visible.set(None);
+                    self.chrome_bounds_px.set(None);
+                    let active_id = self.tabs.active_tab_id();
+                    self.spawn_or_rebuild_tab_webview(active_id);
+                    if let Some((left_id, right_id)) = self.split_tabs.get() {
+                        let peer_id = if left_id == active_id { right_id } else { left_id };
+                        if peer_id != active_id {
+                            self.spawn_or_rebuild_tab_webview(peer_id);
+                        }
+                    }
+                    self.update_visibility_and_bounds();
+                    self.sync_ui();
+                }
+            }
+            WebViewProcessFailureKind::Renderer => {
+                if let Some(id) = tab_id {
+                    if id == self.tabs.active_tab_id() {
+                        if self
+                            .content_webviews
+                            .get(&id)
+                            .is_some_and(|tw| reload_webview_in_place(&tw.webview))
+                        {
+                            return;
+                        }
+                        self.content_webviews.remove(&id);
+                        self.tab_memory_bytes.remove(&id);
+                        self.spawn_or_rebuild_tab_webview(id);
+                        self.update_visibility_and_bounds();
+                        self.sync_ui();
+                    } else {
+                        self.content_webviews.remove(&id);
+                        self.tab_memory_bytes.remove(&id);
+                    }
+                } else {
+                    let show_bookmarks = self.show_bookmarks_bar();
+                    if let Ok(new_chrome) = Self::build_chrome_webview(
+                        &mut self.web_context,
+                        &self.window,
+                        self.window.id(),
+                        &self.proxy,
+                        &self.browser_args,
+                        self.is_incognito,
+                        show_bookmarks,
+                        &self.last_focus_was_chrome,
+                    ) {
+                        self.chrome_webview = new_chrome;
+                        self.chrome_visible.set(None);
+                        self.chrome_bounds_px.set(None);
+                        self.update_visibility_and_bounds();
+                        self.sync_ui();
+                    }
                 }
             }
         }
     }
 
-    fn set_fullscreen(&mut self, fullscreen: bool) {
-        if self.is_fullscreen == fullscreen {
+    fn ensure_webview_health(&mut self) {
+        if !is_webview_alive(&self.chrome_webview) {
+            self.recover_from_process_failure(None, WebViewProcessFailureKind::BrowserProcess);
             return;
         }
-        if fullscreen {
-            self.visual_search_overlay = None;
+        let active_id = self.tabs.active_tab_id();
+        if let Some(active_tw) = self.content_webviews.get(&active_id) {
+            if !is_webview_alive(&active_tw.webview) {
+                self.recover_from_process_failure(
+                    Some(active_id),
+                    WebViewProcessFailureKind::Renderer,
+                );
+            }
         }
-        self.is_fullscreen = fullscreen;
-        if fullscreen {
+    }
+
+    fn apply_fullscreen_state(&mut self) {
+        let want = self.browser_fullscreen || self.html_fullscreen;
+        if self.is_fullscreen == want {
+            return;
+        }
+        self.is_fullscreen = want;
+        if want {
+            self.hide_all_popups();
             self.window
                 .set_fullscreen(Some(Fullscreen::Borderless(None)));
+            self.start_fullscreen_exit_cursor_watch();
         } else {
+            self.fullscreen_watch_active.store(false, Ordering::Release);
+            self.hide_fullscreen_exit_popup();
             self.window.set_fullscreen(None);
+            let active_id = self.tabs.active_tab_id();
+            if let Some(tw) = self.content_webviews.get(&active_id) {
+                let _ = tw.webview.evaluate_script(
+                    "if (document.fullscreenElement) { document.exitFullscreen().catch(() => {}); }",
+                );
+            }
         }
         self.update_visibility_and_bounds();
     }
 
+    fn set_fullscreen(&mut self, fullscreen: bool) {
+        self.browser_fullscreen = fullscreen;
+        if !fullscreen {
+            self.html_fullscreen = false;
+        }
+        self.apply_fullscreen_state();
+    }
+
+    fn set_html_fullscreen(&mut self, fullscreen: bool) {
+        self.html_fullscreen = fullscreen;
+        self.apply_fullscreen_state();
+    }
+
     fn navigate_tab(&mut self, tab_id: u64, raw_input: &str) {
         if tab_id == self.tabs.active_tab_id() {
-            self.visual_search_overlay = None;
             self.cancel_pending_tab_settle();
         }
-        let target_url = resolve_input(raw_input);
+        let target_url =
+            resolve_input_with_options(raw_input, self.search_engine(), self.strip_tracking_params());
         let old_url = self
             .tabs
             .get_tab(tab_id)
@@ -2081,12 +2367,28 @@ impl BrowserController {
 
         if target_url.eq_ignore_ascii_case(DOWNLOADS_URL) {
             self.refresh_download_exists_cache();
-        } else if target_url.eq_ignore_ascii_case(SETTINGS_URL) {
+        } else if is_history_or_settings_url(&target_url) {
             self.refresh_settings_data();
         }
 
         if should_reuse_existing_webview(&old_url, &target_url, old_shield, new_shield, has_wv) {
+            let fp_mode = if new_shield {
+                self.fingerprint_protection()
+            } else {
+                FingerprintProtection::Off
+            };
+            let vpn_tz = self.active_vpn_timezone_override();
             if let Some(tw) = self.content_webviews.get(&tab_id) {
+                sync_webview_cdp_fingerprint_overrides_on_reuse(
+                    &tw.webview,
+                    &old_url,
+                    &target_url,
+                    fp_mode,
+                    generate_session_seed(),
+                );
+                if vpn_tz.is_some() && is_http_or_https(&target_url) {
+                    set_webview_timezone_override(&tw.webview, vpn_tz);
+                }
                 let _ = tw.webview.load_url(&target_url);
             }
         } else {
@@ -2098,7 +2400,6 @@ impl BrowserController {
     }
 
     fn navigate_back_or_forward(&mut self, dir: HistoryTraversalDirection) {
-        self.visual_search_overlay = None;
         let tab_id = self.tabs.active_tab_id();
         let Some(tab) = self.tabs.get_tab(tab_id).cloned() else {
             return;
@@ -2126,7 +2427,7 @@ impl BrowserController {
             .set_loading(tab_id, !is_internal_url(&target_url));
         if target_url.eq_ignore_ascii_case(DOWNLOADS_URL) {
             self.refresh_download_exists_cache();
-        } else if target_url.eq_ignore_ascii_case(SETTINGS_URL) {
+        } else if is_history_or_settings_url(&target_url) {
             self.refresh_settings_data();
         }
         self.spawn_or_rebuild_tab_webview(tab_id);
@@ -2153,21 +2454,9 @@ impl BrowserController {
             || self
                 .settings_popup
                 .as_ref()
-                .is_some_and(|p| p.visible || p.pending_show)
-            || self
-                .app_menu_popup
-                .as_ref()
                 .is_some_and(|p| p.visible || p.pending_show);
         let active_id = self.tabs.active_tab_id();
         let any_webview_focused = is_hwnd_tree_focused(self.chrome_webview.hwnd().0 as isize)
-            || self
-                .visual_search_overlay
-                .as_ref()
-                .is_some_and(|o| is_hwnd_tree_focused(o.webview.hwnd().0 as isize))
-            || self.visual_search_panel.as_ref().is_some_and(|p| {
-                is_hwnd_tree_focused(p.header_webview.hwnd().0 as isize)
-                    || is_hwnd_tree_focused(p.results_webview.hwnd().0 as isize)
-            })
             || self
                 .content_webviews
                 .get(&active_id)
@@ -2191,6 +2480,13 @@ impl BrowserController {
         } else {
             self.focus_active_content();
         }
+    }
+
+    fn has_pending_tab_settle(&self) -> bool {
+        self.pending_tab_settle
+            .lock()
+            .ok()
+            .is_some_and(|slot| slot.is_some())
     }
 
     fn cancel_pending_tab_settle(&mut self) {
@@ -2281,7 +2577,7 @@ impl BrowserController {
         } else if self
             .tabs
             .get_tab(active_id)
-            .is_some_and(|t| t.url.eq_ignore_ascii_case(SETTINGS_URL))
+            .is_some_and(|t| is_history_or_settings_url(&t.url))
         {
             self.refresh_settings_data();
         }
@@ -2309,7 +2605,9 @@ impl BrowserController {
     }
 
     fn finish_tab_activation_with_focus(&mut self, outcome: ActivateOutcome, focus_content: bool) {
-        self.visual_search_overlay = None;
+        if self.find_bar_open {
+            self.close_find_bar(false);
+        }
         let rapid = focus_content && is_rapid_tab_churn(self.last_tab_churn_at.map(|t| t.elapsed()));
         self.last_tab_churn_at = Some(Instant::now());
         if rapid {
@@ -2317,9 +2615,9 @@ impl BrowserController {
             // so ctfmon.exe TSF input contexts do not thrash on every key repeat.
             self.deferred_newtab_focus_address = false;
             self.deferred_focus_content = focus_content;
+            self.schedule_tab_settle();
             self.update_visibility_and_bounds();
             self.sync_ui();
-            self.schedule_tab_settle();
             return;
         }
         self.cancel_pending_tab_settle();
@@ -2332,9 +2630,17 @@ impl BrowserController {
         } else if self
             .tabs
             .get_tab(outcome.tab_id)
-            .is_some_and(|t| t.url.eq_ignore_ascii_case(SETTINGS_URL))
+            .is_some_and(|t| is_history_or_settings_url(&t.url))
         {
             self.refresh_settings_data();
+        }
+        if self.find_bar_open
+            || self
+                .find_session
+                .as_ref()
+                .is_some_and(|s| s.tab_id != outcome.tab_id)
+        {
+            self.close_find_bar(false);
         }
         if outcome.woke_from_hibernation || !self.content_webviews.contains_key(&outcome.tab_id) {
             self.spawn_or_rebuild_tab_webview(outcome.tab_id);
@@ -2343,10 +2649,141 @@ impl BrowserController {
         if focus_content {
             self.focus_active_content();
         }
+        self.persist_session_tabs();
         self.sync_ui();
     }
 
+    fn detach_tab_to_new_window(&mut self, tab_id: u64, grab_offset_x: Option<f64>) {
+        let Some((tab, outcome)) = self.tabs.detach_tab(tab_id) else {
+            return;
+        };
+        self.clear_split_if_missing_tab();
+        if self.hovered_tab_id == Some(tab_id) {
+            self.hide_tab_hover_popup();
+        }
+        self.tab_previews.remove(&tab_id);
+        self.tab_memory_bytes.remove(&tab_id);
+        if self
+            .last_page_context_menu
+            .as_ref()
+            .is_some_and(|m| m.tab_id == tab_id)
+        {
+            self.hide_bookmark_popup(false);
+        } else if tab_id == self.tabs.active_tab_id() {
+            cancel_pending_page_context_menu();
+        }
+        if self
+            .active_permission_prompt
+            .as_ref()
+            .is_some_and(|p| p.tab_id == tab_id)
+        {
+            self.hide_bookmark_popup(false);
+        }
+        self.pending_permission_prompts.retain(|p| p.tab_id != tab_id);
+        cancel_pending_permission_requests_for_tab(self.window.id(), tab_id);
+        let transfer_token = self.content_webviews.remove(&tab_id).map(|tw| {
+            let _ = tw.webview.set_visible(false);
+            stash_transferred_webview(tw)
+        });
+        if outcome.woke_active_from_hibernation
+            || !self.content_webviews.contains_key(&outcome.new_active_id)
+        {
+            self.spawn_or_rebuild_tab_webview(outcome.new_active_id);
+        }
+        self.update_visibility_and_bounds();
+        self.persist_session_tabs();
+        self.sync_ui();
+        if self
+            .proxy
+            .send_event(UserEvent::OpenDetachedTabWindow {
+                source_window_id: self.window.id(),
+                profile_id: self.profile_id.clone(),
+                is_incognito: self.is_incognito,
+                tab: Box::new(tab),
+                transfer_token,
+                grab_offset_x: grab_offset_x
+                    .filter(|v| v.is_finite())
+                    .unwrap_or(90.0)
+                    .clamp(24.0, 220.0),
+                cursor_pos: cursor_screen_pos(),
+            })
+            .is_err()
+        {
+            if let Some(tok) = transfer_token {
+                drop(take_transferred_webview(tok));
+            }
+        }
+    }
+
+    fn insert_merged_tab(
+        &mut self,
+        tab: TabInfo,
+        drop_x_px: Option<i32>,
+        transferred: Option<TabWebView>,
+    ) -> u64 {
+        let was_pinned = tab.pinned;
+        let existing_count = self.tabs.tabs().len();
+        let pinned_count = self.tabs.tabs().iter().filter(|t| t.pinned).count();
+        let new_id = self.tabs.insert_transferred_tab(tab);
+        if !was_pinned {
+            if let Some(cx) = drop_x_px {
+                let (ox, _) = window_client_origin_px(&self.window);
+                let (w, _) = client_size_px(&self.window);
+                let target_idx = compute_merge_tab_index(
+                    cx,
+                    ox,
+                    w,
+                    existing_count,
+                    pinned_count,
+                    self.window.scale_factor(),
+                );
+                self.tabs.move_tab(new_id, target_idx);
+            }
+        }
+        self.attach_or_spawn_tab_webview(new_id, transferred);
+        self.update_visibility_and_bounds();
+        self.persist_session_tabs();
+        self.sync_ui();
+        self.window.set_focus();
+        self.focus_active_content();
+        new_id
+    }
+
+    fn start_external_tab_drag(&self, tab_id: u64, client_x: f64, grab_offset_x: f64) {
+        if !client_x.is_finite() || !grab_offset_x.is_finite() {
+            return;
+        }
+        let script = format!(
+            "window.__veloExternalTabDragStart && window.__veloExternalTabDragStart({tab_id}, {client_x:.2}, {grab_offset_x:.2});"
+        );
+        let _ = self.chrome_webview.evaluate_script(&script);
+    }
+
+    fn move_external_tab_drag(&self, client_x: f64) {
+        if !client_x.is_finite() {
+            return;
+        }
+        let script = format!(
+            "window.__veloExternalTabDragMove && window.__veloExternalTabDragMove({client_x:.2});"
+        );
+        let _ = self.chrome_webview.evaluate_script(&script);
+    }
+
+    fn end_external_tab_drag(&self, cancel_only: bool) {
+        let arg = if cancel_only { "true" } else { "false" };
+        let script = format!(
+            "window.__veloExternalTabDragEnd && window.__veloExternalTabDragEnd({arg});"
+        );
+        let _ = self.chrome_webview.evaluate_script(&script);
+        if !cancel_only {
+            self.focus_active_content();
+        }
+    }
+
     fn activate_tab_with_focus(&mut self, tab_id: u64, focus_content: bool) {
+        if tab_id != self.tabs.active_tab_id() {
+            self.capture_active_tab_preview_if_needed(true);
+        }
         if let Some(outcome) = self.tabs.activate_tab(tab_id) {
             self.finish_tab_activation_with_focus(outcome, focus_content);
         }
@@ -2357,15 +2794,36 @@ impl BrowserController {
     }
 
     fn close_tab(&mut self, tab_id: u64) {
-        if tab_id == self.tabs.active_tab_id() {
-            self.visual_search_overlay = None;
+        if self.hovered_tab_id == Some(tab_id) {
+            self.hide_tab_hover_popup();
         }
+        self.tab_previews.remove(&tab_id);
+        self.tab_memory_bytes.remove(&tab_id);
+        if self
+            .last_page_context_menu
+            .as_ref()
+            .is_some_and(|m| m.tab_id == tab_id)
+        {
+            self.hide_bookmark_popup(false);
+        } else if tab_id == self.tabs.active_tab_id() {
+            cancel_pending_page_context_menu();
+        }
+        if self
+            .active_permission_prompt
+            .as_ref()
+            .is_some_and(|p| p.tab_id == tab_id)
+        {
+            self.hide_bookmark_popup(false);
+        }
+        self.pending_permission_prompts.retain(|p| p.tab_id != tab_id);
+        cancel_pending_permission_requests_for_tab(self.window.id(), tab_id);
         let rapid = is_rapid_tab_churn(self.last_tab_churn_at.map(|t| t.elapsed()));
         self.last_tab_churn_at = Some(Instant::now());
         self.content_webviews.remove(&tab_id);
         let Some(outcome) = self.tabs.close_tab(tab_id) else {
             return;
         };
+        self.clear_split_if_missing_tab();
         if outcome.closed_last_tab {
             self.cancel_pending_tab_settle();
             self.persist_session_tabs();
@@ -2378,11 +2836,11 @@ impl BrowserController {
         if rapid {
             self.deferred_newtab_focus_address = false;
             self.deferred_focus_content = true;
+            self.schedule_tab_settle();
             self.update_visibility_and_bounds();
             focus_webview_if_needed(&self.chrome_webview);
             self.persist_session_tabs();
             self.sync_ui();
-            self.schedule_tab_settle();
             return;
         }
         self.cancel_pending_tab_settle();
@@ -2400,6 +2858,9 @@ impl BrowserController {
     fn sleep_single_tab(&mut self, tab_id: u64) {
         if self.tabs.hibernate_tab(tab_id) {
             self.content_webviews.remove(&tab_id);
+            self.tab_memory_bytes.remove(&tab_id);
+            self.clear_split_if_missing_tab();
+            self.update_visibility_and_bounds();
             self.sync_ui();
         }
     }
@@ -2409,17 +2870,23 @@ impl BrowserController {
         if !slept_ids.is_empty() {
             for id in slept_ids {
                 self.content_webviews.remove(&id);
+                self.tab_memory_bytes.remove(&id);
             }
+            self.clear_split_if_missing_tab();
+            self.update_visibility_and_bounds();
             self.sync_ui();
         }
     }
 
     fn busy_background_tab_ids(&self) -> HashSet<u64> {
+        let split_pair = self.split_tabs.get();
         self.content_webviews
             .iter()
             .filter_map(|(&tab_id, tw)| {
                 let loading = self.tabs.get_tab(tab_id).is_some_and(|t| t.loading);
+                let in_split = split_pair.is_some_and(|(l, r)| l == tab_id || r == tab_id);
                 (loading
+                    || in_split
                     || is_webview_playing_audio(&tw.webview)
                     || self.is_youtube_tab_keepalive(tab_id))
                 .then_some(tab_id)
@@ -2434,22 +2901,33 @@ impl BrowserController {
             .enforce_live_tab_limit(MAX_LIVE_BACKGROUND_TABS, &busy_ids);
         for id in evicted {
             self.content_webviews.remove(&id);
+            self.tab_memory_bytes.remove(&id);
         }
     }
 
     fn check_idle_hibernation(&mut self) {
         let mut changed = false;
-        let busy_ids = self.busy_background_tab_ids();
-        let idle_ids = self.tabs.collect_idle_tabs_for_hibernation_excluding(
-            Instant::now(),
-            IDLE_HIBERNATE_DURATION,
-            &busy_ids,
-        );
-        if !idle_ids.is_empty() {
-            for id in idle_ids {
-                self.content_webviews.remove(&id);
+        let idle_mins = self
+            .state
+            .read()
+            .map(|st| st.idle_hibernate_minutes)
+            .unwrap_or(15)
+            .min(1440);
+        if idle_mins > 0 {
+            let busy_ids = self.busy_background_tab_ids();
+            let idle_ids = self.tabs.collect_idle_tabs_for_hibernation_excluding(
+                Instant::now(),
+                Duration::from_secs(u64::from(idle_mins) * 60),
+                &busy_ids,
+            );
+            if !idle_ids.is_empty() {
+                for id in idle_ids {
+                    self.content_webviews.remove(&id);
+                    self.tab_memory_bytes.remove(&id);
+                }
+                self.clear_split_if_missing_tab();
+                changed = true;
             }
-            changed = true;
         }
         let now_unix = BrowserState::now_unix();
         self.mutate_persistent_state(false, |st| {
@@ -2481,10 +2959,9 @@ impl BrowserController {
     }
 
     fn open_internal_page(&mut self, internal_url: &str) {
-        self.visual_search_overlay = None;
         if internal_url.eq_ignore_ascii_case(DOWNLOADS_URL) {
             self.refresh_download_exists_cache();
-        } else if internal_url.eq_ignore_ascii_case(SETTINGS_URL) {
+        } else if is_history_or_settings_url(internal_url) {
             self.refresh_settings_data();
         }
         if let Some(existing_id) = self
@@ -2546,8 +3023,13 @@ impl BrowserController {
             }
             st.upsert_download(entry);
             if should_persist || is_new {
-                let _ = st.save();
-                self.state_dirty = false;
+                match st.save_async_for(&self.profile_id) {
+                    Ok(()) => self.state_dirty = false,
+                    Err(err) => {
+                        eprintln!("tpt-browser: failed to save download state: {err}");
+                        self.state_dirty = true;
+                    }
+                }
             }
         }
     }
@@ -2561,7 +3043,11 @@ impl BrowserController {
         }
         let path = Path::new(&entry.path);
         if path.is_file() {
-            shell_open_path(path);
+            if is_dangerous_executable_path(path) {
+                reveal_file_in_explorer(path);
+            } else {
+                shell_open_path(path);
+            }
         }
     }
 
@@ -2692,7 +3178,26 @@ impl BrowserController {
             return;
         }
         let tabs: Vec<_> = self.tabs.tabs().to_vec();
-        self.mutate_persistent_state(false, |st| st.set_saved_tabs(&tabs));
+        let active_id = self.tabs.active_tab_id();
+        let groups: Vec<SavedTabGroup> = self
+            .tabs
+            .groups()
+            .iter()
+            .map(|g| SavedTabGroup {
+                id: g.id,
+                name: g.name.clone(),
+                color: g.color.clone(),
+                collapsed: g.collapsed,
+            })
+            .collect();
+        self.mutate_persistent_state(false, |st| {
+            let tabs_changed = st.set_saved_tabs(&tabs, active_id);
+            let groups_changed = st.saved_tab_groups != groups;
+            if groups_changed {
+                st.saved_tab_groups = groups;
+            }
+            tabs_changed || groups_changed
+        });
     }
 
     fn prepare_exit(
@@ -2701,7 +3206,17 @@ impl BrowserController {
         save_session_tabs: bool,
         is_last_normal_window: bool,
     ) {
+        self.fullscreen_watch_active.store(false, Ordering::Release);
+        self.tab_hover_watch_active.store(false, Ordering::Release);
+        self.cancel_pending_tab_settle();
+        self.fullscreen_exit_popup = None;
+        self.hide_tab_hover_popup();
+        cancel_pending_page_context_menu();
+        self.last_page_context_menu = None;
         if self.is_incognito {
+            if let Err(err) = BrowserState::flush_async_saves() {
+                eprintln!("tpt-browser: failed to flush state on exit: {err}");
+            }
             return;
         }
         if save_session_tabs {
@@ -2719,6 +3234,9 @@ impl BrowserController {
             delete_all_webview_cookies(&self.chrome_webview);
         }
         self.flush_dirty_state();
+        if let Err(err) = BrowserState::flush_async_saves() {
+            eprintln!("tpt-browser: failed to flush state on exit: {err}");
+        }
     }
 
     fn toggle_shield_for_active_site(&mut self) {
@@ -2747,6 +3265,7 @@ impl BrowserController {
         self.spawn_or_rebuild_tab_webview(active_id);
         self.update_visibility_and_bounds();
         self.sync_ui();
+        self.refresh_open_app_menu();
     }
 
     fn toggle_yt_nonstop(&mut self) {
@@ -2769,6 +3288,7 @@ impl BrowserController {
             self.update_visibility_and_bounds();
         }
         self.sync_ui();
+        self.refresh_open_app_menu();
     }
 
     fn toggle_bookmark_for_active_site(&mut self) {
@@ -2786,582 +3306,111 @@ impl BrowserController {
         }
     }
 
-    fn sync_visual_search_header(&self) {
-        let Some(panel) = &self.visual_search_panel else {
-            return;
-        };
-        if !panel.header_ready {
-            return;
-        }
-        let can_open_in_tab = panel
-            .current_url
-            .as_deref()
-            .is_some_and(is_http_or_https);
-        let payload = serde_json::json!({
-            "is_incognito": self.is_incognito,
-            "provider": self.active_visual_search_provider(),
-            "can_go_back": panel.can_go_back,
-            "can_open_in_tab": can_open_in_tab,
-            "wide": panel.wide,
-            "loading": panel.loading,
-        });
-        let Ok(raw_json) = serde_json::to_string(&payload) else {
-            return;
-        };
-        let escaped = Self::escape_script_json(&raw_json);
-        let js = format!(
-            "window.__veloSetVisualSearchHeader && window.__veloSetVisualSearchHeader({escaped});"
-        );
-        let _ = panel.header_webview.evaluate_script(&js);
-    }
-
-    fn cancel_visual_search_overlay(&mut self) {
-        if self.visual_search_overlay.take().is_some() {
-            self.update_visibility_and_bounds();
-            self.focus_active_content();
-        }
-    }
-
-    fn start_visual_search_capture(&mut self) {
-        self.hide_all_popups();
-        if self.visual_search_overlay.is_some() {
-            self.cancel_visual_search_overlay();
-            return;
-        }
-        let active_id = self.tabs.active_tab_id();
-        let is_internal = self
-            .tabs
-            .active_tab()
-            .is_none_or(|t| is_internal_url(&t.url));
-        if is_internal {
-            self.ensure_visual_search_panel(true);
-            return;
-        }
-        if let Some(tw) = self.content_webviews.get(&active_id) {
-            capture_webview_viewport_jpeg(&tw.webview, self.window.id(), active_id, self.proxy.clone());
-        } else {
-            self.ensure_visual_search_panel(true);
-        }
-    }
-
-    fn show_visual_search_overlay(&mut self, tab_id: u64, jpeg_bytes: Vec<u8>) {
-        if tab_id != self.tabs.active_tab_id()
-            || self.is_fullscreen
-            || self.window.is_minimized()
-            || jpeg_bytes.is_empty()
-        {
-            return;
-        }
-        let show_bookmarks = self.show_bookmarks_bar();
-        let (content_px, _) = compute_split_content_and_panel_rects_px(
-            &self.window,
-            self.is_fullscreen,
-            show_bookmarks,
-            self.visual_search_panel.is_some(),
-            self.visual_search_panel.as_ref().is_some_and(|p| p.wide),
-        );
-        let window_id = self.window.id();
-        let overlay_proxy = self.proxy.clone();
-        let allow_overlay_html = Arc::new(AtomicBool::new(true));
-        let Ok(wv) = Self::new_webview_builder(&mut self.web_context, self.is_incognito)
-            .with_bounds(physical_rect(
-                content_px.0,
-                content_px.1,
-                content_px.2,
-                content_px.3,
-            ))
-            .with_background_color(DARK_BG)
-            .with_additional_browser_args(BROWSER_ARGS)
-            .with_html(VISUAL_SEARCH_OVERLAY_HTML)
-            .with_devtools(false)
-            .with_visible(false)
-            .with_navigation_handler(move |url| {
-                let u = url.trim();
-                if u.eq_ignore_ascii_case("about:blank") {
-                    return true;
-                }
-                u.starts_with("data:text/html") && allow_overlay_html.swap(false, Ordering::SeqCst)
-            })
-            .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
-            .with_ipc_handler(move |req| {
-                let _ = overlay_proxy.send_event(UserEvent::Window {
-                    window_id,
-                    kind: WindowEventKind::VisualSearchOverlayIpcMessage {
-                        raw: req.body().clone(),
-                    },
-                });
-            })
-            .build_as_child(&self.window)
-        else {
-            return;
-        };
-
-        harden_chrome_webview(&wv);
-        install_native_shortcuts(&wv, window_id, self.proxy.clone());
-        install_focus_tracker(&wv, Arc::clone(&self.last_focus_was_chrome), false);
-
-        let data_url = format!("data:image/jpeg;base64,{}", encode_base64(&jpeg_bytes));
-        self.visual_search_overlay = Some(VisualSearchOverlay {
-            webview: wv,
-            ready: false,
-            pending_data_url: Some(data_url),
-            visible: Cell::new(Some(false)),
-            bounds_px: Cell::new(Some(content_px)),
-        });
-    }
-
-    fn ensure_visual_search_panel(&mut self, load_empty_page: bool) {
-        if self.visual_search_panel.is_some() {
-            return;
-        }
-        let show_bookmarks = self.show_bookmarks_bar();
-        let (_, Some((header_px, results_px))) = compute_split_content_and_panel_rects_px(
-            &self.window,
-            false,
-            show_bookmarks,
-            true,
-            false,
-        ) else {
-            return;
-        };
-
-        let window_id = self.window.id();
-        let header_proxy = self.proxy.clone();
-        let allow_header_html = Arc::new(AtomicBool::new(true));
-        let initially_visible = !self.is_fullscreen && !self.window.is_minimized();
-        let Ok(header_webview) = Self::new_webview_builder(&mut self.web_context, self.is_incognito)
-            .with_bounds(physical_rect(
-                header_px.0,
-                header_px.1,
-                header_px.2,
-                header_px.3,
-            ))
-            .with_background_color(POPUP_BG)
-            .with_additional_browser_args(BROWSER_ARGS)
-            .with_html(VISUAL_SEARCH_PANEL_HTML)
-            .with_devtools(false)
-            .with_visible(initially_visible)
-            .with_navigation_handler(move |url| {
-                let u = url.trim();
-                if u.eq_ignore_ascii_case("about:blank") {
-                    return true;
-                }
-                u.starts_with("data:text/html") && allow_header_html.swap(false, Ordering::SeqCst)
-            })
-            .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
-            .with_ipc_handler(move |req| {
-                let _ = header_proxy.send_event(UserEvent::Window {
-                    window_id,
-                    kind: WindowEventKind::VisualSearchPanelIpcMessage {
-                        raw: req.body().clone(),
-                    },
-                });
-            })
-            .build_as_child(&self.window)
-        else {
-            return;
-        };
-        harden_chrome_webview(&header_webview);
-        install_native_shortcuts(&header_webview, window_id, self.proxy.clone());
-        install_focus_tracker(&header_webview, Arc::clone(&self.last_focus_was_chrome), false);
-
-        let results_proxy = self.proxy.clone();
-        let load_proxy = self.proxy.clone();
-        let nav_proxy = self.proxy.clone();
-        let popup_proxy = self.proxy.clone();
-        let nav_shield = Arc::clone(&self.shield);
-        let popup_shield = Arc::clone(&self.shield);
-        let nav_state = Arc::clone(&self.state);
-        let popup_state = Arc::clone(&self.state);
-        let nav_incognito_shield = self.incognito_disabled_shield.clone();
-        let popup_incognito_shield = self.incognito_disabled_shield.clone();
-        let live_panel_host: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
-        let nav_live_host = Arc::clone(&live_panel_host);
-        let popup_live_host = Arc::clone(&live_panel_host);
-        let allow_empty_html = Arc::new(AtomicBool::new(load_empty_page));
-        let init_script = FingerprintGuard::build_init_script(self.session_seed);
-
-        let mut results_builder = Self::new_webview_builder(&mut self.web_context, self.is_incognito)
-            .with_bounds(physical_rect(
-                results_px.0,
-                results_px.1,
-                results_px.2,
-                results_px.3,
-            ))
-            .with_background_color(DARK_BG)
-            .with_additional_browser_args(BROWSER_ARGS)
-            .with_devtools(true)
-            .with_visible(initially_visible)
-            .with_initialization_script_for_main_only(&init_script, false)
-            .with_ipc_handler(move |req| {
-                let _ = results_proxy.send_event(UserEvent::Window {
-                    window_id,
-                    kind: WindowEventKind::VisualSearchEmptyIpcMessage {
-                        raw: req.body().clone(),
-                    },
-                });
-            })
-            .with_on_page_load_handler(move |event, _url| {
-                let loading = matches!(event, PageLoadEvent::Started);
-                let _ = load_proxy.send_event(UserEvent::Window {
-                    window_id,
-                    kind: WindowEventKind::VisualSearchPanelLoadChanged { loading },
-                });
-            })
-            .with_navigation_handler(move |nav_url| {
-                let trimmed = nav_url.trim();
-                if trimmed.eq_ignore_ascii_case("about:blank") || trimmed.starts_with("blob:") {
-                    return true;
-                }
-                if trimmed.starts_with("data:text/html")
-                    && allow_empty_html.swap(false, Ordering::SeqCst)
-                {
-                    return true;
-                }
-                if !is_http_or_https(trimmed) {
-                    return false;
-                }
-                let current_host = nav_live_host.lock().ok().and_then(|g| g.clone());
-                let blocked = with_disabled_shield_hosts(
-                    &nav_state,
-                    nav_incognito_shield.as_ref(),
-                    |disabled| {
-                        nav_shield.should_block_navigation(
-                            trimmed,
-                            current_host.as_deref(),
-                            disabled,
-                        )
-                    },
-                )
-                .unwrap_or(false);
-                if blocked {
-                    let _ = nav_proxy.send_event(UserEvent::Window {
-                        window_id,
-                        kind: WindowEventKind::AdBlocked { tab_id: 0 },
-                    });
-                    return false;
-                }
-                if let Ok(mut guard) = nav_live_host.lock() {
-                    *guard = extract_host(trimmed);
-                }
-                true
-            })
-            .with_new_window_req_handler(move |popup_url: String, features| {
-                let trimmed = popup_url.trim();
-                if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("about:blank") {
-                    return NewWindowResponse::Deny;
-                }
-                if !is_http_or_https(trimmed) {
-                    return NewWindowResponse::Deny;
-                }
-                let current_host = popup_live_host.lock().ok().and_then(|g| g.clone());
-                let blocked = with_disabled_shield_hosts(
-                    &popup_state,
-                    popup_incognito_shield.as_ref(),
-                    |disabled| {
-                        popup_shield.should_block_navigation(
-                            trimmed,
-                            current_host.as_deref(),
-                            disabled,
-                        )
-                    },
-                )
-                .unwrap_or(false);
-                if blocked {
-                    let _ = popup_proxy.send_event(UserEvent::Window {
-                        window_id,
-                        kind: WindowEventKind::AdBlocked { tab_id: 0 },
-                    });
-                    return NewWindowResponse::Deny;
-                }
-                let has_explicit_size = features.size.is_some() || features.position.is_some();
-                if ShieldEngine::should_allow_native_popup(
-                    trimmed,
-                    current_host.as_deref(),
-                    has_explicit_size,
-                ) {
-                    return NewWindowResponse::Allow;
-                }
-                let is_auth = ShieldEngine::is_auth_exempt_host(current_host.as_deref())
-                    || ShieldEngine::is_auth_exempt_host(extract_host(trimmed).as_deref());
-                let target = if is_auth {
-                    trimmed.to_string()
-                } else {
-                    clean_tracking_url(trimmed)
-                };
-                if is_http_or_https(&target) {
-                    let _ = popup_proxy.send_event(UserEvent::Window {
-                        window_id,
-                        kind: WindowEventKind::OpenVisualSearchResultTab { url: target },
-                    });
-                }
-                NewWindowResponse::Deny
-            });
-
-        if let Some(ua) = cached_user_agent() {
-            results_builder = results_builder.with_user_agent(ua);
-        }
-        if load_empty_page {
-            results_builder = results_builder.with_html(VISUAL_SEARCH_EMPTY_HTML);
-        }
-
-        let Ok(results_webview) = results_builder.build_as_child(&self.window) else {
-            return;
-        };
-
-        install_side_panel_history_listener(&results_webview, window_id, self.proxy.clone());
-        install_native_adblocker(
-            &results_webview,
-            window_id,
-            0,
-            Arc::clone(&self.shield),
-            Arc::clone(&self.state),
-            self.incognito_disabled_shield.clone(),
-            Arc::clone(&live_panel_host),
-            self.proxy.clone(),
-        );
-        install_native_shortcuts(&results_webview, window_id, self.proxy.clone());
-        install_focus_tracker(&results_webview, Arc::clone(&self.last_focus_was_chrome), false);
-
-        self.visual_search_panel = Some(VisualSearchPanel {
-            header_webview,
-            results_webview,
-            alive: Arc::new(AtomicBool::new(true)),
-            header_ready: false,
-            wide: false,
-            loading: false,
-            can_go_back: false,
-            current_url: None,
-            showing_empty_page: load_empty_page,
-            cdp_configured: false,
-            last_query: None,
-            header_visible: Cell::new(Some(initially_visible)),
-            results_visible: Cell::new(Some(initially_visible)),
-            header_bounds_px: Cell::new(Some(header_px)),
-            results_bounds_px: Cell::new(Some(results_px)),
-        });
-
-        self.update_visibility_and_bounds();
-        self.sync_visual_search_header();
-        self.sync_chrome_ui();
-    }
-
-    fn run_visual_search_query(&mut self, query: VisualSearchQuery) {
-        self.visual_search_overlay = None;
-        let now_ms = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_millis() as u64)
-            .unwrap_or(1);
-        let provider = self.active_visual_search_provider();
-        let Some(request) = build_visual_search_request(provider, &query, now_ms) else {
-            return;
-        };
-
-        self.ensure_visual_search_panel(false);
-        if let Some(panel) = &mut self.visual_search_panel {
-            panel.last_query = Some(query);
-            panel.showing_empty_page = false;
-            panel.loading = true;
-            let apply_cdp = !panel.cdp_configured;
-            panel.cdp_configured = true;
-            navigate_webview_visual_search(
-                &panel.results_webview,
-                request,
-                Arc::clone(&panel.alive),
-                apply_cdp,
-            );
-        }
-        self.update_visibility_and_bounds();
-        self.sync_visual_search_header();
-        self.sync_chrome_ui();
-    }
-
-    fn pick_visual_search_file(&mut self) {
-        use std::io::Read;
-
-        self.cancel_visual_search_overlay();
-        let Some(path) = pick_image_file_dialog() else {
-            return;
-        };
-        if let Ok(meta) = std::fs::metadata(&path) {
-            if meta.len() == 0 || meta.len() > MAX_VISUAL_SEARCH_IMAGE_BYTES as u64 {
-                return;
-            }
-        }
-        let Ok(file) = std::fs::File::open(&path) else {
-            return;
-        };
-        let mut bytes = Vec::new();
-        if file
-            .take(MAX_VISUAL_SEARCH_IMAGE_BYTES as u64 + 1)
-            .read_to_end(&mut bytes)
-            .is_err()
-        {
-            return;
-        }
-        if bytes.is_empty() || bytes.len() > MAX_VISUAL_SEARCH_IMAGE_BYTES {
-            return;
-        }
-        let Some((mime, default_name)) = detect_image_mime_from_bytes(&bytes) else {
-            return;
-        };
-        let filename = path
-            .file_name()
-            .and_then(|s| s.to_str())
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or(default_name)
-            .to_string();
-        self.run_visual_search_query(VisualSearchQuery::ImageBytes {
-            bytes,
-            mime: mime.to_string(),
-            filename,
-        });
-    }
-
-    fn close_visual_search_panel(&mut self) {
-        if self.visual_search_panel.take().is_some() {
-            self.update_visibility_and_bounds();
-            self.sync_chrome_ui();
-            self.focus_active_content();
-        }
-    }
-
-    fn set_visual_search_provider(&mut self, provider: VisualSearchProvider) {
-        let changed = if let Some(incog) = &self.incognito_visual_search_provider {
-            incog
-                .write()
-                .map(|mut g| {
-                    if *g == provider {
-                        false
-                    } else {
-                        *g = provider;
-                        true
-                    }
-                })
-                .unwrap_or(false)
-        } else {
-            self.mutate_persistent_state(true, |st| st.set_visual_search_provider(provider))
-        };
-        if changed {
-            self.sync_visual_search_header();
-            self.sync_ui();
-            if let Some(q) = self
-                .visual_search_panel
-                .as_ref()
-                .and_then(|p| p.last_query.clone())
-            {
-                self.run_visual_search_query(q);
-            }
-        }
-    }
-
-    fn set_visual_search_hover_enabled(&mut self, enabled: bool) {
-        let changed = if self.is_incognito {
-            if self.incognito_visual_search_hover_enabled == enabled {
-                false
-            } else {
-                self.incognito_visual_search_hover_enabled = enabled;
-                true
-            }
-        } else {
-            self.mutate_persistent_state(true, |st| st.set_visual_search_hover_enabled(enabled))
-        };
-        if changed {
-            let active_id = self.tabs.active_tab_id();
-            if self
-                .tabs
-                .active_tab()
-                .is_some_and(|t| !is_internal_url(&t.url))
-            {
-                self.spawn_or_rebuild_tab_webview(active_id);
-                self.update_visibility_and_bounds();
-            }
-            self.sync_ui();
-        }
-    }
-
-    fn handle_visual_search_panel_ipc(
-        &mut self,
-        raw: &str,
-        event_loop_target: &EventLoopWindowTarget<UserEvent>,
-    ) {
-        let Some(cmd) = parse_ipc_command(raw) else {
-            return;
-        };
-        if !is_visual_search_panel_ipc_command_allowed(&cmd) {
-            return;
-        }
-        self.dispatch_ipc_command(None, cmd, event_loop_target);
-    }
-
-    fn handle_visual_search_overlay_ipc(&mut self, raw: &str, from_empty_panel: bool) {
-        if from_empty_panel
-            && !self
-                .visual_search_panel
-                .as_ref()
-                .is_some_and(|p| p.showing_empty_page)
-        {
-            return;
-        }
-        let Some(cmd) = parse_visual_search_overlay_ipc(raw) else {
-            return;
-        };
-        match cmd {
-            VisualSearchOverlayCommand::Ready => {
-                if !from_empty_panel {
-                    let js_opt = self.visual_search_overlay.as_mut().and_then(|overlay| {
-                        overlay.ready = true;
-                        let data_url = overlay.pending_data_url.take()?;
-                        let json = serde_json::to_string(&data_url).ok()?;
-                        let escaped = Self::escape_script_json(&json);
-                        Some(format!(
-                            "window.__veloSetCapture && window.__veloSetCapture({escaped});"
-                        ))
-                    });
-                    if let (Some(js), Some(overlay)) = (js_opt, &self.visual_search_overlay) {
-                        let _ = overlay.webview.evaluate_script(&js);
-                    }
-                    self.update_visibility_and_bounds();
-                    if let Some(overlay) = &self.visual_search_overlay {
-                        focus_webview_if_needed(&overlay.webview);
-                    }
-                }
-            }
-            VisualSearchOverlayCommand::Cancel => {
-                if !from_empty_panel {
-                    self.cancel_visual_search_overlay();
-                }
-            }
-            VisualSearchOverlayCommand::PickFile => {
-                self.pick_visual_search_file();
-            }
-            VisualSearchOverlayCommand::SubmitCrop { data_url } => {
-                if let Some((bytes, mime, filename)) =
-                    parse_image_data_url(&data_url, MAX_VISUAL_SEARCH_IMAGE_BYTES)
-                {
-                    self.run_visual_search_query(VisualSearchQuery::ImageBytes {
-                        bytes,
-                        mime,
-                        filename,
-                    });
-                } else if !from_empty_panel {
-                    self.cancel_visual_search_overlay();
-                }
-            }
-            VisualSearchOverlayCommand::SubmitUrl { url } => {
-                let trimmed = url.trim().to_string();
-                if is_http_or_https(&trimmed) {
-                    self.run_visual_search_query(VisualSearchQuery::ImageUrl(trimmed));
-                }
-            }
-        }
-    }
-
     fn eval_on_active(&self, js: &str) {
         let active_id = self.tabs.active_tab_id();
         if let Some(tw) = self.content_webviews.get(&active_id) {
             let _ = tw.webview.evaluate_script(js);
         }
+    }
+
+    fn push_find_result_to_chrome(&self, active_match: u32, match_count: u32, has_query: bool) {
+        let js = format!(
+            "window.__veloUpdateFindResult && window.__veloUpdateFindResult({active_match}, {match_count}, {has_query});"
+        );
+        let _ = self.chrome_webview.evaluate_script(&js);
+    }
+
+    fn stop_find_session(&mut self, also_stop_active_tab: bool) {
+        let prev_tab_id = self.find_session.take().map(|s| s.tab_id);
+        let mut cleared_active = false;
+        if let Some(tid) = prev_tab_id {
+            if let Some(tw) = self.content_webviews.get(&tid) {
+                stop_webview_find(&tw.webview);
+            }
+            cleared_active = tid == self.tabs.active_tab_id();
+        }
+        if also_stop_active_tab && !cleared_active {
+            let active_id = self.tabs.active_tab_id();
+            if let Some(tw) = self.content_webviews.get(&active_id) {
+                stop_webview_find(&tw.webview);
+            }
+        }
+    }
+
+    fn close_find_bar(&mut self, focus_content: bool) {
+        if !self.find_bar_open && self.find_session.is_none() {
+            return;
+        }
+        self.find_bar_open = false;
+        self.stop_find_session(true);
+        let _ = self
+            .chrome_webview
+            .evaluate_script("window.__veloCloseFind && window.__veloCloseFind();");
+        if focus_content {
+            self.focus_active_content();
+        }
+    }
+
+    fn handle_find_in_page(&mut self, query: String, forward: bool, step: bool, close: bool) {
+        if close {
+            self.find_bar_open = false;
+            self.stop_find_session(true);
+            self.push_find_result_to_chrome(0, 0, false);
+            self.focus_active_content();
+            return;
+        }
+
+        self.find_bar_open = true;
+        self.find_query = query.clone();
+        if query.is_empty() {
+            self.stop_find_session(true);
+            self.push_find_result_to_chrome(0, 0, false);
+            return;
+        }
+
+        let active_id = self.tabs.active_tab_id();
+        if self
+            .find_session
+            .as_ref()
+            .is_some_and(|s| s.tab_id != active_id)
+        {
+            self.stop_find_session(false);
+        }
+
+        let same_session = self
+            .find_session
+            .as_ref()
+            .is_some_and(|s| s.tab_id == active_id && s.query == query);
+        let Some(tw) = self.content_webviews.get(&active_id) else {
+            self.push_find_result_to_chrome(0, 0, true);
+            return;
+        };
+
+        self.find_seq = self.find_seq.wrapping_add(1);
+        let seq = self.find_seq;
+        if same_session {
+            if let Some(session) = self.find_session.as_mut() {
+                session.seq = seq;
+            }
+        } else {
+            self.find_session = Some(ActiveFindSession {
+                tab_id: active_id,
+                query: query.clone(),
+                seq,
+                active_match: 0,
+                match_count: 0,
+            });
+        }
+        let step_existing = step && same_session;
+        run_webview_find(
+            &tw.webview,
+            &query,
+            forward,
+            step_existing,
+            seq,
+            tw.route.clone(),
+            self.proxy.clone(),
+        );
     }
 
     fn clear_browsing_data(&mut self) {
@@ -3379,7 +3428,7 @@ impl BrowserController {
         } else if self
             .tabs
             .active_tab()
-            .is_some_and(|tab| tab.url.eq_ignore_ascii_case(SETTINGS_URL))
+            .is_some_and(|tab| is_history_or_settings_url(&tab.url))
         {
             self.sync_internal_ui();
         }
@@ -3389,6 +3438,9 @@ impl BrowserController {
     fn refresh_settings_data(&self) {
         fetch_webview_cookies(&self.chrome_webview, self.window.id(), self.proxy.clone());
         fetch_webview_profile_permissions(&self.chrome_webview, self.window.id(), self.proxy.clone());
+        if !self.is_incognito {
+            fetch_webview_extensions(&self.chrome_webview, self.window.id(), self.proxy.clone());
+        }
     }
 
     fn set_site_permission(
@@ -3425,6 +3477,100 @@ impl BrowserController {
         if changed {
             self.sync_internal_ui();
             self.sync_settings_popup(false);
+        }
+    }
+
+    fn effective_permission_for(&self, origin: &str, kind: SitePermissionKind) -> PermissionDecision {
+        if let (Some(rules_lock), Some(defs_lock)) = (
+            &self.incognito_permissions,
+            &self.incognito_default_permissions,
+        ) {
+            let rules = rules_lock.read().ok();
+            let defs = defs_lock.read().ok();
+            match (rules, defs) {
+                (Some(r), Some(d)) => BrowserState::effective_permission_in(&r, &d, origin, kind),
+                _ => PermissionDecision::Ask,
+            }
+        } else {
+            self.state
+                .read()
+                .map(|s| s.effective_permission(origin, kind))
+                .unwrap_or(PermissionDecision::Ask)
+        }
+    }
+
+    fn record_observed_permission(&mut self, origin: String, kind: SitePermissionKind) {
+        let now_unix = BrowserState::now_unix();
+        if let Some(existing) = self
+            .observed_permissions
+            .iter_mut()
+            .find(|obs| obs.origin == origin && obs.kind == kind)
+        {
+            existing.last_seen_unix = now_unix;
+        } else {
+            self.observed_permissions.insert(
+                0,
+                ObservedPermissionSite {
+                    origin,
+                    kind,
+                    last_seen_unix: now_unix,
+                },
+            );
+            self.observed_permissions.truncate(64);
+        }
+        fetch_webview_profile_permissions(
+            &self.chrome_webview,
+            self.window.id(),
+            self.proxy.clone(),
+        );
+        self.sync_internal_ui();
+        self.sync_settings_popup(false);
+    }
+
+    fn show_next_permission_prompt(&mut self, target_loop: &EventLoopWindowTarget<UserEvent>) {
+        if self.active_permission_prompt.is_some() {
+            return;
+        }
+        while let Some(next) = self.pending_permission_prompts.pop_front() {
+            if self.tabs.get_tab(next.tab_id).is_none() {
+                complete_pending_permission_request(next.request_id, false, false);
+                continue;
+            }
+            let effective = self.effective_permission_for(&next.origin, next.kind);
+            if effective != PermissionDecision::Ask {
+                complete_pending_permission_request(
+                    next.request_id,
+                    effective == PermissionDecision::Allow,
+                    false,
+                );
+                continue;
+            }
+            let show_bookmarks = self.show_bookmarks_bar();
+            let (vert_tabs, vert_collapsed) = self
+                .state
+                .read()
+                .map(|s| (s.vertical_tabs, s.vertical_tabs_collapsed))
+                .unwrap_or((false, false));
+            let content_px = compute_content_rect_px(
+                &self.window,
+                self.is_fullscreen,
+                show_bookmarks,
+                vert_tabs,
+                vert_collapsed,
+            );
+            let scale = self.window.scale_factor().max(0.5);
+            let anchor_x = (content_px.0 as f64) / scale + 14.0;
+            let anchor_y = (content_px.1 as f64) / scale + 6.0;
+            self.active_permission_prompt = Some(next);
+            self.show_bookmark_popup(
+                target_loop,
+                "permission_prompt",
+                None,
+                None,
+                anchor_x,
+                anchor_y,
+            );
+            break;
         }
     }
 
@@ -3506,7 +3652,31 @@ impl BrowserController {
             if let Some(tw) = self.content_webviews.get(&active_id) {
                 let _ = tw.webview.zoom(zoom);
             }
+            if !self.is_incognito {
+                if let Some(host) = self
+                    .tabs
+                    .get_tab(active_id)
+                    .filter(|t| is_http_or_https(&t.url))
+                    .and_then(|t| extract_host(&t.url))
+                {
+                    let key = host.to_ascii_lowercase();
+                    let pct = (zoom * 100.0).round() as u16;
+                    self.mutate_persistent_state(true, |st| {
+                        if action == "zoom_reset" || pct == st.default_zoom_percent {
+                            st.per_site_zoom.remove(&key).is_some()
+                        } else {
+                            if st.per_site_zoom.len() >= 500 && !st.per_site_zoom.contains_key(&key) {
+                                if let Some(first_key) = st.per_site_zoom.keys().next().cloned() {
+                                    st.per_site_zoom.remove(&first_key);
+                                }
+                            }
+                            st.per_site_zoom.insert(key.clone(), pct) != Some(pct)
+                        }
+                    });
+                }
+            }
             self.sync_ui();
+            self.refresh_open_app_menu();
         }
     }
 
@@ -3528,9 +3698,10 @@ impl BrowserController {
             .filter(|t| !t.pinned && !t.hibernated && t.url.eq_ignore_ascii_case(NEWTAB_URL))
             .map(|t| t.id)
             .collect();
+        let new_tab_url = self.default_new_tab_url();
         let new_id = match after_tab_id {
-            Some(after_id) => self.tabs.new_tab_after(after_id, NEWTAB_URL),
-            None => self.tabs.new_tab(NEWTAB_URL),
+            Some(after_id) => self.tabs.new_tab_after(after_id, &new_tab_url),
+            None => self.tabs.new_tab(&new_tab_url),
         };
         if rapid {
             for id in bg_newtabs {
@@ -3541,11 +3712,11 @@ impl BrowserController {
             self.deferred_newtab_focus_address =
                 self.deferred_newtab_focus_address || !was_on_newtab;
             self.deferred_focus_content = false;
+            self.schedule_tab_settle();
             self.update_visibility_and_bounds();
             focus_webview_if_needed(&self.chrome_webview);
             self.persist_session_tabs();
             self.sync_ui();
-            self.schedule_tab_settle();
             return;
         }
         self.cancel_pending_tab_settle();
@@ -3581,12 +3752,13 @@ impl BrowserController {
                     self.last_tab_churn_at = Some(Instant::now());
                     let new_id = self.tabs.new_tab(&url);
                     if rapid {
+                        self.tabs.set_loading(new_id, false);
                         self.deferred_newtab_focus_address = false;
                         self.deferred_focus_content = true;
+                        self.schedule_tab_settle();
                         self.update_visibility_and_bounds();
                         self.persist_session_tabs();
                         self.sync_ui();
-                        self.schedule_tab_settle();
                     } else {
                         self.cancel_pending_tab_settle();
                         self.spawn_or_rebuild_tab_webview(new_id);
@@ -3620,10 +3792,23 @@ impl BrowserController {
                     .evaluate_script("window.__veloFocusAddress && window.__veloFocusAddress();");
             }
             "find_in_page" => {
+                self.find_bar_open = true;
                 focus_webview_if_needed(&self.chrome_webview);
                 let _ = self
                     .chrome_webview
-                    .evaluate_script("window.__veloToggleFind && window.__veloToggleFind();");
+                    .evaluate_script("window.__veloOpenFind && window.__veloOpenFind();");
+            }
+            "find_next" | "find_prev" => {
+                let forward = action == "find_next";
+                if self.find_bar_open && !self.find_query.is_empty() {
+                    self.handle_find_in_page(self.find_query.clone(), forward, true, false);
+                } else {
+                    self.find_bar_open = true;
+                    focus_webview_if_needed(&self.chrome_webview);
+                    let js =
+                        format!("window.__veloFindStep && window.__veloFindStep({forward});");
+                    let _ = self.chrome_webview.evaluate_script(&js);
+                }
             }
             "toggle_devtools" => {
                 let active_id = self.tabs.active_tab_id();
@@ -3636,11 +3821,15 @@ impl BrowserController {
                 }
             }
             "zoom_in" | "zoom_out" | "zoom_reset" => self.apply_zoom_action(action),
-            "reload" => {
+            "reload" | "hard_reload" => {
                 let active_id = self.tabs.active_tab_id();
                 if let Some(tab) = self.tabs.active_tab() {
                     if is_internal_url(&tab.url) {
                         self.sync_ui();
+                    } else if action == "hard_reload" {
+                        self.eval_on_active(
+                            "fetch(window.location.href, { cache: 'reload', credentials: 'include' }).catch(() => {}).finally(() => window.location.reload());",
+                        );
                     } else {
                         self.eval_on_active("window.location.reload();");
                     }
@@ -3648,7 +3837,29 @@ impl BrowserController {
                     self.spawn_or_rebuild_tab_webview(active_id);
                 }
             }
+            "go_home" => {
+                let active_id = self.tabs.active_tab_id();
+                let home = self
+                    .state
+                    .read()
+                    .ok()
+                    .and_then(|st| st.homepage_url.clone())
+                    .unwrap_or_else(|| NEWTAB_URL.to_string());
+                self.navigate_tab(active_id, &home);
+            }
             "toggle_bookmark" => self.toggle_bookmark_for_active_site(),
+            "bookmark_all_tabs" => {
+                let pages: Vec<(String, String, Option<String>)> = self
+                    .tabs
+                    .tabs()
+                    .iter()
+                    .map(|t| (t.title.clone(), t.url.clone(), t.favicon_data_url.clone()))
+                    .collect();
+                if self.mutate_bookmarks_state(|st| st.add_open_pages_folder("Saved tabs", &pages))
+                {
+                    self.notify_bookmarks_changed();
+                }
+            }
             "toggle_bookmarks_bar" => {
                 if self.mutate_bookmarks_state(|st| {
                     let _ = st.toggle_bookmark_bar_visibility();
@@ -3657,14 +3868,89 @@ impl BrowserController {
                     self.notify_bookmarks_changed();
                 }
             }
-            "open_history" => self.open_internal_page(HISTORY_URL),
+            "print_page" => {
+                self.hide_all_popups();
+                let active_id = self.tabs.active_tab_id();
+                if let Some(tw) = self.content_webviews.get(&active_id) {
+                    trigger_webview_print(&tw.webview);
+                }
+            }
+            "save_page_as" => {
+                self.hide_all_popups();
+                let active_id = self.tabs.active_tab_id();
+                let is_internal = self
+                    .tabs
+                    .active_tab()
+                    .is_some_and(|t| is_internal_url(&t.url));
+                if !is_internal {
+                    if let Some(tw) = self.content_webviews.get(&active_id) {
+                        trigger_webview_save_as(&tw.webview);
+                    }
+                }
+            }
+            "take_screenshot" => {
+                self.hide_all_popups();
+                let active_id = self.tabs.active_tab_id();
+                let page_url = self
+                    .tabs
+                    .active_tab()
+                    .map(|t| t.url.clone())
+                    .unwrap_or_else(|| NEWTAB_URL.to_string());
+                let custom_dir = self
+                    .state
+                    .read()
+                    .ok()
+                    .and_then(|st| st.download_dir.clone());
+                if let Some(tw) = self.content_webviews.get(&active_id) {
+                    capture_webview_screenshot(
+                        &tw.webview,
+                        self.window.id(),
+                        page_url,
+                        custom_dir,
+                        self.proxy.clone(),
+                    );
+                }
+            }
+            "view_source" => {
+                if let Some(url) = self.tabs.active_tab().map(|t| t.url.clone()) {
+                    if is_http_or_https(&url) {
+                        let vs_url = format!("view-source:{url}");
+                        self.open_url_in_new_tab(&vs_url);
+                    }
+                }
+            }
+            "open_history" => {
+                self.history_initial_tab = Some("history".to_string());
+                self.history_tab_seq = self.history_tab_seq.wrapping_add(1);
+                self.settings_filter_site = None;
+                self.open_internal_page(HISTORY_URL);
+                self.sync_internal_ui();
+            }
             "open_downloads" => self.open_internal_page(DOWNLOADS_URL),
-            "print_page" => self.print_active_page(),
-            "visual_search" => self.start_visual_search_capture(),
-            "clear_browsing_data" => self.clear_browsing_data(),
+            "open_bookmarks" => self.open_internal_page(BOOKMARKS_URL),
+            "clear_browsing_data" => {
+                self.history_initial_tab = Some("cookies".to_string());
+                self.history_tab_seq = self.history_tab_seq.wrapping_add(1);
+                self.settings_filter_site = None;
+                self.open_internal_page(HISTORY_URL);
+                self.sync_internal_ui();
+            }
             "sleep_background" => self.sleep_background_tabs(),
+            "toggle_reader_mode" => self.toggle_reader_mode(),
             "toggle_fullscreen" => self.set_fullscreen(!self.is_fullscreen),
-            "exit_fullscreen" => self.set_fullscreen(false),
+            "exit_fullscreen" => {
+                if self.html_fullscreen {
+                    let active_id = self.tabs.active_tab_id();
+                    if let Some(tw) = self.content_webviews.get(&active_id) {
+                        let _ = tw.webview.evaluate_script(
+                            "if (document.fullscreenElement) { document.exitFullscreen().catch(() => {}); }",
+                        );
+                    }
+                    self.set_html_fullscreen(false);
+                } else if self.find_bar_open {
+                    self.close_find_bar(true);
+                }
+            }
             "back" => self.navigate_back_or_forward(HistoryTraversalDirection::Back),
             "forward" => self.navigate_back_or_forward(HistoryTraversalDirection::Forward),
             other => {
@@ -3680,8 +3966,21 @@ impl BrowserController {
     }
 
     fn open_bookmark_new_tab(&mut self, raw_url: &str, activate: bool) {
-        let cleaned = clean_tracking_url(raw_url);
-        if !is_http_or_https(&cleaned) {
+        let trimmed = raw_url.trim();
+        let is_data_image = trimmed
+            .to_ascii_lowercase()
+            .starts_with("data:image/");
+        let mut cleaned = if is_data_image || !self.strip_tracking_params() {
+            trimmed.to_string()
+        } else {
+            clean_tracking_url(trimmed)
+        };
+        if !is_data_image && self.https_only_mode() {
+            if let Some(upgraded) = upgrade_http_to_https_if_eligible(&cleaned) {
+                cleaned = upgraded;
+            }
+        }
+        if !is_http_or_https(&cleaned) && !is_data_image {
             return;
         }
         if activate {
@@ -3702,11 +4001,25 @@ impl BrowserController {
     ) -> Option<IpcCommand> {
         match cmd {
             IpcCommand::BookmarkPopupReady => {
-                if let Some(popup) = &mut self.bookmark_popup {
+                let show_size_log = if let Some(popup) = &mut self.bookmark_popup {
                     popup.ready = true;
                     if let Some(js) = popup.pending_script.take() {
                         let _ = popup.webview.evaluate_script(&js);
                     }
+                    if popup.pending_show {
+                        let scale = self.window.scale_factor().max(1.0);
+                        Some((
+                            popup.last_size_px.0 as f64 / scale,
+                            popup.last_size_px.1 as f64 / scale,
+                        ))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                if let Some((w_log, h_log)) = show_size_log {
+                    self.resize_bookmark_popup(w_log, h_log);
                 }
                 None
             }
@@ -3764,9 +4077,7 @@ impl BrowserController {
                 None
             }
             IpcCommand::AddBookmarkHere { folder_id } => {
-                let Some(tab) = self.tabs.active_tab().cloned() else {
-                    return None;
-                };
+                let tab = self.tabs.active_tab().cloned()?;
                 if !is_http_or_https(&tab.url) {
                     return None;
                 }
@@ -3873,33 +4184,6 @@ impl BrowserController {
         self.dispatch_ipc_command(None, cmd, event_loop_target);
     }
 
-    fn handle_app_menu_popup_ipc(
-        &mut self,
-        raw: &str,
-        event_loop_target: &EventLoopWindowTarget<UserEvent>,
-    ) {
-        let Some(cmd) = parse_ipc_command(raw) else {
-            return;
-        };
-        if !is_app_menu_popup_ipc_command_allowed(&cmd) {
-            return;
-        }
-        let keep_open = matches!(
-            cmd,
-            IpcCommand::AppMenuPopupReady
-                | IpcCommand::ResizeAppMenuPopup { .. }
-                | IpcCommand::ZoomIn
-                | IpcCommand::ZoomOut
-                | IpcCommand::ZoomReset
-                | IpcCommand::SetBookmarkBarVisibility { .. }
-                | IpcCommand::CloseAppMenuPopup
-        );
-        if !keep_open {
-            self.hide_app_menu_popup(false);
-        }
-        self.dispatch_ipc_command(None, cmd, event_loop_target);
-    }
-
     fn handle_ipc(
         &mut self,
         source_tab_id: Option<u64>,
@@ -3910,12 +4194,18 @@ impl BrowserController {
             return;
         };
 
-        let is_source_internal = check_source_internal(
-            source_tab_id
-                .and_then(|id| self.tabs.get_tab(id))
-                .map(|t| t.url.as_str()),
-        );
-        if !is_ipc_command_allowed(&cmd, source_tab_id, is_source_internal) {
+        let source_tab_url = source_tab_id
+            .and_then(|id| self.tabs.get_tab(id))
+            .map(|t| t.url.as_str());
+        let is_source_internal = check_source_internal(source_tab_url);
+        let is_source_bookmarks =
+            source_tab_url.is_some_and(|u| u.eq_ignore_ascii_case(BOOKMARKS_URL));
+        if (!is_ipc_command_allowed(&cmd, source_tab_id, is_source_internal)
+            && !(is_source_bookmarks && is_bookmarks_tab_ipc_allowed(&cmd)))
+            || (is_source_internal
+                && !source_tab_url
+                    .is_some_and(|u| is_internal_tab_url_allowed_for_command(&cmd, u)))
+        {
             return;
         }
         self.dispatch_ipc_command(source_tab_id, cmd, event_loop_target);
@@ -3948,11 +4238,25 @@ impl BrowserController {
             | IpcCommand::SortBookmarks { .. }
             | IpcCommand::SetBookmarkBarVisibility { .. } => {}
             IpcCommand::SettingsPopupReady => {
-                if let Some(popup) = &mut self.settings_popup {
+                let show_size_log = if let Some(popup) = &mut self.settings_popup {
                     popup.ready = true;
                     if let Some(js) = popup.pending_script.take() {
                         let _ = popup.webview.evaluate_script(&js);
                     }
+                    if popup.pending_show {
+                        let scale = self.window.scale_factor().max(1.0);
+                        Some((
+                            popup.last_size_px.0 as f64 / scale,
+                            popup.last_size_px.1 as f64 / scale,
+                        ))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                if let Some((w_log, h_log)) = show_size_log {
+                    self.resize_settings_popup(w_log, h_log);
                 }
             }
             IpcCommand::ShowSettingsPopup {
@@ -3974,7 +4278,7 @@ impl BrowserController {
                     && self
                         .tabs
                         .active_tab()
-                        .is_some_and(|t| t.url.eq_ignore_ascii_case(SETTINGS_URL))
+                        .is_some_and(|t| is_history_or_settings_url(&t.url))
                 {
                     self.refresh_settings_data();
                 }
@@ -3985,6 +4289,7 @@ impl BrowserController {
                 self.navigate_tab(target_tab, &input);
             }
             IpcCommand::NewTab => self.open_fresh_new_tab(None),
+            IpcCommand::NewWindow => self.handle_shortcut("new_window"),
             IpcCommand::NewTabRight { after_id } => self.open_fresh_new_tab(Some(after_id)),
             IpcCommand::DuplicateTab { id } => {
                 if let Some(new_id) = self.tabs.duplicate_tab(id) {
@@ -4009,9 +4314,7 @@ impl BrowserController {
             IpcCommand::CloseOtherTabs { id } => {
                 let closed = self.tabs.close_other_tabs(id);
                 if !closed.is_empty() {
-                    for cid in closed {
-                        self.content_webviews.remove(&cid);
-                    }
+                    self.cleanup_closed_tab_batch(&closed);
                     self.update_visibility_and_bounds();
                     self.focus_active_content();
                     self.persist_session_tabs();
@@ -4021,9 +4324,7 @@ impl BrowserController {
             IpcCommand::CloseTabsToRight { id } => {
                 let closed = self.tabs.close_tabs_to_right(id);
                 if !closed.is_empty() {
-                    for cid in closed {
-                        self.content_webviews.remove(&cid);
-                    }
+                    self.cleanup_closed_tab_batch(&closed);
                     self.update_visibility_and_bounds();
                     self.focus_active_content();
                     self.persist_session_tabs();
@@ -4036,13 +4337,31 @@ impl BrowserController {
                     self.sync_ui();
                 }
             }
-            IpcCommand::QuickFindTab { input } => {
+            IpcCommand::QuickFindTab {
+                input,
+                insert_index,
+                target_tab_id,
+            } => {
                 if let Some(target_url) = resolve_quick_find_url(&input) {
-                    self.open_url_in_new_tab(&target_url);
+                    if let Some(tab_id) = target_tab_id.filter(|id| self.tabs.get_tab(*id).is_some()) {
+                        self.activate_tab_with_focus(tab_id, true);
+                        self.navigate_tab(tab_id, &target_url);
+                    } else {
+                        let new_id = self.tabs.new_tab(&target_url);
+                        if let Some(idx) = insert_index {
+                            self.tabs.move_tab(new_id, idx);
+                        }
+                        self.spawn_or_rebuild_tab_webview(new_id);
+                        self.update_visibility_and_bounds();
+                        self.focus_active_content();
+                        self.persist_session_tabs();
+                        self.sync_ui();
+                    }
                 }
             }
             IpcCommand::NewIncognitoWindow => self.handle_shortcut("new_incognito_window"),
             IpcCommand::ReopenClosedTab => self.handle_shortcut("reopen_closed_tab"),
+            IpcCommand::BookmarkAllTabs => self.handle_shortcut("bookmark_all_tabs"),
             IpcCommand::SelectTab { id, focus } => self.activate_tab_with_focus(id, focus),
             IpcCommand::FocusContent => self.focus_active_content(),
             IpcCommand::CloseTab { id } => self.close_tab(id),
@@ -4053,26 +4372,312 @@ impl BrowserController {
                 self.persist_session_tabs();
                 self.sync_ui();
             }
+            IpcCommand::ToggleMuteTab { id } => self.toggle_mute_tab(id),
+            IpcCommand::SetTabVolume { id, volume } => self.set_tab_volume(id, volume),
+            IpcCommand::ResetAllTabVolumes => self.reset_all_tab_volumes(),
+            IpcCommand::ToggleSplitView => self.toggle_split_view(),
+            IpcCommand::SplitWithTab { id } => self.split_with_tab(id),
+            IpcCommand::CloseSplitView => self.close_split_view(),
+            IpcCommand::SetSplitRatio { ratio } => self.set_split_ratio(ratio),
+            IpcCommand::CreateTabGroup {
+                tab_id,
+                name,
+                color,
+            } => {
+                if self.tabs.create_group_for_tab(tab_id, name, color).is_some() {
+                    self.persist_session_tabs();
+                    self.sync_ui();
+                }
+            }
+            IpcCommand::SetTabGroup { tab_id, group_id } => {
+                if self.tabs.set_tab_group(tab_id, group_id) {
+                    self.persist_session_tabs();
+                    self.sync_ui();
+                }
+            }
+            IpcCommand::ToggleTabGroupCollapsed { group_id } => {
+                if self.tabs.toggle_group_collapsed(group_id).is_some() {
+                    self.persist_session_tabs();
+                    self.sync_ui();
+                }
+            }
+            IpcCommand::UpdateTabGroup {
+                group_id,
+                name,
+                color,
+            } => {
+                if self.tabs.update_group(group_id, name, color) {
+                    self.persist_session_tabs();
+                    self.sync_ui();
+                }
+            }
+            IpcCommand::UngroupTabs { group_id } => {
+                if self.tabs.ungroup(group_id) {
+                    self.persist_session_tabs();
+                    self.sync_ui();
+                }
+            }
+            IpcCommand::ToggleVerticalTabs => {
+                self.mutate_persistent_state(true, |st| {
+                    st.vertical_tabs = !st.vertical_tabs;
+                    true
+                });
+                self.update_visibility_and_bounds();
+                self.sync_ui();
+            }
+            IpcCommand::ToggleVerticalTabsCollapsed => {
+                self.mutate_persistent_state(true, |st| {
+                    st.vertical_tabs_collapsed = !st.vertical_tabs_collapsed;
+                    true
+                });
+                self.update_visibility_and_bounds();
+                self.sync_ui();
+            }
+            IpcCommand::CredentialSubmitted {
+                origin,
+                username,
+                password,
+            } => {
+                self.handle_credential_submitted(
+                    source_tab_id,
+                    origin,
+                    username,
+                    password,
+                    event_loop_target,
+                );
+            }
+            IpcCommand::SavePendingCredential { username } => {
+                if !self.is_incognito {
+                    if let Some(pending) = self.pending_credential.take() {
+                        let now_unix = BrowserState::now_unix();
+                        let save_user = if username.trim().is_empty() {
+                            pending.username
+                        } else {
+                            username.trim().to_string()
+                        };
+                        self.mutate_persistent_state(true, |st| {
+                            st.upsert_credential(
+                                None,
+                                &pending.origin,
+                                &save_user,
+                                &pending.password,
+                                now_unix,
+                            )
+                            .is_ok()
+                        });
+                        self.hide_bookmark_popup(false);
+                        self.sync_ui();
+                    }
+                }
+            }
+            IpcCommand::DismissPendingCredential => {
+                self.pending_credential = None;
+                self.hide_bookmark_popup(false);
+                self.sync_chrome_ui();
+            }
+            IpcCommand::ResolvePermissionPrompt {
+                request_id,
+                allow,
+                remember,
+            } => {
+                let prompt = if self
+                    .active_permission_prompt
+                    .as_ref()
+                    .is_some_and(|p| p.request_id == request_id)
+                {
+                    self.active_permission_prompt.take()
+                } else if let Some(idx) = self
+                    .pending_permission_prompts
+                    .iter()
+                    .position(|p| p.request_id == request_id)
+                {
+                    self.pending_permission_prompts.remove(idx)
+                } else {
+                    None
+                };
+                complete_pending_permission_request(request_id, allow, remember);
+                if let Some(p) = prompt {
+                    if remember {
+                        let decision = if allow {
+                            PermissionDecision::Allow
+                        } else {
+                            PermissionDecision::Block
+                        };
+                        self.set_site_permission(&p.origin, p.kind, decision);
+                    }
+                }
+                if self.active_permission_prompt.is_none() {
+                    if !self.pending_permission_prompts.is_empty() {
+                        self.show_next_permission_prompt(event_loop_target);
+                    }
+                    if self.active_permission_prompt.is_none() {
+                        self.hide_bookmark_popup(false);
+                    }
+                }
+            }
+            IpcCommand::AutofillCredential { id } => {
+                self.autofill_credential(id);
+                self.hide_bookmark_popup(false);
+            }
+            IpcCommand::RevealCredential { id } => {
+                self.reveal_credential(id);
+            }
+            IpcCommand::UpsertCredential {
+                id,
+                origin,
+                username,
+                password,
+            } => {
+                if !self.is_incognito {
+                    let now_unix = BrowserState::now_unix();
+                    self.mutate_persistent_state(true, |st| {
+                        st.upsert_credential(id, &origin, &username, &password, now_unix)
+                            .is_ok()
+                    });
+                    self.sync_ui();
+                }
+            }
+            IpcCommand::DeleteCredential { id } => {
+                self.mutate_persistent_state(true, |st| st.delete_credential(id));
+                self.sync_ui();
+            }
             IpcCommand::MoveTab { id, to_index } => {
                 if self.tabs.move_tab(id, to_index) {
                     self.persist_session_tabs();
                     self.sync_ui();
                 }
             }
+            IpcCommand::DetachTab { id, grab_offset_x } => {
+                self.detach_tab_to_new_window(id, grab_offset_x);
+            }
             IpcCommand::ToggleShield => self.toggle_shield_for_active_site(),
             IpcCommand::ToggleYtNonstop => self.toggle_yt_nonstop(),
+            IpcCommand::RefreshFilterLists => {
+                let refresh_proxy = self.proxy.clone();
+                self.shield.spawn_background_refresh(
+                    BrowserState::filters_dir(),
+                    true,
+                    Some(Box::new(move || {
+                        let _ = refresh_proxy.send_event(UserEvent::FilterListsUpdated);
+                    })),
+                );
+                self.sync_ui();
+            }
             IpcCommand::ToggleBookmark => self.toggle_bookmark_for_active_site(),
             IpcCommand::SetDefaultBrowser => {
                 let _ = prompt_set_default_browser();
                 self.is_default_browser = is_default_browser();
                 self.sync_ui();
             }
-            IpcCommand::OpenHistory => self.open_internal_page(HISTORY_URL),
-            IpcCommand::OpenDownloads => self.open_internal_page(DOWNLOADS_URL),
-            IpcCommand::OpenSettings { site } => {
+            IpcCommand::RefreshExtensions => {
+                self.extension_status = None;
+                if !self.is_incognito {
+                    fetch_webview_extensions(&self.chrome_webview, self.window.id(), self.proxy.clone());
+                }
+                self.sync_internal_ui();
+            }
+            IpcCommand::InstallUnpackedExtension => {
+                if !self.is_incognito {
+                    if let Some(dir) = pick_folder_dialog() {
+                        match resolve_unpacked_extension_dir(Path::new(&dir)) {
+                            Ok(resolved) => {
+                                add_webview_extension(
+                                    &self.chrome_webview,
+                                    resolved.to_string_lossy().into_owned(),
+                                    false,
+                                    self.window.id(),
+                                    self.proxy.clone(),
+                                );
+                            }
+                            Err(msg) => {
+                                self.extension_status = Some(msg);
+                                self.sync_internal_ui();
+                            }
+                        }
+                    }
+                }
+            }
+            IpcCommand::InstallPackedExtension => {
+                if !self.is_incognito {
+                    if let Some(file) = pick_extension_file_dialog() {
+                        match extract_extension_archive(
+                            Path::new(&file),
+                            &BrowserState::extensions_dir(),
+                        ) {
+                            Ok(resolved) => {
+                                add_webview_extension(
+                                    &self.chrome_webview,
+                                    resolved.to_string_lossy().into_owned(),
+                                    true,
+                                    self.window.id(),
+                                    self.proxy.clone(),
+                                );
+                            }
+                            Err(msg) => {
+                                self.extension_status = Some(msg);
+                                self.sync_internal_ui();
+                            }
+                        }
+                    }
+                }
+            }
+            IpcCommand::SetExtensionEnabled { id, enabled } => {
+                if !self.is_incognito {
+                    set_webview_extension_enabled(
+                        &self.chrome_webview,
+                        id,
+                        enabled,
+                        self.window.id(),
+                        self.proxy.clone(),
+                    );
+                }
+            }
+            IpcCommand::RemoveExtension { id } => {
+                if !self.is_incognito {
+                    remove_webview_extension(
+                        &self.chrome_webview,
+                        id,
+                        self.window.id(),
+                        self.proxy.clone(),
+                    );
+                }
+            }
+            IpcCommand::OpenExtensionPage { url } => {
+                if is_extension_url(&url) {
+                    self.open_url_in_new_tab(&url);
+                }
+            }
+            IpcCommand::OpenHistory => self.handle_shortcut("open_history"),
+            IpcCommand::OpenBookmarks => self.open_internal_page(BOOKMARKS_URL),
+            IpcCommand::OpenTabSearch => self.open_floating_tool_popup(event_loop_target, "tab_search"),
+            IpcCommand::OpenTaskManager => self.open_floating_tool_popup(event_loop_target, "task_manager"),
+            IpcCommand::OpenHistoryTab { tab, site } => {
+                let norm_tab = match tab.trim().to_ascii_lowercase().as_str() {
+                    "cookies" => "cookies",
+                    "permissions" => "permissions",
+                    _ => "history",
+                };
+                self.history_initial_tab = Some(norm_tab.to_string());
+                self.history_tab_seq = self.history_tab_seq.wrapping_add(1);
                 self.settings_filter_site = site
                     .map(|s| s.trim().to_string())
                     .filter(|s| !s.is_empty() && s.len() <= 255);
+                self.hide_settings_popup(false);
+                self.open_internal_page(HISTORY_URL);
+                self.refresh_settings_data();
+                self.sync_internal_ui();
+            }
+            IpcCommand::OpenDownloads => self.open_internal_page(DOWNLOADS_URL),
+            IpcCommand::OpenSettings { site } => {
+                let (section, filter_site) = resolve_settings_section_target(site.as_deref());
+                if section.is_some() {
+                    self.settings_section = section;
+                    self.settings_section_seq = self.settings_section_seq.wrapping_add(1);
+                    self.settings_filter_site = None;
+                } else {
+                    self.settings_section = None;
+                    self.settings_filter_site = filter_site;
+                }
                 self.open_internal_page(SETTINGS_URL);
                 self.refresh_settings_data();
                 self.sync_internal_ui();
@@ -4120,6 +4725,20 @@ impl BrowserController {
                 self.sync_internal_ui();
                 self.sync_settings_popup(false);
             }
+            IpcCommand::SetFingerprintProtection { mode } => {
+                if self.is_incognito {
+                    self.incognito_fingerprint_protection = mode;
+                } else {
+                    self.mutate_persistent_state(true, |st| {
+                        if st.fingerprint_protection == mode {
+                            return false;
+                        }
+                        st.fingerprint_protection = mode;
+                        true
+                    });
+                }
+                self.sync_internal_ui();
+            }
             IpcCommand::SetClearCookiesOnExit { enabled } => {
                 if !self.is_incognito {
                     self.mutate_persistent_state(true, |st| {
@@ -4132,6 +4751,861 @@ impl BrowserController {
                 }
                 self.sync_internal_ui();
                 self.sync_settings_popup(false);
+            }
+            IpcCommand::SetAccentColor { color } => {
+                if !self.is_incognito {
+                    self.mutate_persistent_state(true, |st| {
+                        if st.accent_color == color {
+                            return false;
+                        }
+                        st.accent_color = color;
+                        true
+                    });
+                }
+                self.sync_ui();
+            }
+            IpcCommand::SetTheme { theme } => {
+                if !self.is_incognito {
+                    self.mutate_persistent_state(true, |st| {
+                        if st.theme == theme {
+                            return false;
+                        }
+                        st.theme = theme;
+                        true
+                    });
+                }
+                self.sync_popup_window_themes();
+                self.sync_ui();
+            }
+            IpcCommand::SetToolbarLayout { layout } => {
+                if !self.is_incognito {
+                    self.mutate_persistent_state(true, |st| {
+                        if st.toolbar_layout == layout {
+                            return false;
+                        }
+                        st.toolbar_layout = layout;
+                        true
+                    });
+                }
+                self.sync_ui();
+            }
+            IpcCommand::SetCompactTabs { enabled } => {
+                if !self.is_incognito {
+                    self.mutate_persistent_state(true, |st| {
+                        if st.compact_tabs == enabled {
+                            return false;
+                        }
+                        st.compact_tabs = enabled;
+                        true
+                    });
+                }
+                self.sync_ui();
+            }
+            IpcCommand::SetMinimalUrl { enabled } => {
+                if !self.is_incognito {
+                    self.mutate_persistent_state(true, |st| {
+                        if st.minimal_url == enabled {
+                            return false;
+                        }
+                        st.minimal_url = enabled;
+                        true
+                    });
+                }
+                self.sync_ui();
+            }
+            IpcCommand::SetShortcutOverride { action, combo } => {
+                if !self.is_incognito && is_known_shortcut_action(&action) {
+                    self.mutate_persistent_state(true, |st| {
+                        let changed = match combo {
+                            Some(raw) => {
+                                let Some(norm) = normalize_shortcut_combo(&raw) else {
+                                    return false;
+                                };
+                                if st.shortcut_overrides.get(&action) == Some(&norm) {
+                                    return false;
+                                }
+                                st.shortcut_overrides.insert(action.clone(), norm);
+                                true
+                            }
+                            None => st.shortcut_overrides.remove(&action).is_some(),
+                        };
+                        if changed {
+                            set_shortcut_overrides(&st.shortcut_overrides);
+                        }
+                        changed
+                    });
+                }
+                self.sync_ui();
+            }
+            IpcCommand::ResetShortcuts => {
+                if !self.is_incognito {
+                    self.mutate_persistent_state(true, |st| {
+                        if st.shortcut_overrides.is_empty() {
+                            return false;
+                        }
+                        st.shortcut_overrides.clear();
+                        set_shortcut_overrides(&st.shortcut_overrides);
+                        true
+                    });
+                }
+                self.sync_ui();
+            }
+            IpcCommand::SwitchProfile { id } => {
+                let _ = self.proxy.send_event(UserEvent::OpenProfileWindow {
+                    profile_id: id,
+                    initial_url: None,
+                });
+            }
+            IpcCommand::CreateProfile { name, color_hex } => {
+                if !self.is_incognito {
+                    if let Ok(mut reg) = self.profiles.write() {
+                        let created = reg.create_profile(&name, color_hex.as_deref());
+                        let _ = reg.save();
+                        let _ = self.proxy.send_event(UserEvent::SyncProfiles);
+                        let _ = self.proxy.send_event(UserEvent::OpenProfileWindow {
+                            profile_id: created.id,
+                            initial_url: None,
+                        });
+                    }
+                }
+            }
+            IpcCommand::RenameProfile { id, name } => {
+                if !self.is_incognito {
+                    if let Ok(mut reg) = self.profiles.write() {
+                        if reg.rename_profile(&id, &name) {
+                            let _ = reg.save();
+                            let _ = self.proxy.send_event(UserEvent::SyncProfiles);
+                        }
+                    }
+                }
+            }
+            IpcCommand::DeleteProfile { id } => {
+                if !self.is_incognito {
+                    let is_open = self.is_profile_open_in_process(&id);
+                    if let Err(msg) = check_delete_profile_allowed(
+                        &id,
+                        &self.profile_id,
+                        is_open.then_some(id.as_str()),
+                    ) {
+                        self.extension_status = Some(msg.to_string());
+                        self.sync_internal_ui();
+                    } else if let Ok(mut reg) = self.profiles.write() {
+                        if reg.delete_profile(&id) {
+                            let _ = reg.save();
+                            let _ = self.proxy.send_event(UserEvent::SyncProfiles);
+                        }
+                    }
+                }
+            }
+            IpcCommand::SignInProfileGoogle { id } => {
+                let url = "https://accounts.google.com/";
+                if id == self.profile_id && !self.is_incognito {
+                    self.open_url_in_new_tab(url);
+                } else {
+                    let _ = self.proxy.send_event(UserEvent::OpenProfileWindow {
+                        profile_id: id,
+                        initial_url: Some(url.to_string()),
+                    });
+                }
+            }
+            IpcCommand::UnlinkProfileGoogle { id } => {
+                if !self.is_incognito {
+                    if let Ok(mut reg) = self.profiles.write() {
+                        if reg.clear_google_account(&id) {
+                            let _ = reg.save();
+                            let _ = self.proxy.send_event(UserEvent::SyncProfiles);
+                        }
+                    }
+                }
+            }
+            IpcCommand::ToggleVpn { enabled } => {
+                let target_enabled = resolve_toggle_vpn_target_enabled(
+                    enabled,
+                    self.vpn_proxy.as_deref(),
+                    &self.vpn_sync,
+                );
+                if target_enabled == Some(false) {
+                    let _sync_guard = self
+                        .vpn_sync
+                        .authoritative_mirror
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    record_vpn_user_mutation(&self.vpn_sync);
+                }
+                enum ConnectAction {
+                    None,
+                    QuickConnect,
+                    SelectRegion(String),
+                }
+                let mut connect_action = ConnectAction::None;
+                let live_metrics = self
+                    .vpn_proxy
+                    .as_ref()
+                    .map(|p| p.snapshot().server_metrics)
+                    .unwrap_or_default();
+                let mutated = self.apply_vpn_mutation(|vpn| {
+                    let next = target_enabled.unwrap_or(!vpn.enabled);
+                    if vpn.enabled == next {
+                        return false;
+                    }
+                    vpn.enabled = next;
+                    if next {
+                        if vpn.active_server_id == "direct-doh" {
+                            connect_action = ConnectAction::QuickConnect;
+                        } else if vpn.active_server_id.starts_with("pub-")
+                            && !live_metrics
+                                .get(&vpn.active_server_id)
+                                .is_some_and(|m| m.reachable)
+                        {
+                            let region = vpn
+                                .server_meta
+                                .get(&vpn.active_server_id)
+                                .map(|m| m.country_code.as_str())
+                                .filter(|c| !c.is_empty())
+                                .or_else(|| {
+                                    vpn.active_server()
+                                        .map(|s| s.country.as_str())
+                                        .filter(|c| !c.is_empty())
+                                })
+                                .map(|c| c.trim().to_ascii_uppercase());
+                            connect_action = match region {
+                                Some(cc) if !cc.is_empty() => ConnectAction::SelectRegion(cc),
+                                _ => ConnectAction::QuickConnect,
+                            };
+                        }
+                    }
+                    true
+                });
+                if mutated {
+                    match connect_action {
+                        ConnectAction::QuickConnect => {
+                            if let Some(proxy) = &self.vpn_proxy {
+                                spawn_vpn_bg_op(
+                                    "tpt-vpn-quick-connect",
+                                    proxy,
+                                    &self.shield,
+                                    &self.proxy,
+                                    self.window.id(),
+                                    self.vpn_scope_id,
+                                    &self.vpn_sync,
+                                    |p| p.quick_connect(),
+                                );
+                            }
+                        }
+                        ConnectAction::SelectRegion(cc) => {
+                            if let Some(proxy) = &self.vpn_proxy {
+                                spawn_vpn_bg_op(
+                                    "tpt-vpn-connect-region",
+                                    proxy,
+                                    &self.shield,
+                                    &self.proxy,
+                                    self.window.id(),
+                                    self.vpn_scope_id,
+                                    &self.vpn_sync,
+                                    move |p| {
+                                        let _ = p.select_region(&cc);
+                                    },
+                                );
+                            }
+                        }
+                        ConnectAction::None => {}
+                    }
+                }
+                if !mutated
+                    && self.vpn_sync.in_flight_bg_ops.load(Ordering::SeqCst) > 0
+                    && (target_enabled == Some(false)
+                        || (target_enabled.is_some()
+                            && self
+                                .vpn_sync
+                                .stale_proxy_unreconciled
+                                .load(Ordering::SeqCst)))
+                {
+                    self.push_authoritative_vpn_to_proxy();
+                }
+            }
+            IpcCommand::SelectVpnServer { id } => {
+                let target = id.trim().to_string();
+                self.apply_vpn_mutation(|vpn| {
+                    if !vpn.servers.iter().any(|s| s.id == target) {
+                        return false;
+                    }
+                    if vpn.active_server_id != target {
+                        vpn.port_override = None;
+                        vpn.protocol_override = None;
+                    }
+                    vpn.active_server_id = target;
+                    true
+                });
+            }
+            IpcCommand::AddVpnServer {
+                name,
+                country,
+                protocol,
+                host,
+                port,
+                username,
+                password,
+            } => {
+                let Some(clean_host) = sanitize_vpn_host(&host) else {
+                    return;
+                };
+                if port == 0 {
+                    return;
+                }
+                let clean_name: String = name
+                    .chars()
+                    .filter(|c| !c.is_control())
+                    .collect::<String>()
+                    .trim()
+                    .chars()
+                    .take(120)
+                    .collect();
+                let final_name = if clean_name.is_empty() {
+                    format!("{clean_host}:{port}")
+                } else {
+                    clean_name
+                };
+                let clean_country = country
+                    .chars()
+                    .filter(|c| c.is_ascii_alphabetic())
+                    .collect::<String>()
+                    .to_ascii_uppercase();
+                let proto = parse_vpn_server_protocol(&protocol);
+                let clean_user = username
+                    .map(|u| {
+                        u.chars()
+                            .filter(|c| !c.is_control())
+                            .collect::<String>()
+                            .trim()
+                            .chars()
+                            .take(256)
+                            .collect::<String>()
+                    })
+                    .filter(|u| !u.is_empty());
+                let clean_pass = password
+                    .map(|p| p.chars().take(512).collect::<String>())
+                    .filter(|p| !p.is_empty());
+                self.apply_vpn_mutation(|vpn| {
+                    let new_id = next_custom_vpn_server_id(&vpn.servers);
+                    vpn.servers.push(VpnServer {
+                        id: new_id.clone(),
+                        name: final_name,
+                        country: if clean_country.is_empty() {
+                            "VPN".to_string()
+                        } else {
+                            clean_country.chars().take(6).collect()
+                        },
+                        protocol: proto,
+                        host: clean_host,
+                        port,
+                        username: clean_user,
+                        password: clean_pass,
+                        builtin: false,
+                    });
+                    vpn.port_override = None;
+                    vpn.protocol_override = None;
+                    vpn.active_server_id = new_id;
+                    true
+                });
+            }
+            IpcCommand::RemoveVpnServer { id } => {
+                self.apply_vpn_mutation(|vpn| remove_vpn_server_from_config(vpn, &id));
+            }
+            IpcCommand::SetVpnKillSwitch { enabled } => {
+                self.apply_vpn_mutation(|vpn| {
+                    if vpn.kill_switch == enabled {
+                        return false;
+                    }
+                    vpn.kill_switch = enabled;
+                    true
+                });
+            }
+            IpcCommand::SetDohProvider {
+                provider,
+                custom_url,
+            } => {
+                let parsed = DohProvider::from_wire(&provider);
+                let explicit_custom = if let Some(raw) = custom_url.as_deref() {
+                    Some(sanitize_doh_url(raw))
+                } else {
+                    sanitize_doh_url(&provider).map(Some)
+                };
+                self.apply_vpn_mutation(|vpn| {
+                    let next_custom = explicit_custom
+                        .clone()
+                        .unwrap_or_else(|| vpn.doh_custom_url.clone());
+                    if vpn.doh_provider == parsed && vpn.doh_custom_url == next_custom {
+                        return false;
+                    }
+                    vpn.doh_provider = parsed;
+                    vpn.doh_custom_url = next_custom;
+                    true
+                });
+            }
+            IpcCommand::SetVpnBypassDomains { domains } => {
+                let clean_domains = sanitize_bypass_domains(domains);
+                self.apply_vpn_mutation(|vpn| {
+                    vpn.bypass_domains = clean_domains;
+                    true
+                });
+            }
+            IpcCommand::TestVpnConnection => {
+                if let Some(proxy) = &self.vpn_proxy {
+                    proxy.probe_active_server();
+                } else {
+                    self.sync_ui();
+                    self.refresh_open_vpn_menu();
+                }
+            }
+            IpcCommand::QuickConnectVpn => {
+                if let Some(proxy) = &self.vpn_proxy {
+                    spawn_vpn_bg_op(
+                        "tpt-vpn-quick-connect",
+                        proxy,
+                        &self.shield,
+                        &self.proxy,
+                        self.window.id(),
+                        self.vpn_scope_id,
+                        &self.vpn_sync,
+                        |p| p.quick_connect(),
+                    );
+                } else {
+                    self.apply_vpn_mutation(|vpn| {
+                        vpn.enabled = true;
+                        if vpn.servers.iter().any(|s| s.id == "direct-doh") {
+                            vpn.active_server_id = "direct-doh".to_string();
+                        }
+                        true
+                    });
+                }
+            }
+            IpcCommand::SetNetShieldMode { mode } => {
+                self.apply_vpn_mutation(|vpn| {
+                    if vpn.netshield == mode {
+                        return false;
+                    }
+                    vpn.netshield = mode;
+                    true
+                });
+            }
+            IpcCommand::SetVpnMultihop {
+                enabled,
+                entry_server_id,
+            } => {
+                self.apply_vpn_mutation(|vpn| {
+                    let next_entry = match entry_server_id.as_deref() {
+                        Some(raw) => {
+                            let clean = raw.trim();
+                            (!clean.is_empty()).then(|| clean.to_string())
+                        }
+                        None => vpn.entry_server_id.clone(),
+                    };
+                    if vpn.multihop_enabled == enabled && vpn.entry_server_id == next_entry {
+                        return false;
+                    }
+                    vpn.multihop_enabled = enabled;
+                    vpn.entry_server_id = next_entry;
+                    true
+                });
+            }
+            IpcCommand::SetVpnProtocolPort { protocol, port } => {
+                self.apply_vpn_mutation(|vpn| {
+                    let next_proto = Some(protocol);
+                    let next_port = port.filter(|&p| p > 0);
+                    if vpn.protocol_override == next_proto && vpn.port_override == next_port {
+                        return false;
+                    }
+                    vpn.protocol_override = next_proto;
+                    vpn.port_override = next_port;
+                    true
+                });
+            }
+            IpcCommand::OptimizeVpnRoute { auto_optimize } => {
+                if let Some(val) = auto_optimize {
+                    self.apply_vpn_mutation(|vpn| {
+                        if vpn.auto_optimize_route == val {
+                            return false;
+                        }
+                        vpn.auto_optimize_route = val;
+                        true
+                    });
+                }
+                if let Some(proxy) = &self.vpn_proxy {
+                    spawn_vpn_bg_op(
+                        "tpt-vpn-optimize",
+                        proxy,
+                        &self.shield,
+                        &self.proxy,
+                        self.window.id(),
+                        self.vpn_scope_id,
+                        &self.vpn_sync,
+                        |p| p.optimize_route(),
+                    );
+                }
+            }
+            IpcCommand::DiscoverVpnServers => {
+                if let Some(proxy) = &self.vpn_proxy {
+                    spawn_vpn_bg_op(
+                        "tpt-vpn-discover",
+                        proxy,
+                        &self.shield,
+                        &self.proxy,
+                        self.window.id(),
+                        self.vpn_scope_id,
+                        &self.vpn_sync,
+                        |p| {
+                            let _ = p.discover_local_servers();
+                        },
+                    );
+                }
+            }
+            IpcCommand::SyncVpnRegions => {
+                if let Some(proxy) = &self.vpn_proxy {
+                    spawn_vpn_bg_op(
+                        "tpt-vpn-sync-regions",
+                        proxy,
+                        &self.shield,
+                        &self.proxy,
+                        self.window.id(),
+                        self.vpn_scope_id,
+                        &self.vpn_sync,
+                        |p| {
+                            if let Err(err) = p.sync_public_region_servers() {
+                                let msg = format!("Region sync failed: {err}");
+                                eprintln!("tpt-browser: {msg}");
+                                p.set_last_error(Some(msg));
+                            }
+                        },
+                    );
+                }
+            }
+            IpcCommand::SelectVpnRegion { country } => {
+                let target = country.trim().to_ascii_uppercase();
+                if !target.is_empty() {
+                    if let Some(proxy) = &self.vpn_proxy {
+                        spawn_vpn_bg_op(
+                            "tpt-vpn-select-region",
+                            proxy,
+                            &self.shield,
+                            &self.proxy,
+                            self.window.id(),
+                            self.vpn_scope_id,
+                            &self.vpn_sync,
+                            move |p| {
+                                if let Err(err) = p.select_region(&target) {
+                                    p.set_last_error(Some(err));
+                                }
+                            },
+                        );
+                    }
+                }
+            }
+            IpcCommand::ImportVpnServers { raw } => {
+                if let Ok(parsed) =
+                    parse_and_report_vpn_server_import(&raw, self.vpn_proxy.as_deref())
+                {
+                    if let Some(proxy) = &self.vpn_proxy {
+                        if self.is_incognito {
+                            if let Some(ref mut vpn) = self.incognito_vpn {
+                                merge_imported_vpn_passwords(vpn, &parsed);
+                            }
+                        } else if let Ok(mut st) = self.state.write() {
+                            merge_imported_vpn_passwords(&mut st.vpn, &parsed);
+                        }
+                        if let Ok(mut mirror) = self.vpn_sync.authoritative_mirror.lock() {
+                            merge_imported_vpn_passwords(&mut mirror, &parsed);
+                        }
+                        spawn_vpn_bg_op(
+                            "tpt-vpn-import",
+                            proxy,
+                            &self.shield,
+                            &self.proxy,
+                            self.window.id(),
+                            self.vpn_scope_id,
+                            &self.vpn_sync,
+                            move |p| {
+                                if let Err(err) = p.import_servers(&raw) {
+                                    let msg = format!("Server import failed: {err}");
+                                    eprintln!("tpt-browser: {msg}");
+                                    p.set_last_error(Some(msg));
+                                }
+                            },
+                        );
+                    }
+                } else {
+                    self.sync_ui();
+                    self.refresh_open_vpn_menu();
+                }
+            }
+            IpcCommand::SetSearchEngine { engine } => {
+                self.mutate_persistent_state(true, |st| {
+                    if st.search_engine == engine {
+                        return false;
+                    }
+                    st.search_engine = engine;
+                    true
+                });
+                self.sync_ui();
+            }
+            IpcCommand::SetRestoreSessionOnStartup { enabled } => {
+                self.mutate_persistent_state(true, |st| {
+                    if st.restore_session_on_startup == enabled {
+                        return false;
+                    }
+                    st.restore_session_on_startup = enabled;
+                    true
+                });
+                self.sync_ui();
+            }
+            IpcCommand::SetTabHoverPreviewEnabled { enabled } => {
+                self.mutate_persistent_state(true, |st| {
+                    if st.tab_hover_preview_enabled == enabled {
+                        return false;
+                    }
+                    st.tab_hover_preview_enabled = enabled;
+                    true
+                });
+                if !enabled {
+                    self.hide_tab_hover_popup();
+                }
+                self.sync_ui();
+            }
+            IpcCommand::SetDefaultZoomPercent { percent } => {
+                let clamped = percent.clamp(50, 200);
+                self.mutate_persistent_state(true, |st| {
+                    if st.default_zoom_percent == clamped {
+                        return false;
+                    }
+                    st.default_zoom_percent = clamped;
+                    true
+                });
+                self.sync_ui();
+            }
+            IpcCommand::SetIdleHibernateMinutes { minutes } => {
+                let clamped = minutes.min(1440);
+                self.mutate_persistent_state(true, |st| {
+                    if st.idle_hibernate_minutes == clamped {
+                        return false;
+                    }
+                    st.idle_hibernate_minutes = clamped;
+                    true
+                });
+                self.sync_ui();
+            }
+            IpcCommand::SetStripTrackingParams { enabled } => {
+                self.mutate_persistent_state(true, |st| {
+                    if st.strip_tracking_params == enabled {
+                        return false;
+                    }
+                    st.strip_tracking_params = enabled;
+                    true
+                });
+                self.sync_ui();
+            }
+            IpcCommand::SetHttpsOnlyMode { enabled } => {
+                self.mutate_persistent_state(true, |st| {
+                    if st.https_only_mode == enabled {
+                        return false;
+                    }
+                    st.https_only_mode = enabled;
+                    true
+                });
+                self.sync_ui();
+            }
+            IpcCommand::SetBlockLocalNetwork { enabled } => {
+                self.mutate_persistent_state(true, |st| {
+                    if st.block_local_network == enabled {
+                        return false;
+                    }
+                    st.block_local_network = enabled;
+                    true
+                });
+                self.sync_ui();
+            }
+            IpcCommand::SetVpnSyncTimezone { enabled } => {
+                self.mutate_persistent_state(true, |st| {
+                    if st.vpn_sync_timezone == enabled {
+                        return false;
+                    }
+                    st.vpn_sync_timezone = enabled;
+                    true
+                });
+                self.sync_all_webviews_timezone(true);
+                self.sync_ui();
+            }
+            IpcCommand::SetHomepageUrl { url } => {
+                let normalized = BrowserState::normalize_homepage_url(&url);
+                self.mutate_persistent_state(true, |st| {
+                    if st.homepage_url == normalized {
+                        return false;
+                    }
+                    st.homepage_url = normalized.clone();
+                    true
+                });
+                self.sync_ui();
+            }
+            IpcCommand::SetOfferSavePasswords { enabled } => {
+                self.mutate_persistent_state(true, |st| {
+                    if st.offer_save_passwords == enabled {
+                        return false;
+                    }
+                    st.offer_save_passwords = enabled;
+                    true
+                });
+                self.sync_ui();
+            }
+            IpcCommand::SetSendDnt { enabled } => {
+                self.mutate_persistent_state(true, |st| {
+                    if st.send_dnt == enabled {
+                        return false;
+                    }
+                    st.send_dnt = enabled;
+                    true
+                });
+                self.sync_ui();
+            }
+            IpcCommand::SetAskDownloadLocation { enabled } => {
+                self.mutate_persistent_state(true, |st| {
+                    if st.ask_download_location == enabled {
+                        return false;
+                    }
+                    st.ask_download_location = enabled;
+                    true
+                });
+                self.sync_ui();
+            }
+            IpcCommand::ResetSettingsToDefaults => {
+                self.mutate_persistent_state(true, |st| {
+                    st.reset_preferences_to_defaults();
+                    true
+                });
+                if let Ok(st) = self.state.read() {
+                    set_shortcut_overrides(&st.shortcut_overrides);
+                }
+                let force_dark = self.is_force_dark_enabled();
+                for (&tab_id, tw) in &self.content_webviews {
+                    if let Some(tab) = self.tabs.get_tab(tab_id).filter(|t| is_http_or_https(&t.url)) {
+                        set_webview_force_dark(&tw.webview, force_dark && self.is_force_dark_enabled_for_url(&tab.url));
+                    }
+                }
+                self.sync_all_webviews_timezone(true);
+                self.update_visibility_and_bounds();
+                self.sync_ui();
+            }
+            IpcCommand::ToggleForceDarkForSite { host } => {
+                let norm = host.trim().to_ascii_lowercase();
+                if !norm.is_empty() && !norm.chars().any(char::is_control) && norm.len() <= 255 {
+                    if self.is_incognito {
+                        if !self.incognito_force_dark_excluded.remove(&norm) {
+                            self.incognito_force_dark_excluded.insert(norm.clone());
+                        }
+                    } else {
+                        self.mutate_persistent_state(true, |st| {
+                            if !st.force_dark_excluded_hosts.remove(&norm) {
+                                st.force_dark_excluded_hosts.insert(norm.clone());
+                            }
+                            true
+                        });
+                    }
+                    for (&tab_id, tw) in &self.content_webviews {
+                        if let Some(tab) = self.tabs.get_tab(tab_id).filter(|t| is_http_or_https(&t.url)) {
+                            set_webview_force_dark(&tw.webview, self.is_force_dark_enabled_for_url(&tab.url));
+                        }
+                    }
+                    self.sync_ui();
+                    self.refresh_open_app_menu();
+                }
+            }
+            IpcCommand::SetBlockPopups { enabled } => {
+                self.mutate_persistent_state(true, |st| {
+                    if st.block_popups == enabled {
+                        return false;
+                    }
+                    st.block_popups = enabled;
+                    true
+                });
+                self.sync_ui();
+            }
+            IpcCommand::SetShowNewtabRecentTabs { enabled } => {
+                self.mutate_persistent_state(true, |st| {
+                    let mut changed = false;
+                    if st.show_newtab_recent_tabs != enabled {
+                        st.show_newtab_recent_tabs = enabled;
+                        changed = true;
+                    }
+                    if st.newtab.set_block_visible("recent_tabs", enabled) {
+                        changed = true;
+                    }
+                    changed
+                });
+                self.sync_ui();
+            }
+            IpcCommand::PickNewtabBackground => {
+                if !self.is_incognito {
+                    if let Some(path) = pick_open_file_dialog(
+                        "Background Images (*.png;*.jpg;*.jpeg;*.webp;*.gif;*.bmp)",
+                        "*.png;*.jpg;*.jpeg;*.webp;*.gif;*.bmp",
+                    ) {
+                        let pdir = BrowserState::profile_dir_for(&self.profile_id);
+                        if let Ok((filename, data_url)) =
+                            BrowserState::install_newtab_background(&pdir, Path::new(&path))
+                        {
+                            self.cached_newtab_bg_data_url = Some(data_url);
+                            self.mutate_persistent_state(true, |st| {
+                                st.newtab.bg_image_file = Some(filename.clone());
+                                st.newtab.bg_preset = "custom".to_string();
+                                true
+                            });
+                            self.sync_ui();
+                        }
+                    }
+                }
+            }
+            IpcCommand::ClearNewtabBackground => {
+                if !self.is_incognito {
+                    let prev_file = self
+                        .state
+                        .read()
+                        .ok()
+                        .and_then(|st| st.newtab.bg_image_file.clone());
+                    let pdir = BrowserState::profile_dir_for(&self.profile_id);
+                    BrowserState::remove_newtab_background_file(&pdir, prev_file.as_deref());
+                    self.cached_newtab_bg_data_url = None;
+                    self.mutate_persistent_state(true, |st| {
+                        let had = st.newtab.bg_image_file.take().is_some();
+                        if st.newtab.bg_preset == "custom" {
+                            st.newtab.bg_preset = "none".to_string();
+                        }
+                        had || st.newtab.bg_preset == "none"
+                    });
+                    self.sync_ui();
+                }
+            }
+            IpcCommand::UpdateNewtabConfig { config } => {
+                if !self.is_incognito {
+                    self.mutate_persistent_state(true, |st| {
+                        let sanitized = config.sanitized(st.newtab.bg_image_file.clone());
+                        let recent_vis = sanitized.is_block_visible("recent_tabs");
+                        let changed = st.newtab != sanitized
+                            || st.show_newtab_recent_tabs != recent_vis;
+                        st.newtab = sanitized;
+                        st.show_newtab_recent_tabs = recent_vis;
+                        changed
+                    });
+                    self.sync_ui();
+                }
+            }
+            IpcCommand::ToggleAllowPopupsForSite { host } => {
+                let norm = host.trim().to_ascii_lowercase();
+                if !norm.is_empty() {
+                    self.mutate_persistent_state(true, |st| {
+                        if !st.allowed_popup_hosts.remove(&norm) {
+                            st.allowed_popup_hosts.insert(norm.clone());
+                        }
+                        true
+                    });
+                    self.sync_ui();
+                }
             }
             IpcCommand::SetSitePermission {
                 origin,
@@ -4150,6 +5624,9 @@ impl BrowserController {
                 self.set_default_permission(permission_kind, decision);
             }
             IpcCommand::ClearHistory => {
+                if self.is_incognito {
+                    return;
+                }
                 self.mutate_persistent_state(true, |st| st.clear_history());
                 self.sync_ui();
             }
@@ -4157,10 +5634,16 @@ impl BrowserController {
                 self.clear_browsing_data();
             }
             IpcCommand::DeleteHistoryItem { url } => {
+                if self.is_incognito {
+                    return;
+                }
                 self.mutate_persistent_state(true, |st| st.delete_history_entry(&url));
                 self.sync_ui();
             }
             IpcCommand::SetHistoryAutoDelete { policy } => {
+                if self.is_incognito {
+                    return;
+                }
                 let now_unix = BrowserState::now_unix();
                 self.mutate_persistent_state(true, |st| {
                     st.set_history_auto_delete(policy, now_unix);
@@ -4199,19 +5682,200 @@ impl BrowserController {
             IpcCommand::ResetDownloadsFolder => self.reset_downloads_folder(),
             IpcCommand::RemoveDownload { id } => self.remove_download_by_id(id),
             IpcCommand::ClearDownloads => self.clear_finished_downloads(),
-            IpcCommand::FindInPage { query, forward } => {
-                if query.is_empty() {
-                    self.eval_on_active(
-                        "window.getSelection && window.getSelection().removeAllRanges();",
-                    );
-                } else if let Ok(q_json) = serde_json::to_string(&query) {
-                    let backwards = if forward { "false" } else { "true" };
-                    let js =
-                        format!("window.find({q_json}, false, {backwards}, true, false, true, false);");
-                    self.eval_on_active(&js);
+            IpcCommand::FindInPage {
+                query,
+                forward,
+                step,
+                close,
+            } => {
+                self.handle_find_in_page(query, forward, step, close);
+            }
+            IpcCommand::ZoomIn => self.apply_zoom_action("zoom_in"),
+            IpcCommand::ZoomOut => self.apply_zoom_action("zoom_out"),
+            IpcCommand::ZoomReset => self.apply_zoom_action("zoom_reset"),
+            IpcCommand::ToggleFullscreen => self.set_fullscreen(!self.is_fullscreen),
+            IpcCommand::PrintPage => self.handle_shortcut("print_page"),
+            IpcCommand::SavePageAs => self.handle_shortcut("save_page_as"),
+            IpcCommand::TakeScreenshot => self.handle_shortcut("take_screenshot"),
+            IpcCommand::ViewPageSource => self.handle_shortcut("view_source"),
+            IpcCommand::ToggleDevtools => self.handle_shortcut("toggle_devtools"),
+            IpcCommand::OpenFindBar => self.handle_shortcut("find_in_page"),
+            IpcCommand::CopyText { text } => {
+                if !text.is_empty() {
+                    let _ = set_clipboard_text(&text);
                 }
             }
-            IpcCommand::ZoomReset => self.apply_zoom_action("zoom_reset"),
+            IpcCommand::TranslatePage { url } => {
+                let target = url
+                    .filter(|u| !u.trim().is_empty())
+                    .or_else(|| self.tabs.active_tab().map(|t| t.url.clone()))
+                    .unwrap_or_default();
+                if let Some(t_url) = build_google_translate_url(&target) {
+                    self.open_url_in_new_tab(&t_url);
+                }
+            }
+            IpcCommand::TranslateTextNewTab { text } => {
+                if let Some(t_url) = build_google_translate_text_url(&text) {
+                    self.open_url_in_new_tab(&t_url);
+                }
+            }
+            IpcCommand::SearchTextNewTab { query } => {
+                if let Some(s_url) = build_search_url_with_engine(&query, self.search_engine()) {
+                    self.open_url_in_new_tab(&s_url);
+                }
+            }
+            IpcCommand::ShowQrCode { url } => {
+                self.show_qr_code_popup(event_loop_target, &url);
+            }
+            IpcCommand::ExecPageContextCommand {
+                command_id,
+                fallback,
+            } => {
+                let last_ctx = self.last_page_context_menu.take();
+                let seq_before = get_clipboard_sequence_number();
+                let completed = if command_id >= 0 {
+                    complete_pending_page_context_menu(Some(command_id))
+                } else {
+                    cancel_pending_page_context_menu();
+                    false
+                };
+                self.hide_bookmark_popup_inner(false, false);
+                self.focus_active_content();
+                if fallback.as_deref() == Some("copy_image") {
+                    if let Some(ctx) = last_ctx {
+                        if let Some(tw) = self.content_webviews.get(&ctx.tab_id) {
+                            copy_webview_image_at_point(
+                                &tw.webview,
+                                ctx.x_px,
+                                ctx.y_px,
+                                ctx.source_uri,
+                                completed.then_some(seq_before),
+                            );
+                        }
+                    }
+                } else if !completed {
+                    match fallback.as_deref() {
+                        Some("save_as") => self.handle_shortcut("save_page_as"),
+                        Some("print") => self.handle_shortcut("print_page"),
+                        Some("inspect") => self.handle_shortcut("toggle_devtools"),
+                        Some(act) if act.starts_with("media_") => {
+                            if let Some(ctx) = last_ctx {
+                                if let Some(tw) = self.content_webviews.get(&ctx.tab_id) {
+                                    run_webview_media_action_at_point(
+                                        &tw.webview,
+                                        ctx.x_px,
+                                        ctx.y_px,
+                                        act,
+                                    );
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            IpcCommand::ToggleReaderMode => self.toggle_reader_mode(),
+            IpcCommand::ToggleForceDarkMode => self.toggle_force_dark_mode(),
+            IpcCommand::ImportBookmarks => {
+                if !self.is_incognito {
+                    if let Some(path) =
+                        pick_open_file_dialog("Bookmarks (*.html;*.htm;Bookmarks;*.json)", "*.html;*.htm;*.json;Bookmarks")
+                    {
+                        match read_bounded_import_file(&path, MAX_IMPORT_FILE_BYTES) {
+                            Ok(raw) => {
+                                let mut added = 0usize;
+                                self.mutate_persistent_state(true, |st| {
+                                    added = st.import_bookmarks_from_str(&raw);
+                                    added > 0
+                                });
+                                self.data_transfer_status = Some(if added > 0 {
+                                    format!("Imported {added} bookmark(s).")
+                                } else {
+                                    "No new bookmarks found (duplicates skipped).".to_string()
+                                });
+                                self.sync_ui();
+                            }
+                            Err(e) => {
+                                self.data_transfer_status = Some(format!("Import failed: {e}"));
+                                self.sync_internal_ui();
+                            }
+                        }
+                    }
+                }
+            }
+            IpcCommand::ExportBookmarks => {
+                if let Some(path) =
+                    pick_save_file_dialog("tpt-bookmarks.html", "HTML Bookmarks (*.html)", "*.html")
+                {
+                    let html = self
+                        .state
+                        .read()
+                        .map(|st| st.export_bookmarks_html())
+                        .unwrap_or_default();
+                    match std::fs::write(&path, html) {
+                        Ok(()) => {
+                            self.data_transfer_status = Some("Bookmarks exported.".to_string());
+                        }
+                        Err(e) => {
+                            self.data_transfer_status = Some(format!("Export failed: {e}"));
+                        }
+                    }
+                    self.sync_internal_ui();
+                }
+            }
+            IpcCommand::ImportPasswordsCsv => {
+                if !self.is_incognito {
+                    if let Some(path) = pick_open_file_dialog("Passwords CSV (*.csv)", "*.csv") {
+                        match read_bounded_import_file(&path, MAX_IMPORT_FILE_BYTES) {
+                            Ok(raw) => {
+                                let now_unix = BrowserState::now_unix();
+                                let mut count = 0usize;
+                                self.mutate_persistent_state(true, |st| {
+                                    count = st.import_credentials_csv(&raw, now_unix);
+                                    count > 0
+                                });
+                                self.data_transfer_status = Some(if count > 0 {
+                                    format!("Imported {count} password(s).")
+                                } else {
+                                    "No valid passwords found in CSV.".to_string()
+                                });
+                                self.sync_ui();
+                            }
+                            Err(e) => {
+                                let msg = if e.starts_with("file too large") {
+                                    format!("Import failed: {e}")
+                                } else {
+                                    format!("CSV import failed: {e}")
+                                };
+                                self.data_transfer_status = Some(msg);
+                                self.sync_internal_ui();
+                            }
+                        }
+                    }
+                }
+            }
+            IpcCommand::ExportPasswordsCsv => {
+                if !self.is_incognito {
+                    if let Some(path) =
+                        pick_save_file_dialog("tpt-passwords.csv", "Passwords CSV (*.csv)", "*.csv")
+                    {
+                        let csv = self
+                            .state
+                            .read()
+                            .map(|st| st.export_credentials_csv())
+                            .unwrap_or_default();
+                        match std::fs::write(&path, csv) {
+                            Ok(()) => {
+                                self.data_transfer_status = Some("Passwords CSV exported.".to_string());
+                            }
+                            Err(e) => {
+                                self.data_transfer_status = Some(format!("CSV export failed: {e}"));
+                            }
+                        }
+                        self.sync_internal_ui();
+                    }
+                }
+            }
             IpcCommand::DismissDownload => {
                 let active_id = if self.is_incognito {
                     tpt_browser::ui::select_active_download_badge(
@@ -4244,6 +5908,10 @@ impl BrowserController {
             IpcCommand::WindowMaximize => {
                 self.window.set_maximized(!self.window.is_maximized());
             }
+            IpcCommand::WindowRestore => {
+                self.window.set_minimized(false);
+                self.window.set_maximized(false);
+            }
             IpcCommand::WindowClose => {
                 let _ = self.proxy.send_event(UserEvent::Window {
                     window_id: self.window.id(),
@@ -4253,43 +5921,94 @@ impl BrowserController {
             IpcCommand::DragWindow => {
                 let _ = self.window.drag_window();
             }
+            IpcCommand::DragTabWindow { grab_offset_x } => {
+                let _ = self.proxy.send_event(UserEvent::StartFloatingTabDrag {
+                    window_id: self.window.id(),
+                    grab_offset_x: grab_offset_x
+                        .filter(|v| v.is_finite())
+                        .unwrap_or(90.0)
+                        .clamp(24.0, 220.0),
+                });
+            }
             IpcCommand::OpenBackgroundTab { url } => {
-                let source_is_file = source_tab_id
+                if source_tab_id.is_some() {
+                    if source_tab_id != Some(self.tabs.active_tab_id()) {
+                        return;
+                    }
+                    if self
+                        .last_content_bg_tab_at
+                        .is_some_and(|t| t.elapsed() < Duration::from_millis(250))
+                    {
+                        return;
+                    }
+                    self.last_content_bg_tab_at = Some(Instant::now());
+                }
+                let source_tab_url = source_tab_id
                     .and_then(|id| self.tabs.get_tab(id))
-                    .is_some_and(|t| is_file_url(&t.url));
-                if !is_http_or_https(&url) && !(source_is_file && is_file_url(&url)) {
+                    .map(|t| t.url.as_str());
+                let source_is_file = source_tab_url.is_some_and(is_file_url);
+                let source_is_extension = source_tab_url.is_some_and(is_extension_url);
+                if !is_http_or_https(&url)
+                    && !(source_is_file && is_file_url(&url))
+                    && !(source_is_extension && is_extension_url(&url))
+                {
                     return;
                 }
                 let tab_host = source_tab_id
                     .and_then(|id| self.tabs.get_tab(id))
                     .and_then(|t| extract_host(&t.url));
-                let blocked = with_disabled_shield_hosts(
-                    &self.state,
-                    self.incognito_disabled_shield.as_ref(),
-                    |disabled| {
-                        self.shield
-                            .should_block_navigation(&url, tab_host.as_deref(), disabled)
-                    },
-                )
-                .unwrap_or(false);
+                let blocked = if is_extension_url(&url) {
+                    false
+                } else {
+                    with_disabled_shield_hosts(
+                        &self.state,
+                        self.incognito_disabled_shield.as_ref(),
+                        |disabled| {
+                            self.shield
+                                .should_block_navigation(&url, tab_host.as_deref(), disabled)
+                        },
+                    )
+                    .unwrap_or(false)
+                };
                 if blocked {
                     let tid = source_tab_id.unwrap_or_else(|| self.tabs.active_tab_id());
                     self.tabs.record_blocked(tid, 1);
                     self.sync_ui();
                     return;
                 }
-                let cleaned = clean_tracking_url(&url);
-                if is_http_or_https(&cleaned) || (source_is_file && is_file_url(&cleaned)) {
+                let mut target_url = if is_extension_url(&url) || !self.strip_tracking_params() {
+                    url
+                } else {
+                    clean_tracking_url(&url)
+                };
+                if self.https_only_mode() {
+                    if let Some(upgraded) = upgrade_http_to_https_if_eligible(&target_url) {
+                        target_url = upgraded;
+                    }
+                }
+                if is_http_or_https(&target_url)
+                    || (source_is_file && is_file_url(&target_url))
+                    || (source_is_extension && is_extension_url(&target_url))
+                {
                     let after_id = source_tab_id.unwrap_or_else(|| self.tabs.active_tab_id());
-                    let new_id = self.tabs.new_background_tab_after(after_id, &cleaned);
+                    let new_id = self.tabs.new_background_tab_after(after_id, &target_url);
                     self.spawn_or_rebuild_tab_webview(new_id);
                     self.update_visibility_and_bounds();
                     self.persist_session_tabs();
                     self.sync_ui();
                 }
             }
-            IpcCommand::SetFullscreen { fullscreen } => self.set_fullscreen(fullscreen),
-            IpcCommand::Shortcut { action } => self.handle_shortcut(&action),
+            IpcCommand::SetFullscreen { fullscreen } => {
+                if source_tab_id.is_some() && source_tab_id != Some(self.tabs.active_tab_id()) {
+                    return;
+                }
+                self.set_html_fullscreen(fullscreen);
+            }
+            IpcCommand::Shortcut { action } => match action.as_str() {
+                "tab_search" => self.open_floating_tool_popup(event_loop_target, "tab_search"),
+                "task_manager" => self.open_floating_tool_popup(event_loop_target, "task_manager"),
+                _ => self.handle_shortcut(&action),
+            },
             IpcCommand::PageMeta { title, url } => {
                 if let Some(tab_id) = source_tab_id {
                     let Some(current_tab_url) = self.tabs.get_tab(tab_id).map(|t| t.url.clone())
@@ -4312,127 +6031,566 @@ impl BrowserController {
                     self.sync_ui();
                 }
             }
-            IpcCommand::StartVisualSearch => self.start_visual_search_capture(),
-            IpcCommand::CloseVisualSearch => self.close_visual_search_panel(),
-            IpcCommand::VisualSearchPanelReady => {
-                if let Some(panel) = &mut self.visual_search_panel {
-                    panel.header_ready = true;
-                }
-                self.sync_visual_search_header();
+            IpcCommand::ShowTabHover { tab_id, x, y, width } => {
+                self.show_tab_hover_popup(event_loop_target, tab_id, x, y, width);
             }
-            IpcCommand::VisualSearchPickFile => self.pick_visual_search_file(),
-            IpcCommand::VisualSearchBack => {
-                if let Some(panel) = &self.visual_search_panel {
-                    let _ = try_webview_go_back(&panel.results_webview);
-                }
-            }
-            IpcCommand::VisualSearchOpenInTab => {
-                if let Some(url) = self
-                    .visual_search_panel
-                    .as_ref()
-                    .and_then(|p| p.current_url.clone())
-                    .filter(|u| is_http_or_https(u))
-                {
-                    self.open_url_in_new_tab(&url);
-                }
-            }
-            IpcCommand::VisualSearchToggleWide => {
-                if let Some(panel) = &mut self.visual_search_panel {
-                    panel.wide = !panel.wide;
-                }
-                self.update_visibility_and_bounds();
-                self.sync_visual_search_header();
-            }
-            IpcCommand::SetVisualSearchProvider { provider } => {
-                self.set_visual_search_provider(provider);
-            }
-            IpcCommand::SetVisualSearchHover { enabled } => {
-                self.set_visual_search_hover_enabled(enabled);
-            }
-            IpcCommand::VisualSearchImage {
-                url,
-                page_x,
-                page_y,
-                width,
-                height,
-            } => {
-                let active_id = self.tabs.active_tab_id();
-                if source_tab_id.is_some_and(|id| id != active_id) {
-                    return;
-                }
-                let trimmed = url.trim();
-                if is_http_or_https(trimmed) {
-                    self.run_visual_search_query(VisualSearchQuery::ImageUrl(trimmed.to_string()));
-                } else if let Some((bytes, mime, filename)) =
-                    parse_image_data_url(trimmed, MAX_VISUAL_SEARCH_IMAGE_BYTES)
-                {
-                    self.run_visual_search_query(VisualSearchQuery::ImageBytes {
-                        bytes,
-                        mime,
-                        filename,
-                    });
-                } else if width.is_finite()
-                    && height.is_finite()
-                    && page_x.is_finite()
-                    && page_y.is_finite()
-                    && (8.0..=4096.0).contains(&width)
-                    && (8.0..=4096.0).contains(&height)
-                {
-                    if let Some(tw) = self.content_webviews.get(&active_id) {
-                        capture_webview_clip_jpeg(
-                            &tw.webview,
-                            self.window.id(),
-                            active_id,
-                            page_x,
-                            page_y,
-                            width,
-                            height,
-                            self.proxy.clone(),
-                        );
-                    }
-                } else {
-                    self.start_visual_search_capture();
-                }
-            }
-            IpcCommand::AppMenuPopupReady => {
-                let mut eval_js = None;
-                if let Some(popup) = &mut self.app_menu_popup {
-                    popup.ready = true;
-                    eval_js = popup.pending_script.take();
-                }
-                if let Some(js) = eval_js {
-                    if let Some(popup) = &self.app_menu_popup {
-                        let _ = popup.webview.evaluate_script(&js);
-                    }
-                } else {
-                    self.sync_app_menu_popup(true);
-                }
-            }
-            IpcCommand::ShowAppMenuPopup {
+            IpcCommand::HideTabHover => self.hide_tab_hover_popup(),
+            IpcCommand::OmniboxQuery {
+                query,
                 x,
                 y,
-                anchor_height: _,
+                width,
             } => {
-                self.show_app_menu_popup(event_loop_target, x, y);
+                self.show_omnibox_popup(event_loop_target, &query, x, y, width);
             }
-            IpcCommand::CloseAppMenuPopup => {
-                self.hide_app_menu_popup(false);
+            IpcCommand::CloseOmnibox => self.hide_omnibox_popup(),
+            IpcCommand::OmniboxKey { key } => {
+                if let Some(popup) = &self.omnibox_popup {
+                    if popup.visible || popup.pending_show {
+                        if let Ok(key_json) = serde_json::to_string(&key) {
+                            let escaped = Self::escape_script_json(&key_json);
+                            let js = format!(
+                                "window.__veloOmniboxKey && window.__veloOmniboxKey({escaped});"
+                            );
+                            let _ = popup.webview.evaluate_script(&js);
+                        }
+                    }
+                }
             }
-            IpcCommand::ResizeAppMenuPopup { width, height } => {
-                self.resize_app_menu_popup(width, height);
-            }
-            IpcCommand::NewWindow => self.handle_shortcut("new_window"),
-            IpcCommand::ZoomIn => self.apply_zoom_action("zoom_in"),
-            IpcCommand::ZoomOut => self.apply_zoom_action("zoom_out"),
-            IpcCommand::ToggleFullscreen => self.handle_shortcut("toggle_fullscreen"),
-            IpcCommand::PrintPage => self.handle_shortcut("print_page"),
-            IpcCommand::TranslatePage => self.translate_active_page(),
-            IpcCommand::ToggleDevtools => self.handle_shortcut("toggle_devtools"),
-            IpcCommand::OpenFindBar => {
-                self.handle_shortcut("find_in_page");
-                focus_webview_if_needed(&self.chrome_webview);
+            IpcCommand::TabHoverPopupReady
+            | IpcCommand::ResizeTabHoverPopup { .. }
+            | IpcCommand::OmniboxPopupReady
+            | IpcCommand::ResizeOmniboxPopup { .. }
+            | IpcCommand::OmniboxSelect { .. }
+            | IpcCommand::OmniboxFill { .. } => {}
+        }
+    }
+
+    fn toggle_mute_tab(&mut self, tab_id: u64) {
+        let Some(new_muted) = self.tabs.toggle_mute(tab_id) else {
+            return;
+        };
+        if let Some(tw) = self.content_webviews.get(&tab_id) {
+            let _ = set_webview_muted(&tw.webview, new_muted);
+        }
+        self.sync_chrome_ui();
+        self.refresh_open_volume_menu();
+    }
+
+    fn set_tab_volume(&mut self, tab_id: u64, volume: u8) {
+        let Some(vol) = self.tabs.set_volume(tab_id, volume) else {
+            return;
+        };
+        let was_muted = self.tabs.get_tab(tab_id).is_some_and(|t| t.muted);
+        let want_muted = vol == 0;
+        if was_muted != want_muted {
+            self.tabs.set_audio_state(tab_id, None, Some(want_muted));
+            if let Some(tw) = self.content_webviews.get(&tab_id) {
+                let _ = set_webview_muted(&tw.webview, want_muted);
             }
         }
+        if let Some(tw) = self.content_webviews.get(&tab_id) {
+            let _ = set_webview_volume(&tw.webview, vol);
+        }
+        self.sync_chrome_ui();
+        self.refresh_open_volume_menu();
+    }
+
+    fn reset_all_tab_volumes(&mut self) {
+        let ids: Vec<u64> = self.tabs.tabs().iter().map(|t| t.id).collect();
+        for id in ids {
+            self.tabs.set_volume(id, 100);
+            self.tabs.set_audio_state(id, None, Some(false));
+            if let Some(tw) = self.content_webviews.get(&id) {
+                let _ = set_webview_muted(&tw.webview, false);
+                let _ = set_webview_volume(&tw.webview, 100);
+            }
+        }
+        self.sync_chrome_ui();
+        self.refresh_open_volume_menu();
+    }
+
+    fn is_force_dark_enabled(&self) -> bool {
+        if self.is_incognito {
+            self.incognito_force_dark_mode
+        } else {
+            self.state
+                .read()
+                .map(|s| s.force_dark_mode)
+                .unwrap_or(false)
+        }
+    }
+
+    fn is_force_dark_enabled_for_url(&self, url: &str) -> bool {
+        if !self.is_force_dark_enabled() || !is_http_or_https(url) {
+            return false;
+        }
+        let Some(host) = extract_host(url) else {
+            return true;
+        };
+        let key = host.to_ascii_lowercase();
+        if self.is_incognito {
+            return !self.incognito_force_dark_excluded.contains(&key);
+        }
+        !self
+            .state
+            .read()
+            .map(|s| s.force_dark_excluded_hosts.contains(&key))
+            .unwrap_or(false)
+    }
+
+    fn open_floating_tool_popup(
+        &mut self,
+        target_loop: &EventLoopWindowTarget<UserEvent>,
+        mode: &str,
+    ) {
+        let (cw_px, _) = client_size_px(&self.window);
+        let scale = self.window.scale_factor();
+        let x_log = ((cw_px as f64 / scale) - 12.0).max(12.0);
+        let y_log = if self.is_fullscreen { 12.0 } else { 82.0 };
+        self.show_bookmark_popup(target_loop, mode, None, None, x_log, y_log);
+    }
+
+    fn active_vpn_timezone_override(&self) -> Option<&'static str> {
+        let sync_tz = self
+            .state
+            .read()
+            .map(|s| s.vpn_sync_timezone)
+            .unwrap_or(true);
+        if !sync_tz {
+            return None;
+        }
+        let snap = self.vpn_status_snapshot();
+        if !snap.enabled {
+            return None;
+        }
+        let srv = snap
+            .servers
+            .iter()
+            .find(|s| s.id == snap.active_server_id)?;
+        timezone_for_vpn_country(&srv.country)
+    }
+
+    fn sync_all_webviews_timezone(&self, force: bool) {
+        let tz = self.active_vpn_timezone_override();
+        if !force && self.last_applied_vpn_tz.get() == tz {
+            return;
+        }
+        self.last_applied_vpn_tz.set(tz);
+        for (&tab_id, tw) in &self.content_webviews {
+            if self
+                .tabs
+                .get_tab(tab_id)
+                .is_some_and(|t| is_http_or_https(&t.url))
+            {
+                set_webview_timezone_override(&tw.webview, tz);
+            }
+        }
+    }
+
+    fn toggle_force_dark_mode(&mut self) {
+        let next = if self.is_incognito {
+            self.incognito_force_dark_mode = !self.incognito_force_dark_mode;
+            self.incognito_force_dark_mode
+        } else {
+            let mut val = false;
+            self.mutate_persistent_state(true, |st| {
+                st.force_dark_mode = !st.force_dark_mode;
+                val = st.force_dark_mode;
+                true
+            });
+            val
+        };
+        for (&tab_id, tw) in &self.content_webviews {
+            if let Some(tab) = self.tabs.get_tab(tab_id).filter(|t| is_http_or_https(&t.url)) {
+                set_webview_force_dark(&tw.webview, next && self.is_force_dark_enabled_for_url(&tab.url));
+            }
+        }
+        self.sync_ui();
+    }
+
+    fn toggle_reader_mode(&self) {
+        let Some(tab) = self.tabs.active_tab() else {
+            return;
+        };
+        if !is_http_or_https(&tab.url) {
+            return;
+        }
+        let script = r#"
+(function() {
+  const HOST_ID = '__tpt_reader_overlay';
+  const existing = document.getElementById(HOST_ID);
+  const closeReader = () => {
+    const el = document.getElementById(HOST_ID);
+    if (el) el.remove();
+    if (document.documentElement.dataset.tptPrevOverflow !== undefined) {
+      document.documentElement.style.overflow = document.documentElement.dataset.tptPrevOverflow;
+      delete document.documentElement.dataset.tptPrevOverflow;
+    }
+  };
+  if (existing) {
+    closeReader();
+    return;
+  }
+  const pickSource = () => {
+    const direct = document.querySelector('article, main, [role="main"]');
+    if (direct && (direct.innerText || '').trim().length >= 200) return direct;
+    let best = document.body;
+    let bestScore = 0;
+    const candidates = document.querySelectorAll('article, main, section, div');
+    for (let i = 0; i < candidates.length && i < 250; i++) {
+      const c = candidates[i];
+      if (!c || c.closest('nav, header, footer, aside')) continue;
+      const pCount = c.querySelectorAll('p').length;
+      const textLen = (c.innerText || '').trim().length;
+      const score = textLen + pCount * 120;
+      if (score > bestScore && textLen >= 200) {
+        bestScore = score;
+        best = c;
+      }
+    }
+    return best || document.body;
+  };
+  const ALLOWED = new Set(['H1','H2','H3','H4','H5','H6','P','UL','OL','LI','BLOCKQUOTE','PRE','CODE','STRONG','B','EM','I','A','IMG','FIGURE','FIGCAPTION','HR','BR','TABLE','THEAD','TBODY','TR','TH','TD']);
+  const SKIP = new Set(['SCRIPT','STYLE','NOSCRIPT','IFRAME','NAV','HEADER','FOOTER','ASIDE','BUTTON','FORM','INPUT','SELECT','TEXTAREA','SVG']);
+  const sanitizeClone = (node, depth) => {
+    if (!node || depth > 24) return null;
+    if (node.nodeType === 3) {
+      return document.createTextNode(node.nodeValue || '');
+    }
+    if (node.nodeType !== 1) return null;
+    const tag = node.tagName.toUpperCase();
+    if (SKIP.has(tag)) return null;
+    const outTag = ALLOWED.has(tag) ? tag.toLowerCase() : 'div';
+    const out = document.createElement(outTag);
+    if (outTag === 'a') {
+      const href = node.getAttribute('href') || '';
+      if (/^https?:\/\//i.test(href)) {
+        out.setAttribute('href', href);
+        out.setAttribute('target', '_blank');
+        out.setAttribute('rel', 'noopener noreferrer');
+      }
+    } else if (outTag === 'img') {
+      const src = node.currentSrc || node.getAttribute('src') || '';
+      if (/^(https?:\/\/|data:image\/)/i.test(src)) {
+        out.setAttribute('src', src);
+        out.setAttribute('alt', node.getAttribute('alt') || '');
+      } else {
+        return null;
+      }
+    }
+    for (let c = node.firstChild; c; c = c.nextSibling) {
+      const cleanChild = sanitizeClone(c, depth + 1);
+      if (cleanChild) out.appendChild(cleanChild);
+    }
+    return out;
+  };
+
+  document.documentElement.dataset.tptPrevOverflow = document.documentElement.style.overflow || '';
+  document.documentElement.style.overflow = 'hidden';
+
+  const host = document.createElement('div');
+  host.id = HOST_ID;
+  host.style.cssText = 'position:fixed;inset:0;z-index:2147483647;';
+  const shadow = host.attachShadow({ mode: 'open' });
+  const style = document.createElement('style');
+  style.textContent = `
+    :host { all: initial; }
+    .wrap { position:fixed; inset:0; overflow-y:auto; background:#141518; color:#e6e8ec; font-family:Georgia,"Segoe UI",serif; transition:background .15s,color .15s; }
+    .wrap[data-theme="sepia"] { background:#f4ecd8; color:#3b2f1e; }
+    .wrap[data-theme="light"] { background:#fafafa; color:#1f2328; }
+    .bar { position:sticky; top:0; z-index:2; display:flex; align-items:center; justify-content:space-between; gap:8px; padding:10px 20px; background:rgba(20,21,24,.92); backdrop-filter:blur(8px); border-bottom:1px solid rgba(128,128,128,.22); font-family:"Segoe UI",system-ui,sans-serif; font-size:13px; }
+    .wrap[data-theme="sepia"] .bar { background:rgba(244,236,216,.94); }
+    .wrap[data-theme="light"] .bar { background:rgba(250,250,250,.94); }
+    .grp { display:flex; align-items:center; gap:6px; }
+    button { border:1px solid rgba(128,128,128,.35); background:transparent; color:inherit; border-radius:7px; padding:4px 10px; font-size:12px; cursor:pointer; }
+    button:hover { background:rgba(128,128,128,.16); }
+    button.active { border-color:#38bdf8; color:#38bdf8; }
+    article.reader-body { max-width:720px; margin:28px auto 72px; padding:0 24px; line-height:1.72; font-size:18px; }
+    article.reader-body h1 { font-size:1.85em; line-height:1.25; margin:0 0 12px; }
+    article.reader-body h2, article.reader-body h3 { margin:1.3em 0 .5em; line-height:1.3; }
+    article.reader-body p { margin:0 0 1em; }
+    article.reader-body img { max-width:100%; height:auto; border-radius:8px; margin:12px 0; }
+    article.reader-body a { color:#38bdf8; }
+    article.reader-body pre { overflow-x:auto; padding:12px; border-radius:8px; background:rgba(128,128,128,.15); font-size:.86em; }
+    article.reader-body blockquote { border-left:3px solid #38bdf8; margin:1em 0; padding:4px 14px; opacity:.9; }
+    .meta { opacity:.65; font-size:13px; margin-bottom:22px; font-family:"Segoe UI",system-ui,sans-serif; }
+  `;
+  const wrap = document.createElement('div');
+  wrap.className = 'wrap';
+  wrap.dataset.theme = 'dark';
+
+  const bar = document.createElement('div');
+  bar.className = 'bar';
+  const left = document.createElement('div');
+  left.className = 'grp';
+  left.textContent = 'Reader Mode';
+  const right = document.createElement('div');
+  right.className = 'grp';
+
+  let fontSize = 18;
+  const article = document.createElement('article');
+  article.className = 'reader-body';
+
+  const btnDec = document.createElement('button');
+  btnDec.textContent = 'A-';
+  btnDec.onclick = () => { fontSize = Math.max(13, fontSize - 2); article.style.fontSize = fontSize + 'px'; };
+  const btnInc = document.createElement('button');
+  btnInc.textContent = 'A+';
+  btnInc.onclick = () => { fontSize = Math.min(28, fontSize + 2); article.style.fontSize = fontSize + 'px'; };
+
+  const themeBtns = [];
+  ['dark', 'sepia', 'light'].forEach((t) => {
+    const b = document.createElement('button');
+    b.textContent = t[0].toUpperCase() + t.slice(1);
+    if (t === 'dark') b.classList.add('active');
+    b.onclick = () => {
+      wrap.dataset.theme = t;
+      themeBtns.forEach((x) => x.classList.toggle('active', x === b));
+    };
+    themeBtns.push(b);
+    right.appendChild(b);
+  });
+
+  const btnPrint = document.createElement('button');
+  btnPrint.textContent = 'Print';
+  btnPrint.onclick = () => window.print();
+  const btnClose = document.createElement('button');
+  btnClose.textContent = 'Close';
+  btnClose.onclick = closeReader;
+
+  right.prepend(btnInc);
+  right.prepend(btnDec);
+  right.appendChild(btnPrint);
+  right.appendChild(btnClose);
+  bar.appendChild(left);
+  bar.appendChild(right);
+
+  const h1 = document.createElement('h1');
+  h1.textContent = document.title || location.hostname;
+  const meta = document.createElement('div');
+  meta.className = 'meta';
+  meta.textContent = location.hostname;
+  article.appendChild(h1);
+  article.appendChild(meta);
+  const cleaned = sanitizeClone(pickSource(), 0);
+  if (cleaned) article.appendChild(cleaned);
+
+  wrap.appendChild(bar);
+  wrap.appendChild(article);
+  shadow.appendChild(style);
+  shadow.appendChild(wrap);
+  document.documentElement.appendChild(host);
+
+  const onKey = (e) => {
+    if (e.key === 'Escape') {
+      closeReader();
+      window.removeEventListener('keydown', onKey, true);
+    }
+  };
+  window.addEventListener('keydown', onKey, true);
+})();
+"#;
+        self.eval_on_active(script);
+    }
+
+    fn set_split_ratio(&mut self, ratio: f64) {
+        if !ratio.is_finite() {
+            return;
+        }
+        let clamped = ratio.clamp(0.2, 0.8);
+        self.split_ratio = clamped;
+        self.mutate_persistent_state(false, |st| {
+            if (st.split_ratio - clamped).abs() < 0.001 {
+                return false;
+            }
+            st.split_ratio = clamped;
+            true
+        });
+        self.update_visibility_and_bounds();
+        self.sync_chrome_ui();
+    }
+
+    fn handle_credential_submitted(
+        &mut self,
+        source_tab_id: Option<u64>,
+        raw_origin: String,
+        username: String,
+        password: String,
+        event_loop_target: &EventLoopWindowTarget<UserEvent>,
+    ) {
+        if self.is_incognito || password.is_empty() {
+            return;
+        }
+        if !self.state.read().map(|s| s.offer_save_passwords).unwrap_or(true) {
+            return;
+        }
+        let Some(tab_id) = source_tab_id else {
+            return;
+        };
+        if tab_id != self.tabs.active_tab_id() {
+            return;
+        }
+        let Some(origin) = normalize_credential_origin(&raw_origin) else {
+            return;
+        };
+        let tab_url = self
+            .tabs
+            .get_tab(tab_id)
+            .map(|t| t.url.clone())
+            .unwrap_or_default();
+        if normalize_credential_origin(&tab_url).as_deref() != Some(origin.as_str()) {
+            return;
+        }
+        let clean_user: String = username
+            .chars()
+            .filter(|c| !c.is_control())
+            .collect::<String>()
+            .trim()
+            .chars()
+            .take(512)
+            .collect();
+        let (already_exact, is_update) = self
+            .state
+            .read()
+            .map(|st| {
+                let matches = st.credentials_for_origin(&origin);
+                let exact = matches.iter().any(|c| {
+                    c.username == clean_user
+                        && st
+                            .decrypt_credential(c.id)
+                            .is_ok_and(|pw| pw == password)
+                });
+                let upd = matches.iter().any(|c| c.username == clean_user);
+                (exact, upd)
+            })
+            .unwrap_or((false, false));
+        if already_exact {
+            return;
+        }
+        let host = extract_host(&origin).unwrap_or_else(|| origin.clone());
+        self.pending_credential = Some(PendingCredential {
+            origin,
+            host,
+            username: clean_user,
+            password,
+            is_update,
+        });
+        self.sync_chrome_ui();
+        let (w, _) = client_size_px(&self.window);
+        let scale = self.window.scale_factor().max(0.5);
+        let anchor_x = ((w as f64) / scale - 110.0).max(80.0);
+        let anchor_y = 44.0;
+        self.show_bookmark_popup(
+            event_loop_target,
+            "password_prompt",
+            None,
+            None,
+            anchor_x,
+            anchor_y,
+        );
+    }
+
+    fn autofill_credential(&self, id: u64) {
+        if self.is_incognito {
+            return;
+        }
+        let active_id = self.tabs.active_tab_id();
+        let Some(active_tab) = self.tabs.active_tab() else {
+            return;
+        };
+        let Some(active_origin) = normalize_credential_origin(&active_tab.url) else {
+            return;
+        };
+        let Ok(st) = self.state.read() else {
+            return;
+        };
+        let Some(cred) = st.credentials.iter().find(|c| c.id == id) else {
+            return;
+        };
+        if cred.origin != active_origin {
+            return;
+        }
+        let Ok(password) = st.decrypt_credential(id) else {
+            return;
+        };
+        let Some(tw) = self.content_webviews.get(&active_id) else {
+            return;
+        };
+        let (Ok(origin_raw), Ok(user_raw), Ok(pass_raw)) = (
+            serde_json::to_string(&cred.origin),
+            serde_json::to_string(&cred.username),
+            serde_json::to_string(&password),
+        ) else {
+            return;
+        };
+        let origin_js = Self::escape_script_json(&origin_raw);
+        let user_js = Self::escape_script_json(&user_raw);
+        let pass_js = Self::escape_script_json(&pass_raw);
+        let script = format!(
+            r#"(function(){{
+                if (window.location.origin !== {origin_js}) return;
+                const setVal = (el, val) => {{
+                    if (!el) return;
+                    const proto = Object.getPrototypeOf(el);
+                    const desc = Object.getOwnPropertyDescriptor(proto, 'value');
+                    if (desc && desc.set) desc.set.call(el, val); else el.value = val;
+                    el.dispatchEvent(new Event('input', {{ bubbles: true }}));
+                    el.dispatchEvent(new Event('change', {{ bubbles: true }}));
+                }};
+                const vis = (el) => {{
+                    if (!el || el.disabled || el.type === 'hidden') return false;
+                    const r = el.getBoundingClientRect();
+                    return r.width > 0 && r.height > 0;
+                }};
+                const pws = Array.from(document.querySelectorAll('input[type="password"]')).filter(vis);
+                const pw = pws[0] || document.querySelector('input[type="password"]');
+                if (!pw) return;
+                const scope = pw.form || document;
+                const inputs = Array.from(scope.querySelectorAll('input'));
+                const pwIdx = inputs.indexOf(pw);
+                let userEl = null;
+                for (let i = (pwIdx >= 0 ? pwIdx - 1 : inputs.length - 1); i >= 0; i--) {{
+                    const t = (inputs[i].type || 'text').toLowerCase();
+                    if ((t === 'email' || t === 'text' || t === 'tel') && vis(inputs[i])) {{
+                        userEl = inputs[i];
+                        break;
+                    }}
+                }}
+                if (userEl && {user_js}) setVal(userEl, {user_js});
+                setVal(pw, {pass_js});
+            }})();"#
+        );
+        let _ = tw.webview.evaluate_script(&script);
+    }
+
+    fn reveal_credential(&self, id: u64) {
+        if self.is_incognito {
+            return;
+        }
+        let active_id = self.tabs.active_tab_id();
+        let Some(active_tab) = self.tabs.active_tab() else {
+            return;
+        };
+        if !active_tab.url.eq_ignore_ascii_case(SETTINGS_URL) {
+            return;
+        }
+        let Ok(st) = self.state.read() else {
+            return;
+        };
+        let Ok(pw) = st.decrypt_credential(id) else {
+            return;
+        };
+        let Some(tw) = self.content_webviews.get(&active_id) else {
+            return;
+        };
+        let Ok(pw_raw) = serde_json::to_string(&pw) else {
+            return;
+        };
+        let pw_js = Self::escape_script_json(&pw_raw);
+        let script =
+            format!("window.__veloCredentialRevealed && window.__veloCredentialRevealed({id}, {pw_js});");
+        let _ = tw.webview.evaluate_script(&script);
     }
 
     fn open_url_in_new_tab(&mut self, target_url: &str) {
@@ -4459,13 +6617,66 @@ impl BrowserController {
             WindowEventKind::SettingsPopupIpcMessage { raw } => {
                 self.handle_settings_popup_ipc(&raw, event_loop_target);
             }
-            WindowEventKind::AppMenuPopupIpcMessage { raw } => {
-                self.handle_app_menu_popup_ipc(&raw, event_loop_target);
+            WindowEventKind::TabHoverPopupIpcMessage { raw } => {
+                self.handle_tab_hover_popup_ipc(&raw);
+            }
+            WindowEventKind::OmniboxPopupIpcMessage { raw } => {
+                self.handle_omnibox_popup_ipc(&raw, event_loop_target);
+            }
+            WindowEventKind::TabPreviewCaptured { tab_id, data_url } => {
+                self.tab_previews
+                    .insert(tab_id, (data_url, Instant::now()));
+                if self.hovered_tab_id == Some(tab_id) {
+                    self.refresh_open_tab_hover_popup();
+                }
+            }
+            WindowEventKind::CheckTabHoverCursor => {
+                if self
+                    .hovered_tab_rect_px
+                    .is_none_or(|rect| !is_cursor_in_screen_rect(rect))
+                {
+                    self.hide_tab_hover_popup();
+                }
+            }
+            WindowEventKind::CheckFullscreenExitCursor => {
+                self.check_fullscreen_exit_cursor();
+            }
+            WindowEventKind::FullscreenExitAnimStep { x, y, alpha } => {
+                if let Some(overlay) = &self.fullscreen_exit_popup {
+                    overlay.set_pos_and_alpha(x, y, alpha);
+                }
             }
             WindowEventKind::TitleChanged { tab_id, title } => {
                 self.update_history_title_for_tab(tab_id, &title);
                 self.tabs.update_tab_meta(tab_id, Some(title), None);
                 self.sync_ui();
+                if self.hovered_tab_id == Some(tab_id) {
+                    self.refresh_open_tab_hover_popup();
+                }
+            }
+            WindowEventKind::TabAudioChanged {
+                tab_id,
+                audible,
+                muted,
+            } => {
+                if self.tabs.set_audio_state(tab_id, Some(audible), Some(muted)) {
+                    self.sync_chrome_ui();
+                    self.refresh_open_volume_menu();
+                    if self.hovered_tab_id == Some(tab_id) {
+                        self.refresh_open_tab_hover_popup();
+                    }
+                }
+            }
+            WindowEventKind::TabFocused { tab_id } => {
+                if let Some((l, r)) = self.split_tabs.get() {
+                    if (l == tab_id || r == tab_id) && self.tabs.active_tab_id() != tab_id {
+                        if let Some(outcome) = self.tabs.activate_tab(tab_id) {
+                            let _ = outcome;
+                            self.update_visibility_and_bounds();
+                            self.sync_ui();
+                        }
+                    }
+                }
             }
             WindowEventKind::TabUrlChanged { tab_id, url } => {
                 let old_url = self
@@ -4476,6 +6687,19 @@ impl BrowserController {
                 let old_shield = self.is_shield_enabled_for_url(&old_url);
                 let new_shield = self.is_shield_enabled_for_url(&url);
                 self.tabs.navigate_to_url(tab_id, &url);
+                if self
+                    .find_session
+                    .as_ref()
+                    .is_some_and(|s| s.tab_id == tab_id)
+                {
+                    self.find_session = None;
+                    if self.find_bar_open
+                        && tab_id == self.tabs.active_tab_id()
+                        && !self.find_query.is_empty()
+                    {
+                        self.push_find_result_to_chrome(0, 0, true);
+                    }
+                }
                 let new_title = self
                     .tabs
                     .get_tab(tab_id)
@@ -4484,10 +6708,48 @@ impl BrowserController {
                 self.record_history_visit(&url, &new_title);
                 if !is_internal_url(&old_url) && old_shield != new_shield {
                     self.spawn_or_rebuild_tab_webview(tab_id);
+                } else if is_http_or_https(&url) && extract_host(&old_url) != extract_host(&url) {
+                    let fp_mode = if new_shield {
+                        self.fingerprint_protection()
+                    } else {
+                        FingerprintProtection::Off
+                    };
+                    let vpn_tz = self.active_vpn_timezone_override();
+                    if let Some(tw) = self.content_webviews.get(&tab_id) {
+                        sync_webview_cdp_fingerprint_overrides_on_reuse(
+                            &tw.webview,
+                            &old_url,
+                            &url,
+                            fp_mode,
+                            generate_session_seed(),
+                        );
+                        if vpn_tz.is_some() {
+                            set_webview_timezone_override(&tw.webview, vpn_tz);
+                        }
+                    }
+                    let desired_zoom = self.zoom_factor_for_url(&url);
+                    if self
+                        .tabs
+                        .get_tab(tab_id)
+                        .is_some_and(|t| (t.zoom_factor - desired_zoom).abs() > 0.005)
+                    {
+                        let _ = self.tabs.set_zoom(tab_id, desired_zoom);
+                        if let Some(tw) = self.content_webviews.get(&tab_id) {
+                            let _ = tw.webview.zoom(desired_zoom);
+                        }
+                    }
+                    if self.is_force_dark_enabled() {
+                        if let Some(tw) = self.content_webviews.get(&tab_id) {
+                            set_webview_force_dark(&tw.webview, self.is_force_dark_enabled_for_url(&url));
+                        }
+                    }
                 }
                 self.update_visibility_and_bounds();
                 self.persist_session_tabs();
                 self.sync_ui();
+                if self.hovered_tab_id == Some(tab_id) {
+                    self.refresh_open_tab_hover_popup();
+                }
             }
             WindowEventKind::NavigateCleaned { tab_id, clean_url } => {
                 // Keep any active Back/Forward traversal so stack accounting remains accurate.
@@ -4501,9 +6763,36 @@ impl BrowserController {
             }
             WindowEventKind::PageLoadChanged { tab_id, loading } => {
                 let state_changed = self.tabs.set_loading(tab_id, loading);
-                if !loading {
+                if loading {
+                    if self
+                        .find_session
+                        .as_ref()
+                        .is_some_and(|s| s.tab_id == tab_id)
+                    {
+                        self.find_session = None;
+                    }
+                } else {
+                    if let Some(vol) = self.tabs.get_tab(tab_id).map(|t| t.volume).filter(|&v| v != 100) {
+                        if let Some(tw) = self.content_webviews.get(&tab_id) {
+                            let _ = set_webview_volume(&tw.webview, vol);
+                        }
+                    }
                     self.flush_dirty_state();
-                    if tab_id != self.tabs.active_tab_id() || self.window.is_minimized() {
+                    if tab_id == self.tabs.active_tab_id() {
+                        self.capture_active_tab_preview_if_needed(true);
+                        if self.find_bar_open
+                            && !self.find_query.is_empty()
+                            && self.find_session.is_none()
+                        {
+                            self.handle_find_in_page(
+                                self.find_query.clone(),
+                                true,
+                                false,
+                                false,
+                            );
+                        }
+                    }
+                    if self.window.is_minimized() && !self.is_youtube_tab_keepalive(tab_id) {
                         if let Some(tw) = self.content_webviews.get(&tab_id) {
                             suspend_background_webview(&tw.webview);
                         }
@@ -4517,6 +6806,9 @@ impl BrowserController {
                             .is_some_and(|t| t.blocked_count > 0))
                 {
                     self.sync_chrome_ui();
+                }
+                if self.hovered_tab_id == Some(tab_id) {
+                    self.refresh_open_tab_hover_popup();
                 }
             }
             WindowEventKind::FaviconChanged { tab_id, data_url } => {
@@ -4534,6 +6826,9 @@ impl BrowserController {
                 }
                 if self.tabs.set_favicon(tab_id, data_url) {
                     self.sync_chrome_ui();
+                    if self.hovered_tab_id == Some(tab_id) {
+                        self.refresh_open_tab_hover_popup();
+                    }
                 }
             }
             WindowEventKind::DownloadUpdated { entry } => {
@@ -4541,9 +6836,10 @@ impl BrowserController {
                 self.sync_ui();
             }
             WindowEventKind::OpenPopupInNewTab { url, after_tab_id } => {
-                let new_id = self.tabs.new_background_tab_after(after_tab_id, &url);
+                let new_id = self.tabs.new_tab_after(after_tab_id, &url);
                 self.spawn_or_rebuild_tab_webview(new_id);
                 self.update_visibility_and_bounds();
+                self.focus_active_content();
                 self.persist_session_tabs();
                 self.sync_ui();
             }
@@ -4563,7 +6859,11 @@ impl BrowserController {
                 ) {
                     return;
                 }
-                self.handle_shortcut(&action);
+                match action.as_str() {
+                    "tab_search" => self.open_floating_tool_popup(event_loop_target, "tab_search"),
+                    "task_manager" => self.open_floating_tool_popup(event_loop_target, "task_manager"),
+                    _ => self.handle_shortcut(&action),
+                }
             }
             WindowEventKind::SettleActiveTab { seq } => {
                 self.settle_active_tab(seq);
@@ -4613,6 +6913,131 @@ impl BrowserController {
             WindowEventKind::RefreshCookiesRequested => {
                 fetch_webview_cookies(&self.chrome_webview, self.window.id(), self.proxy.clone());
             }
+            WindowEventKind::ExtensionsLoaded { extensions } => {
+                let sources = self
+                    .state
+                    .read()
+                    .ok()
+                    .map(|st| st.extension_sources.clone())
+                    .unwrap_or_default();
+                let mut entries: Vec<BrowserExtensionEntry> = extensions
+                    .into_iter()
+                    .map(|raw| {
+                        let source_path = sources.get(&raw.id).map(|s| s.path.clone());
+                        let meta = source_path
+                            .as_deref()
+                            .and_then(|p| read_manifest_meta(Path::new(p)));
+                        let popup_url = meta
+                            .as_ref()
+                            .and_then(|m| m.default_popup.as_deref())
+                            .and_then(|rel| build_extension_page_url(&raw.id, rel));
+                        let options_url = meta
+                            .as_ref()
+                            .and_then(|m| m.options_page.as_deref())
+                            .and_then(|rel| build_extension_page_url(&raw.id, rel));
+                        BrowserExtensionEntry {
+                            id: raw.id,
+                            name: raw.name,
+                            enabled: raw.enabled,
+                            version: meta.as_ref().and_then(|m| m.version.clone()),
+                            description: meta.as_ref().and_then(|m| m.description.clone()),
+                            popup_url,
+                            options_url,
+                            source_path,
+                        }
+                    })
+                    .collect();
+                entries.sort_by(|a, b| {
+                    a.name
+                        .to_ascii_lowercase()
+                        .cmp(&b.name.to_ascii_lowercase())
+                        .then_with(|| a.id.cmp(&b.id))
+                });
+                self.cached_extensions = entries;
+                self.sync_internal_ui();
+            }
+            WindowEventKind::ExtensionAdded {
+                result,
+                path,
+                managed,
+            } => {
+                match result {
+                    Ok((id, name)) => {
+                        if !path.is_empty() {
+                            self.mutate_persistent_state(true, |st| {
+                                st.extension_sources.insert(
+                                    id.clone(),
+                                    StoredExtensionSource {
+                                        path: path.clone(),
+                                        managed,
+                                    },
+                                );
+                                true
+                            });
+                        }
+                        self.extension_status = Some(format!("Loaded extension \"{name}\""));
+                        if !self.is_incognito {
+                            fetch_webview_extensions(
+                                &self.chrome_webview,
+                                self.window.id(),
+                                self.proxy.clone(),
+                            );
+                        }
+                    }
+                    Err(msg) => {
+                        if managed {
+                            remove_managed_extension_dir(
+                                Path::new(&path),
+                                &BrowserState::extensions_dir(),
+                            );
+                        }
+                        self.extension_status = Some(msg);
+                    }
+                }
+                self.sync_internal_ui();
+            }
+            WindowEventKind::ExtensionRemoved { id, ok } => {
+                if ok {
+                    let mut removed_source: Option<StoredExtensionSource> = None;
+                    self.mutate_persistent_state(true, |st| {
+                        removed_source = st.extension_sources.remove(&id);
+                        removed_source.is_some()
+                    });
+                    if let Some(src) = removed_source {
+                        if src.managed {
+                            remove_managed_extension_dir(
+                                Path::new(&src.path),
+                                &BrowserState::extensions_dir(),
+                            );
+                        }
+                    }
+                    self.extension_status = Some("Extension removed".to_string());
+                } else {
+                    self.extension_status = Some("Failed to remove extension".to_string());
+                }
+                if !self.is_incognito {
+                    fetch_webview_extensions(
+                        &self.chrome_webview,
+                        self.window.id(),
+                        self.proxy.clone(),
+                    );
+                }
+                self.sync_internal_ui();
+            }
+            WindowEventKind::RefreshExtensionsRequested => {
+                if !self.is_incognito {
+                    fetch_webview_extensions(
+                        &self.chrome_webview,
+                        self.window.id(),
+                        self.proxy.clone(),
+                    );
+                }
+            }
+            WindowEventKind::TabMemoryUsageLoaded { mut memory_by_tab } => {
+                memory_by_tab.retain(|tab_id, _| self.content_webviews.contains_key(tab_id));
+                self.tab_memory_bytes = memory_by_tab;
+                self.refresh_open_tab_hover_popup();
+            }
             WindowEventKind::ProfilePermissionsLoaded { rules } => {
                 let mut changed = false;
                 if let Some(lock) = &self.incognito_permissions {
@@ -4661,83 +7086,146 @@ impl BrowserController {
                 }
             }
             WindowEventKind::PermissionObserved { origin, kind } => {
-                let now_unix = BrowserState::now_unix();
-                if let Some(existing) = self
-                    .observed_permissions
-                    .iter_mut()
-                    .find(|obs| obs.origin == origin && obs.kind == kind)
-                {
-                    existing.last_seen_unix = now_unix;
-                } else {
-                    self.observed_permissions.insert(
-                        0,
-                        ObservedPermissionSite {
-                            origin,
-                            kind,
-                            last_seen_unix: now_unix,
-                        },
-                    );
-                    self.observed_permissions.truncate(64);
-                }
-                fetch_webview_profile_permissions(
-                    &self.chrome_webview,
-                    self.window.id(),
-                    self.proxy.clone(),
-                );
-                self.sync_internal_ui();
-                self.sync_settings_popup(false);
+                self.record_observed_permission(origin, kind);
             }
-            WindowEventKind::VisualSearchPanelIpcMessage { raw } => {
-                self.handle_visual_search_panel_ipc(&raw, event_loop_target);
-            }
-            WindowEventKind::VisualSearchOverlayIpcMessage { raw } => {
-                self.handle_visual_search_overlay_ipc(&raw, false);
-            }
-            WindowEventKind::VisualSearchEmptyIpcMessage { raw } => {
-                self.handle_visual_search_overlay_ipc(&raw, true);
-            }
-            WindowEventKind::StartVisualSearchCapture => {
-                self.start_visual_search_capture();
-            }
-            WindowEventKind::VisualSearchImageUrl { url } => {
-                self.run_visual_search_query(VisualSearchQuery::ImageUrl(url));
-            }
-            WindowEventKind::VisualSearchImageBytes {
-                bytes,
-                mime,
-                filename,
+            WindowEventKind::PermissionRequested {
+                request_id,
+                tab_id,
+                origin,
+                kind,
             } => {
-                self.run_visual_search_query(VisualSearchQuery::ImageBytes {
-                    bytes,
-                    mime,
-                    filename,
+                self.record_observed_permission(origin.clone(), kind);
+                if self.pending_permission_prompts.len() >= 8 {
+                    complete_pending_permission_request(request_id, false, false);
+                    return;
+                }
+                let host = extract_host(&origin).unwrap_or_else(|| origin.clone());
+                self.pending_permission_prompts.push_back(PendingPermissionPrompt {
+                    request_id,
+                    tab_id,
+                    origin,
+                    host,
+                    kind,
                 });
+                self.show_next_permission_prompt(event_loop_target);
             }
-            WindowEventKind::VisualSearchViewportCaptured { tab_id, jpeg_bytes } => {
-                self.show_visual_search_overlay(tab_id, jpeg_bytes);
+            WindowEventKind::PageContextMenuRequested { data } => {
+                self.show_page_context_menu(event_loop_target, data);
             }
-            WindowEventKind::VisualSearchPanelHistoryChanged { url, can_go_back } => {
-                if let Some(panel) = &mut self.visual_search_panel {
-                    if let Some(valid_url) = url.filter(|u| is_http_or_https(u)) {
-                        panel.current_url = Some(valid_url);
-                        panel.showing_empty_page = false;
-                    } else {
-                        panel.current_url = None;
+            WindowEventKind::ZoomChanged {
+                tab_id,
+                zoom_factor,
+            } => {
+                if self.tabs.set_zoom(tab_id, zoom_factor).is_some()
+                    && self.tabs.active_tab_id() == tab_id
+                {
+                    if !self.is_incognito {
+                        if let Some(host) = self
+                            .tabs
+                            .get_tab(tab_id)
+                            .filter(|t| is_http_or_https(&t.url))
+                            .and_then(|t| extract_host(&t.url))
+                        {
+                            let key = host.to_ascii_lowercase();
+                            let pct = (zoom_factor * 100.0).round() as u16;
+                            self.mutate_persistent_state(true, |st| {
+                                if pct == st.default_zoom_percent {
+                                    st.per_site_zoom.remove(&key).is_some()
+                                } else {
+                                    if st.per_site_zoom.len() >= 500
+                                        && !st.per_site_zoom.contains_key(&key)
+                                    {
+                                        if let Some(first_key) =
+                                            st.per_site_zoom.keys().next().cloned()
+                                        {
+                                            st.per_site_zoom.remove(&first_key);
+                                        }
+                                    }
+                                    st.per_site_zoom.insert(key.clone(), pct) != Some(pct)
+                                }
+                            });
+                        }
                     }
-                    panel.can_go_back = can_go_back;
+                    self.sync_chrome_ui();
+                    self.refresh_open_app_menu();
                 }
-                self.sync_visual_search_header();
             }
-            WindowEventKind::VisualSearchPanelLoadChanged { loading } => {
-                if let Some(panel) = &mut self.visual_search_panel {
-                    panel.loading = loading;
+            WindowEventKind::FindResultChanged {
+                tab_id,
+                seq,
+                active_match,
+                match_count,
+            } => {
+                if self.find_bar_open
+                    && tab_id == self.tabs.active_tab_id()
+                    && !self.find_query.is_empty()
+                {
+                    if let Some(session) = self.find_session.as_mut() {
+                        if session.tab_id == tab_id && session.seq == seq {
+                            session.active_match = active_match;
+                            session.match_count = match_count;
+                            self.push_find_result_to_chrome(active_match, match_count, true);
+                        }
+                    }
                 }
-                self.sync_visual_search_header();
             }
-            WindowEventKind::OpenVisualSearchResultTab { url } => {
-                if is_http_or_https(&url) {
-                    self.open_url_in_new_tab(&url);
+            WindowEventKind::NativeBackForwardStarting { tab_id, url } => {
+                let cleaned = if is_http_or_https(&url) && self.strip_tracking_params() {
+                    Some(clean_tracking_url(&url))
+                } else {
+                    None
+                };
+                self.tabs
+                    .reconcile_native_back_forward(tab_id, &url, cleaned.as_deref());
+            }
+            WindowEventKind::GoogleAccountDetected {
+                email,
+                name,
+                avatar_url,
+            } => {
+                let clean_email: String = email
+                    .chars()
+                    .filter(|c| !c.is_control())
+                    .collect::<String>()
+                    .trim()
+                    .chars()
+                    .take(254)
+                    .collect();
+                let clean_name = name
+                    .map(|n| {
+                        n.chars()
+                            .filter(|c| !c.is_control())
+                            .collect::<String>()
+                            .trim()
+                            .chars()
+                            .take(128)
+                            .collect::<String>()
+                    })
+                    .filter(|n| !n.is_empty());
+                let clean_avatar = avatar_url
+                    .map(|u| u.trim().to_string())
+                    .filter(|u| {
+                        u.len() <= 1024
+                            && !u.chars().any(char::is_control)
+                            && url::Url::parse(u)
+                                .is_ok_and(|parsed| parsed.scheme() == "https")
+                    });
+                if !self.is_incognito && clean_email.contains('@') {
+                    if let Ok(mut reg) = self.profiles.write() {
+                        if reg.set_google_account(
+                            &self.profile_id,
+                            &clean_email,
+                            clean_name.as_deref(),
+                            clean_avatar.as_deref(),
+                        ) {
+                            let _ = reg.save();
+                            let _ = self.proxy.send_event(UserEvent::SyncProfiles);
+                        }
+                    }
                 }
+            }
+            WindowEventKind::WebViewProcessFailed { tab_id, failure } => {
+                self.recover_from_process_failure(tab_id, failure);
             }
             WindowEventKind::CloseWindow => {}
         }
@@ -4767,15 +7255,43 @@ impl BrowserController {
             self.dismissed_download_id,
             Some(&self.session_download_ids),
         );
+        for tab in &mut chrome_payload.tabs {
+            if !self.content_webviews.contains_key(&tab.id) {
+                tab.loading = false;
+            }
+        }
+        if !self
+            .content_webviews
+            .contains_key(&chrome_payload.active_tab_id)
+        {
+            chrome_payload.active_loading = false;
+        }
         if self.is_incognito {
             chrome_payload.shield_enabled_for_active =
                 self.is_shield_enabled_for_url(&chrome_payload.active_url);
             chrome_payload.yt_nonstop_enabled = self.incognito_yt_nonstop;
         }
         chrome_payload.is_default_browser = self.is_default_browser;
-        chrome_payload.visual_search_open = self.visual_search_panel.is_some();
-        chrome_payload.visual_search_provider = self.active_visual_search_provider();
-        chrome_payload.visual_search_hover_enabled = self.is_visual_search_hover_enabled();
+        chrome_payload.is_maximized = self.window.is_maximized();
+        if let Ok(reg) = self.profiles.read() {
+            chrome_payload.active_profile = reg
+                .get(&self.profile_id)
+                .cloned()
+                .unwrap_or_else(|| reg.active());
+            chrome_payload.profiles = reg.profiles.clone();
+        }
+        chrome_payload.vpn = self.vpn_status_snapshot();
+        self.sync_all_webviews_timezone(false);
+        self.reconcile_split_tabs_to_active();
+        if let Some((l, r)) = self.split_tabs.get() {
+            chrome_payload.split_view = tpt_browser::ui::UiSplitViewState {
+                active: true,
+                left_tab_id: Some(l),
+                right_tab_id: Some(r),
+                ratio: self.split_ratio,
+            };
+        }
+        chrome_payload.has_pending_credential = self.pending_credential.is_some();
         let Ok(raw_chrome_json) = serde_json::to_string(&chrome_payload) else {
             return;
         };
@@ -4786,16 +7302,14 @@ impl BrowserController {
     }
 
     fn sync_internal_ui(&self) {
-        let active_id = self.tabs.active_tab_id();
-        let Some(active_tab) = self.tabs.active_tab() else {
-            return;
-        };
-        if !is_internal_url(&active_tab.url) {
+        self.reconcile_split_tabs_to_active();
+        let targets = collect_visible_internal_tabs(&self.tabs, self.split_tabs.get());
+        if !targets
+            .iter()
+            .any(|(id, _)| self.content_webviews.contains_key(id))
+        {
             return;
         }
-        let Some(tw) = self.content_webviews.get(&active_id) else {
-            return;
-        };
         let Ok(state_guard) = self.state.read() else {
             return;
         };
@@ -4804,7 +7318,8 @@ impl BrowserController {
         } else {
             &state_guard.downloads
         };
-        let mut internal_payload = build_ui_sync_payload_cached(
+        let visible_urls: Vec<&str> = targets.iter().map(|(_, u)| u.as_str()).collect();
+        let mut base_payload = build_ui_sync_payload_for_urls(
             &self.tabs,
             &state_guard,
             self.is_incognito,
@@ -4812,13 +7327,35 @@ impl BrowserController {
             self.dismissed_download_id,
             Some(&self.session_download_ids),
             Some(&self.download_exists_cache),
+            &visible_urls,
         );
         if self.is_incognito {
-            internal_payload.shield_enabled_for_active =
-                self.is_shield_enabled_for_url(&internal_payload.active_url);
-            internal_payload.yt_nonstop_enabled = self.incognito_yt_nonstop;
-            internal_payload.tracking_prevention = self.incognito_tracking_prevention;
-            if active_tab.url.eq_ignore_ascii_case(SETTINGS_URL) {
+            base_payload.shield_enabled_for_active =
+                self.is_shield_enabled_for_url(&base_payload.active_url);
+            base_payload.yt_nonstop_enabled = self.incognito_yt_nonstop;
+            base_payload.tracking_prevention = self.incognito_tracking_prevention;
+            base_payload.fingerprint_protection = self.incognito_fingerprint_protection;
+            base_payload.force_dark_mode = self.incognito_force_dark_mode;
+        }
+        base_payload.is_default_browser = self.is_default_browser;
+        if let Ok(reg) = self.profiles.read() {
+            base_payload.active_profile = reg
+                .get(&self.profile_id)
+                .cloned()
+                .unwrap_or_else(|| reg.active());
+            base_payload.profiles = reg.profiles.clone();
+        }
+        let (filter_lists_loaded, filter_lists_updating) = self.shield.status_flags();
+        base_payload.filter_lists_loaded = filter_lists_loaded;
+        base_payload.filter_lists_updating = filter_lists_updating;
+        base_payload.vpn = self.vpn_status_snapshot();
+
+        for (tab_id, tab_url) in targets {
+            let Some(tw) = self.content_webviews.get(&tab_id) else {
+                continue;
+            };
+            let mut internal_payload = base_payload.clone();
+            if self.is_incognito && is_history_or_settings_url(&tab_url) {
                 if let Some(rules) = self
                     .incognito_permissions
                     .as_ref()
@@ -4835,21 +7372,31 @@ impl BrowserController {
                         BrowserState::default_permission_entries(&defs);
                 }
             }
-        }
-        if active_tab.url.eq_ignore_ascii_case(SETTINGS_URL) {
-            internal_payload.cookies = self.cached_cookies.clone();
-            internal_payload.observed_permissions = self.observed_permissions.clone();
-            internal_payload.settings_filter_site = self.settings_filter_site.clone();
-        }
-        internal_payload.is_default_browser = self.is_default_browser;
-        internal_payload.visual_search_open = self.visual_search_panel.is_some();
-        internal_payload.visual_search_provider = self.active_visual_search_provider();
-        internal_payload.visual_search_hover_enabled = self.is_visual_search_hover_enabled();
-        if let Ok(raw_nt_json) = serde_json::to_string(&internal_payload) {
-            let nt_json = Self::escape_script_json(&raw_nt_json);
-            let nt_script =
-                format!("window.__veloUpdateNewTab && window.__veloUpdateNewTab({nt_json});");
-            let _ = tw.webview.evaluate_script(&nt_script);
+            if is_history_or_settings_url(&tab_url) {
+                internal_payload.cookies = self.cached_cookies.clone();
+                internal_payload.observed_permissions = self.observed_permissions.clone();
+                internal_payload.settings_filter_site = self.settings_filter_site.clone();
+            }
+            if tab_url.eq_ignore_ascii_case(NEWTAB_URL) && !self.is_incognito {
+                internal_payload.newtab_bg_data_url = self.cached_newtab_bg_data_url.clone();
+            }
+            if tab_url.eq_ignore_ascii_case(HISTORY_URL) {
+                internal_payload.history_initial_tab = self.history_initial_tab.clone();
+                internal_payload.history_tab_seq = self.history_tab_seq;
+            }
+            if tab_url.eq_ignore_ascii_case(SETTINGS_URL) {
+                internal_payload.extensions = self.cached_extensions.clone();
+                internal_payload.extension_status = self.extension_status.clone();
+                internal_payload.data_transfer_status = self.data_transfer_status.clone();
+                internal_payload.settings_section = self.settings_section.clone();
+                internal_payload.settings_section_seq = self.settings_section_seq;
+            }
+            if let Ok(raw_nt_json) = serde_json::to_string(&internal_payload) {
+                let nt_json = Self::escape_script_json(&raw_nt_json);
+                let nt_script =
+                    format!("window.__veloUpdateNewTab && window.__veloUpdateNewTab({nt_json});");
+                let _ = tw.webview.evaluate_script(&nt_script);
+            }
         }
     }
 
@@ -4857,45 +7404,852 @@ impl BrowserController {
         self.sync_chrome_ui();
         self.sync_internal_ui();
         self.sync_settings_popup(false);
-        self.sync_app_menu_popup(false);
-        self.sync_visual_search_header();
     }
 }
 
+impl Drop for BrowserController {
+    fn drop(&mut self) {
+        if let Ok(mut reg) = self.open_controllers.lock() {
+            reg.remove(&self.window.id());
+        }
+        self.fullscreen_watch_active.store(false, Ordering::Release);
+        self.tab_hover_watch_active.store(false, Ordering::Release);
+        self.tab_settle_thread_active.store(false, Ordering::Release);
+        if let Ok(mut slot) = self.pending_tab_settle.lock() {
+            *slot = None;
+        }
+        self.fullscreen_exit_popup = None;
+    }
+}
+
+fn sanitize_vpn_host(raw: &str) -> Option<String> {
+    if raw.chars().any(char::is_control) {
+        return None;
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 255
+        || trimmed
+            .chars()
+            .any(|c| c.is_whitespace() || matches!(c, '/' | '\\' | '?' | '#' | '@'))
+    {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
+fn sanitize_doh_url(raw: &str) -> Option<String> {
+    if raw.chars().any(char::is_control) {
+        return None;
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 512
+        || trimmed.chars().any(char::is_whitespace)
+        || !is_http_or_https(trimmed)
+    {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
+fn sanitize_bypass_domains(domains: Vec<String>) -> Vec<String> {
+    domains
+        .into_iter()
+        .filter_map(|d| {
+            let trimmed = d.trim().to_ascii_lowercase();
+            if trimmed.is_empty()
+                || trimmed.len() > 255
+                || trimmed.chars().any(|c| c.is_whitespace() || c.is_control())
+            {
+                None
+            } else {
+                Some(trimmed)
+            }
+        })
+        .take(256)
+        .collect()
+}
+
+fn is_safe_external_open_url(raw_url: &str, resolved_url: &str) -> bool {
+    if raw_url.trim().is_empty() || raw_url.chars().any(char::is_control) {
+        return false;
+    }
+    if is_http_or_https(resolved_url) {
+        return true;
+    }
+    if is_file_url(resolved_url) {
+        return url::Url::parse(resolved_url.trim())
+            .ok()
+            .is_some_and(|u| {
+                u.host_str()
+                    .is_none_or(|h| h.is_empty() || h.eq_ignore_ascii_case("localhost"))
+            });
+    }
+    false
+}
+
+fn parse_vpn_server_protocol(raw: &str) -> VpnProtocol {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "http" => VpnProtocol::Http,
+        "https" => VpnProtocol::Https,
+        "auto" => VpnProtocol::Auto,
+        "direct_doh" | "direct-doh" => VpnProtocol::DirectDoh,
+        _ => VpnProtocol::Socks5,
+    }
+}
+
+
+fn is_dangerous_executable_path(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    let clean_name = name
+        .split(':')
+        .next()
+        .unwrap_or(name)
+        .trim_end_matches([' ', '.']);
+    let Some(ext) = Path::new(clean_name).extension().and_then(|e| e.to_str()) else {
+        return false;
+    };
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "exe"
+            | "bat"
+            | "cmd"
+            | "com"
+            | "msi"
+            | "msp"
+            | "ps1"
+            | "ps2"
+            | "psm1"
+            | "psd1"
+            | "vbs"
+            | "vbe"
+            | "js"
+            | "jse"
+            | "wsf"
+            | "wsh"
+            | "hta"
+            | "lnk"
+            | "scr"
+            | "pif"
+            | "reg"
+            | "dll"
+            | "url"
+            | "scf"
+            | "chm"
+            | "msc"
+            | "cpl"
+            | "inf"
+            | "jar"
+            | "iso"
+            | "img"
+            | "vhd"
+            | "vhdx"
+            | "msix"
+            | "appx"
+            | "appinstaller"
+            | "application"
+            | "appref-ms"
+            | "settingcontent-ms"
+            | "library-ms"
+            | "searchconnector-ms"
+            | "diagcab"
+            | "sct"
+            | "wsc"
+            | "py"
+            | "pyw"
+    )
+}
+
+impl BrowserController {
+    fn is_profile_open_in_process(&self, target_id: &str) -> bool {
+        self.open_controllers
+            .lock()
+            .ok()
+            .is_some_and(|reg| reg.values().any(|(pid, _, _)| pid == target_id))
+    }
+
+    fn cleanup_closed_tab_batch(&mut self, closed: &[u64]) {
+        let win_id = self.window.id();
+        for &cid in closed {
+            if self.hovered_tab_id == Some(cid) {
+                self.hide_tab_hover_popup();
+            }
+            self.content_webviews.remove(&cid);
+            self.tab_previews.remove(&cid);
+            self.tab_memory_bytes.remove(&cid);
+            self.pending_permission_prompts.retain(|p| p.tab_id != cid);
+            cancel_pending_permission_requests_for_tab(win_id, cid);
+            if self
+                .last_page_context_menu
+                .as_ref()
+                .is_some_and(|m| m.tab_id == cid)
+            {
+                cancel_pending_page_context_menu();
+                self.last_page_context_menu = None;
+                if self
+                    .bookmark_popup
+                    .as_ref()
+                    .is_some_and(|p| p.open_mode.as_deref() == Some("page_context"))
+                {
+                    Self::hide_owned_popup(&mut self.bookmark_popup, false);
+                }
+            }
+        }
+        self.clear_split_if_missing_tab();
+        let active_id = self.tabs.active_tab_id();
+        if active_id != 0 && !self.content_webviews.contains_key(&active_id) {
+            self.spawn_or_rebuild_tab_webview(active_id);
+        }
+    }
+}
+
+fn should_clear_invalid_split_tabs(
+    split_tabs: Option<(u64, u64)>,
+    tabs_valid_and_awake: bool,
+    webviews_present: bool,
+    pending_tab_settle: bool,
+) -> bool {
+    split_tabs.is_some() && (!tabs_valid_and_awake || (!webviews_present && !pending_tab_settle))
+}
+
+fn check_delete_profile_allowed<'a>(
+    target_id: &str,
+    current_profile_id: &str,
+    open_profile_ids: impl IntoIterator<Item = &'a str>,
+) -> Result<(), &'static str> {
+    if target_id == current_profile_id
+        || open_profile_ids.into_iter().any(|pid| pid == target_id)
+    {
+        return Err("Close all windows using this profile before deleting it.");
+    }
+    Ok(())
+}
+
+fn resolve_settings_section_target(site: Option<&str>) -> (Option<String>, Option<String>) {
+    let clean_site = site
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty() && s.len() <= 255);
+    if let Some(section) = clean_site.as_deref().filter(|s| {
+        matches!(
+            s.to_ascii_lowercase().as_str(),
+            "profiles"
+                | "appearance"
+                | "search"
+                | "tabs"
+                | "privacy"
+                | "passwords"
+                | "vpn"
+                | "downloads"
+                | "extensions"
+                | "shortcuts"
+        )
+    }) {
+        (Some(section.to_ascii_lowercase()), None)
+    } else {
+        (None, clean_site)
+    }
+}
+
+fn add_shield_counts_to_snapshot(snap: &mut VpnStatusSnapshot, counts: (u64, u64, u64)) {
+    snap.netshield_ads_blocked = snap.netshield_ads_blocked.saturating_add(counts.0);
+    snap.netshield_trackers_blocked = snap.netshield_trackers_blocked.saturating_add(counts.1);
+    snap.netshield_malware_blocked = snap.netshield_malware_blocked.saturating_add(counts.2);
+}
+
+fn apply_snapshot_to_vpn_config(vpn: &mut VpnConfig, snap: &VpnStatusSnapshot) {
+    let prev_servers = std::mem::take(&mut vpn.servers);
+    vpn.enabled = snap.enabled;
+    vpn.active_server_id = snap.active_server_id.clone();
+    vpn.kill_switch = snap.kill_switch;
+    vpn.doh_provider = snap.doh_provider;
+    vpn.doh_custom_url = snap.doh_custom_url.clone();
+    vpn.bypass_domains = snap.bypass_domains.clone();
+    vpn.servers = snap
+        .servers
+        .iter()
+        .cloned()
+        .map(|mut srv| {
+            if srv.password.is_none() {
+                srv.password = prev_servers
+                    .iter()
+                    .find(|s| s.id == srv.id && s.password.is_some())
+                    .or_else(|| {
+                        prev_servers.iter().find(|s| {
+                            s.host == srv.host
+                                && s.port == srv.port
+                                && s.protocol == srv.protocol
+                                && s.password.is_some()
+                        })
+                    })
+                    .and_then(|s| s.password.clone());
+            }
+            srv
+        })
+        .collect();
+    vpn.netshield = snap.netshield;
+    vpn.multihop_enabled = snap.multihop_enabled;
+    vpn.entry_server_id = snap.entry_server_id.clone();
+    vpn.port_override = snap.port_override;
+    vpn.protocol_override = snap.protocol_override;
+    vpn.auto_optimize_route = snap.auto_optimize_route;
+    for (id, metrics) in &snap.server_metrics {
+        vpn.server_meta.insert(
+            id.clone(),
+            VpnServerMeta {
+                country_code: metrics.country_code.clone(),
+                city: metrics.city.clone(),
+                load_pct: metrics.load_pct,
+                secure_core_entry: metrics.secure_core_entry,
+                discovered: metrics.discovered,
+                alt_ports: metrics.alt_ports.clone(),
+            },
+        );
+    }
+    vpn.normalize();
+}
+
+fn next_custom_vpn_server_id(existing: &[VpnServer]) -> String {
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(1);
+    let seq = NEXT_CUSTOM_VPN_ID.fetch_add(1, Ordering::Relaxed);
+    let mut candidate = format!("custom-{ts}-{seq}");
+    let mut suffix = 1u64;
+    while existing.iter().any(|s| s.id == candidate) {
+        candidate = format!("custom-{ts}-{seq}-{suffix}");
+        suffix += 1;
+    }
+    candidate
+}
+
+fn reconcile_and_mutate_vpn_config(
+    vpn: &mut VpnConfig,
+    proxy_snap: Option<&VpnStatusSnapshot>,
+    mutate: impl FnOnce(&mut VpnConfig) -> bool,
+) -> bool {
+    if let Some(snap) = proxy_snap {
+        apply_snapshot_to_vpn_config(vpn, snap);
+    }
+    if !mutate(vpn) {
+        return false;
+    }
+    vpn.normalize();
+    true
+}
+
+fn read_reconcile_vpn_snapshot(
+    proxy: Option<&VpnProxyServer>,
+    sync: &VpnSyncState,
+) -> Option<VpnStatusSnapshot> {
+    if sync.stale_proxy_unreconciled.load(Ordering::SeqCst) {
+        None
+    } else {
+        proxy.map(|p| p.snapshot())
+    }
+}
+
+fn resolve_toggle_vpn_target_enabled(
+    explicit_enabled: Option<bool>,
+    proxy: Option<&VpnProxyServer>,
+    sync: &VpnSyncState,
+) -> Option<bool> {
+    match explicit_enabled {
+        Some(v) => Some(v),
+        None if sync.stale_proxy_unreconciled.load(Ordering::SeqCst) => {
+            proxy.map(|p| !p.snapshot().enabled)
+        }
+        None => None,
+    }
+}
+
+fn record_vpn_user_mutation(sync: &VpnSyncState) {
+    sync.mutation_epoch.fetch_add(1, Ordering::SeqCst);
+    if sync.in_flight_bg_ops.load(Ordering::SeqCst) > 0 {
+        sync.stale_proxy_unreconciled.store(true, Ordering::SeqCst);
+    }
+}
+
+fn decrement_in_flight_bg_ops(sync: &VpnSyncState) {
+    let mut cur = sync.in_flight_bg_ops.load(Ordering::SeqCst);
+    loop {
+        if cur == 0 {
+            sync.stale_proxy_unreconciled.store(false, Ordering::SeqCst);
+            return;
+        }
+        let next = cur - 1;
+        match sync
+            .in_flight_bg_ops
+            .compare_exchange(cur, next, Ordering::SeqCst, Ordering::SeqCst)
+        {
+            Ok(_) => {
+                if next == 0 {
+                    sync.stale_proxy_unreconciled.store(false, Ordering::SeqCst);
+                }
+                return;
+            }
+            Err(actual) => cur = actual,
+        }
+    }
+}
+
+fn prepare_vpn_bg_op_run(
+    op_epoch: u64,
+    sync: &VpnSyncState,
+    proxy: &VpnProxyServer,
+    shield: &ShieldEngine,
+) -> bool {
+    let mirror = sync
+        .authoritative_mirror
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if op_epoch != sync.mutation_epoch.load(Ordering::SeqCst) {
+        return false;
+    }
+    if sync.stale_proxy_unreconciled.load(Ordering::SeqCst) {
+        let mut restored = mirror.clone();
+        restored.normalize();
+        shield.set_netshield_mode(restored.netshield);
+        proxy.update_config(restored);
+        sync.stale_proxy_unreconciled.store(false, Ordering::SeqCst);
+    }
+    true
+}
+
+fn apply_epoch_guarded_vpn_sync(
+    op_epoch: u64,
+    op_seq: u64,
+    sync: &VpnSyncState,
+    proxy: &VpnProxyServer,
+    shield: &ShieldEngine,
+    authoritative_vpn: &mut VpnConfig,
+) -> bool {
+    let mut mirror = sync
+        .authoritative_mirror
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let cur_epoch = sync.mutation_epoch.load(Ordering::SeqCst);
+    let cur_latest_seq = sync.bg_op_seq.load(Ordering::SeqCst);
+    let cur_in_flight = sync.in_flight_bg_ops.load(Ordering::SeqCst);
+    let is_stale_proxy = sync.stale_proxy_unreconciled.load(Ordering::SeqCst);
+    let accepted = if op_epoch == cur_epoch && !is_stale_proxy {
+        let snap = proxy.snapshot();
+        shield.set_netshield_mode(snap.netshield);
+        apply_snapshot_to_vpn_config(authoritative_vpn, &snap);
+        *mirror = authoritative_vpn.clone();
+        true
+    } else {
+        if op_seq == cur_latest_seq || cur_in_flight <= 1 {
+            let mut restored = authoritative_vpn.clone();
+            restored.normalize();
+            *mirror = restored.clone();
+            shield.set_netshield_mode(restored.netshield);
+            proxy.update_config(restored);
+        }
+        false
+    };
+    decrement_in_flight_bg_ops(sync);
+    accepted
+}
+
+fn remove_vpn_server_from_config(vpn: &mut VpnConfig, id: &str) -> bool {
+    let target = id.trim();
+    let before = vpn.servers.len();
+    vpn.servers.retain(|s| s.id != target || s.builtin);
+    if vpn.servers.len() == before {
+        return false;
+    }
+    if vpn.active_server_id == target {
+        vpn.port_override = None;
+        vpn.protocol_override = None;
+    }
+    if vpn.entry_server_id.as_deref() == Some(target) {
+        vpn.entry_server_id = None;
+    }
+    true
+}
+
+fn merge_imported_vpn_passwords(vpn: &mut VpnConfig, imported: &[(VpnServer, VpnServerMeta)]) {
+    for (srv, meta) in imported {
+        if let Some(existing) = vpn
+            .servers
+            .iter_mut()
+            .find(|s| s.host == srv.host && s.port == srv.port && s.protocol == srv.protocol)
+        {
+            existing.password = srv.password.clone();
+        } else if srv.password.is_some() {
+            let mut cloned = srv.clone();
+            while vpn.servers.iter().any(|s| s.id == cloned.id) {
+                cloned.id.push_str("-1");
+            }
+            vpn.server_meta.insert(cloned.id.clone(), meta.clone());
+            vpn.servers.push(cloned);
+        }
+    }
+}
+
+fn parse_and_report_vpn_server_import(
+    raw: &str,
+    proxy: Option<&VpnProxyServer>,
+) -> Result<Vec<(VpnServer, VpnServerMeta)>, String> {
+    parse_server_import(raw).map_err(|err| {
+        let msg = format!("Invalid server import payload: {err}");
+        eprintln!("tpt-browser: {msg}");
+        if let Some(p) = proxy {
+            p.set_last_error(Some(msg.clone()));
+        }
+        msg
+    })
+}
+
+#[cfg(test)]
+fn report_invalid_vpn_server_import(raw: &str, proxy: Option<&VpnProxyServer>) -> Result<(), String> {
+    parse_and_report_vpn_server_import(raw, proxy).map(|_| ())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_vpn_bg_op(
+    thread_name: &str,
+    proxy: &Arc<VpnProxyServer>,
+    shield: &Arc<ShieldEngine>,
+    ev_proxy: &EventLoopProxy<UserEvent>,
+    window_id: WindowId,
+    scope_id: u64,
+    sync: &VpnSyncState,
+    op: impl FnOnce(&VpnProxyServer) + Send + 'static,
+) {
+    let op_seq = sync.bg_op_seq.fetch_add(1, Ordering::SeqCst) + 1;
+    sync.in_flight_bg_ops.fetch_add(1, Ordering::SeqCst);
+    let op_epoch = sync.mutation_epoch.load(Ordering::SeqCst);
+    let p = Arc::clone(proxy);
+    let sh = Arc::clone(shield);
+    let ev = ev_proxy.clone();
+    let sync_in_thread = sync.clone();
+    let sync_on_err = sync.clone();
+    if std::thread::Builder::new()
+        .name(thread_name.to_string())
+        .spawn(move || {
+            let _bg_guard = sync_in_thread
+                .bg_op_lock
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if prepare_vpn_bg_op_run(op_epoch, &sync_in_thread, &p, &sh) {
+                op(&p);
+            }
+            if ev
+                .send_event(UserEvent::VpnConfigSynced {
+                    window_id,
+                    scope_id,
+                    op_epoch,
+                    op_seq,
+                })
+                .is_err()
+            {
+                decrement_in_flight_bg_ops(&sync_in_thread);
+            }
+        })
+        .is_err()
+    {
+        decrement_in_flight_bg_ops(&sync_on_err);
+    }
+}
+
+fn resolve_vpn_sync_target_key<K: Copy + Eq>(
+    originating: K,
+    scope_id: u64,
+    entries: impl IntoIterator<Item = (K, u64)>,
+) -> Option<K> {
+    let mut fallback = None;
+    for (key, entry_scope_id) in entries {
+        if key == originating {
+            return Some(key);
+        }
+        if fallback.is_none() && entry_scope_id == scope_id {
+            fallback = Some(key);
+        }
+    }
+    fallback
+}
+
+fn init_vpn_session_context(
+    scope_id: u64,
+    mut vpn_cfg: VpnConfig,
+    proxy: &EventLoopProxy<UserEvent>,
+    filters_dir: &Path,
+    is_incognito: bool,
+) -> VpnSessionContext {
+    vpn_cfg.normalize();
+    let (vpn_proxy, vpn_bind_error) = match VpnProxyServer::start(vpn_cfg.clone()) {
+        Ok(srv) => (Some(Arc::new(srv)), None),
+        Err(err) => {
+            let msg = format!("Failed to start built-in VPN proxy: {err}");
+            eprintln!("tpt-browser: {msg}");
+            (None, Some(msg))
+        }
+    };
+    let proxy_arg = vpn_proxy
+        .as_ref()
+        .map(|p| format!("http://127.0.0.1:{}", p.port()));
+    let browser_args = webview_hooks::build_browser_args_full(
+        None,
+        proxy_arg.as_deref(),
+        proxy_arg.as_ref().map(|_| "<-loopback>"),
+        vpn_cfg
+            .doh_provider
+            .resolve_url(vpn_cfg.doh_custom_url.as_deref()),
+    );
+    let shield = Arc::new(ShieldEngine::new());
+    shield.set_netshield_mode(vpn_cfg.netshield);
+    shield.set_proxy_port(vpn_proxy.as_ref().map(|p| p.port()));
+    if let Some(ref proxy_srv) = vpn_proxy {
+        proxy_srv.set_netshield_checker(shield.netshield_checker());
+        let vpn_ev_proxy = proxy.clone();
+        proxy_srv.set_on_state_change(Arc::new(move || {
+            let _ = vpn_ev_proxy.send_event(UserEvent::VpnStateUpdated { scope_id });
+        }));
+    }
+    shield.load_cached_engine(filters_dir);
+    if !is_incognito {
+        let refresh_proxy = proxy.clone();
+        shield.spawn_background_refresh(
+            filters_dir.to_path_buf(),
+            false,
+            Some(Box::new(move || {
+                let _ = refresh_proxy.send_event(UserEvent::FilterListsUpdated);
+            })),
+        );
+    }
+    VpnSessionContext {
+        scope_id,
+        vpn_proxy,
+        vpn_bind_error,
+        shield,
+        sync: VpnSyncState::new(vpn_cfg),
+        browser_args,
+    }
+}
+
+fn spawn_startup_vpn_optimize(
+    ctx: &VpnSessionContext,
+    vpn_cfg: &VpnConfig,
+    proxy: &EventLoopProxy<UserEvent>,
+    window_id: WindowId,
+) {
+    if vpn_cfg.enabled && vpn_cfg.auto_optimize_route {
+        if let Some(ref proxy_srv) = ctx.vpn_proxy {
+            spawn_vpn_bg_op(
+                "tpt-vpn-startup-opt",
+                proxy_srv,
+                &ctx.shield,
+                proxy,
+                window_id,
+                ctx.scope_id,
+                &ctx.sync,
+                |p| p.wait_for_startup_optimize(),
+            );
+        }
+    }
+}
+
+fn ensure_normal_vpn_ctx<'a>(
+    slot: &'a mut Option<VpnSessionContext>,
+    state: &Arc<RwLock<BrowserState>>,
+    proxy: &EventLoopProxy<UserEvent>,
+    filters_dir: &Path,
+) -> (&'a VpnSessionContext, Option<VpnConfig>) {
+    let mut newly_created_cfg = None;
+    let ctx = slot.get_or_insert_with(|| {
+        let vpn_cfg = state.read().map(|s| s.vpn.clone()).unwrap_or_default();
+        newly_created_cfg = Some(vpn_cfg.clone());
+        init_vpn_session_context(
+            NORMAL_VPN_SCOPE_ID,
+            vpn_cfg,
+            proxy,
+            filters_dir,
+            false,
+        )
+    });
+    (ctx, newly_created_cfg)
+}
+
+type FallbackSessionEndEntry = (String, Arc<RwLock<BrowserState>>, bool, Vec<u64>);
+
+fn run_fallback_session_end_cleanup(entries: &[FallbackSessionEndEntry], now_unix: u64) {
+    let mut by_profile: HashMap<&str, (&Arc<RwLock<BrowserState>>, Vec<u64>)> = HashMap::new();
+    for (pid, st_lock, is_incognito, canceled_ids) in entries {
+        if *is_incognito {
+            continue;
+        }
+        let slot = by_profile
+            .entry(pid.as_str())
+            .or_insert_with(|| (st_lock, Vec::new()));
+        slot.1.extend_from_slice(canceled_ids);
+    }
+    for (pid, (st_lock, canceled_ids)) in by_profile {
+        if let Ok(mut st) = st_lock.try_write() {
+            let dl_changed = st.mark_downloads_canceled(&canceled_ids);
+            let hist_changed = st.apply_exit_auto_delete(now_unix);
+            if dl_changed || hist_changed {
+                let _ = st.save_async_for(pid);
+            }
+        }
+    }
+    let _ = BrowserState::flush_async_saves();
+}
+
+const MAX_IMPORT_FILE_BYTES: u64 = 32 * 1024 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NavigationPrecheck {
+    AllowImmediate,
+    CheckShield,
+    RedirectFromInternal,
+    Block,
+}
+
+fn evaluate_navigation_precheck(
+    nav_url: &str,
+    is_file_tab: bool,
+    is_internal_tab: bool,
+    consume_initial_data: impl FnOnce() -> bool,
+) -> NavigationPrecheck {
+    let trimmed_nav = nav_url.trim();
+    if trimmed_nav
+        .get(..7)
+        .is_some_and(|s| s.eq_ignore_ascii_case("velo://"))
+    {
+        return NavigationPrecheck::Block;
+    }
+    if trimmed_nav.eq_ignore_ascii_case("about:blank") {
+        return NavigationPrecheck::AllowImmediate;
+    }
+    if trimmed_nav.starts_with("data:text/html") && consume_initial_data() {
+        return NavigationPrecheck::AllowImmediate;
+    }
+    if !is_safe_navigation_url_for_tab(nav_url, is_file_tab) {
+        return NavigationPrecheck::Block;
+    }
+    if is_internal_tab {
+        return NavigationPrecheck::RedirectFromInternal;
+    }
+    NavigationPrecheck::CheckShield
+}
+
+fn collect_visible_internal_tabs(
+    tabs: &TabStateMachine,
+    split_tabs: Option<(u64, u64)>,
+) -> Vec<(u64, String)> {
+    let mut ids = Vec::with_capacity(3);
+    let active_id = tabs.active_tab_id();
+    if active_id != 0 {
+        ids.push(active_id);
+    }
+    if let Some((l, r)) = split_tabs {
+        if !ids.contains(&l) {
+            ids.push(l);
+        }
+        if !ids.contains(&r) {
+            ids.push(r);
+        }
+    }
+    ids.into_iter()
+        .filter_map(|id| {
+            tabs.tabs()
+                .iter()
+                .find(|t| t.id == id && !t.hibernated && is_internal_url(&t.url))
+                .map(|t| (t.id, t.url.clone()))
+        })
+        .collect()
+}
+
+fn read_bounded_import_file(path: &str, max_bytes: u64) -> Result<String, String> {
+    use std::io::Read;
+    let meta = std::fs::metadata(path).map_err(|e| format!("{e}"))?;
+    if meta.len() > max_bytes {
+        return Err(format!(
+            "file too large (max {} MiB).",
+            max_bytes / (1024 * 1024)
+        ));
+    }
+    let file = std::fs::File::open(path).map_err(|e| format!("{e}"))?;
+    let mut bytes = Vec::with_capacity((meta.len() as usize).min(max_bytes as usize));
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("{e}"))?;
+    if bytes.len() as u64 > max_bytes {
+        return Err(format!(
+            "file too large (max {} MiB).",
+            max_bytes / (1024 * 1024)
+        ));
+    }
+    String::from_utf8(bytes).map_err(|e| format!("{e}"))
+}
+
+#[allow(clippy::too_many_arguments)]
 fn create_browser_controller(
     target: &EventLoopWindowTarget<UserEvent>,
     proxy: &EventLoopProxy<UserEvent>,
+    profile_id: &str,
+    profiles: &Arc<RwLock<ProfilesRegistry>>,
     state: &Arc<RwLock<BrowserState>>,
-    shield: &Arc<ShieldEngine>,
+    open_controllers: &OpenControllersRegistry,
+    vpn_ctx: &VpnSessionContext,
     is_incognito: bool,
     is_secondary_window: bool,
     restored_tabs: &[SavedTab],
     initial_url: Option<&str>,
+    start_maximized: bool,
+    detached_tab: Option<(TabInfo, Option<TabWebView>)>,
+    initial_pos_px: Option<(i32, i32)>,
 ) -> Result<(WindowId, BrowserController), String> {
     let title = if is_incognito {
-        "TPT (Incognito)"
+        "TPT (Incognito)".to_string()
     } else {
-        "TPT"
+        let prof_name = profiles
+            .read()
+            .ok()
+            .and_then(|r| r.get(profile_id).map(|p| p.name.clone()))
+            .filter(|n| !n.is_empty() && n != "Personal");
+        match prof_name {
+            Some(name) => format!("TPT — {name}"),
+            None => "TPT".to_string(),
+        }
     };
-    let window = WindowBuilder::new()
-        .with_title(title)
+    let mut builder = WindowBuilder::new()
+        .with_title(&title)
         .with_decorations(false)
-        .with_maximized(true)
+        .with_maximized(start_maximized)
         .with_visible(false)
-        .with_inner_size(LogicalSize::new(1280.0, 820.0))
-        .with_min_inner_size(LogicalSize::new(640.0, 420.0))
+        .with_inner_size(if start_maximized {
+            LogicalSize::new(1280.0, 820.0)
+        } else {
+            LogicalSize::new(1160.0, 760.0)
+        })
+        .with_min_inner_size(LogicalSize::new(640.0, 420.0));
+    if let Some((px, py)) = initial_pos_px {
+        builder = builder.with_position(wry::dpi::PhysicalPosition::new(px, py));
+    }
+    let window = builder
         .build(target)
         .map_err(|e| format!("Failed to create TPT Browser window: {e}"))?;
     let id = window.id();
     let controller = BrowserController::new(
         window,
         proxy.clone(),
+        profile_id.to_string(),
+        Arc::clone(profiles),
         Arc::clone(state),
-        Arc::clone(shield),
+        Arc::clone(open_controllers),
+        vpn_ctx,
         is_incognito,
         is_secondary_window,
         restored_tabs,
         initial_url,
+        start_maximized,
+        detached_tab,
     )
     .map_err(|e| format!("Failed to initialize WebView2: {e}"))?;
     Ok((id, controller))
@@ -4909,6 +8263,10 @@ fn main() {
 
     let args: Vec<String> = std::env::args().skip(1).collect();
     let start_incognito = args.iter().any(|a| a.eq_ignore_ascii_case("--incognito"));
+    let cli_profile = args
+        .iter()
+        .find_map(|a| a.strip_prefix("--profile="))
+        .map(tpt_browser::storage::sanitize_profile_id);
     let initial_url = args
         .iter()
         .find(|a| !a.trim().is_empty() && !a.starts_with('-'))
@@ -4928,30 +8286,182 @@ fn main() {
     let event_loop = event_loop_builder.build();
     let proxy = event_loop.create_proxy();
 
-    let loaded_state = BrowserState::load();
+    let mut profiles_reg = ProfilesRegistry::load();
+    let active_profile_id = cli_profile
+        .filter(|id| profiles_reg.get(id).is_some())
+        .unwrap_or_else(|| profiles_reg.active_profile_id.clone());
+    if profiles_reg.active_profile_id != active_profile_id {
+        profiles_reg.active_profile_id = active_profile_id.clone();
+        if !start_incognito {
+            let _ = profiles_reg.save();
+        }
+    }
+    let shared_profiles = Arc::new(RwLock::new(profiles_reg));
+
+    let loaded_state = BrowserState::load_for(&active_profile_id);
+    set_shortcut_overrides(&loaded_state.shortcut_overrides);
     let max_dl_id = loaded_state.downloads.iter().map(|d| d.id).max().unwrap_or(0);
     NEXT_DOWNLOAD_ID.store(max_dl_id.saturating_add(1).max(1), Ordering::Relaxed);
-    let restored_tabs = if start_incognito {
+    let restored_tabs = if start_incognito || !loaded_state.restore_session_on_startup {
         Vec::new()
     } else {
         loaded_state.load_tabs()
     };
+    let startup_vpn_cfg = loaded_state.vpn.clone();
     let shared_state = Arc::new(RwLock::new(loaded_state));
-    let shared_shield = Arc::new(ShieldEngine::new());
+    let profile_states: Rc<RefCell<HashMap<String, Arc<RwLock<BrowserState>>>>> =
+        Rc::new(RefCell::new(HashMap::new()));
+    profile_states
+        .borrow_mut()
+        .insert(active_profile_id.clone(), Arc::clone(&shared_state));
 
-    let mut controllers: HashMap<WindowId, BrowserController> = HashMap::new();
-    let (first_id, first_ctrl) = create_browser_controller(
+    let filters_dir = BrowserState::filters_dir();
+    let mut normal_vpn_ctx: Option<VpnSessionContext> = if start_incognito {
+        None
+    } else {
+        Some(init_vpn_session_context(
+            NORMAL_VPN_SCOPE_ID,
+            startup_vpn_cfg.clone(),
+            &proxy,
+            &filters_dir,
+            false,
+        ))
+    };
+
+    let controllers: Rc<RefCell<HashMap<WindowId, BrowserController>>> =
+        Rc::new(RefCell::new(HashMap::new()));
+    let open_controllers: OpenControllersRegistry = Arc::new(Mutex::new(HashMap::new()));
+    let first_ctx_owned;
+    let first_ctx = if start_incognito {
+        first_ctx_owned = init_vpn_session_context(
+            NEXT_VPN_SCOPE_ID.fetch_add(1, Ordering::Relaxed),
+            startup_vpn_cfg.clone(),
+            &proxy,
+            &filters_dir,
+            true,
+        );
+        &first_ctx_owned
+    } else {
+        normal_vpn_ctx
+            .as_ref()
+            .expect("normal VPN session context initialized")
+    };
+    let (first_id, first_ctrl) = match create_browser_controller(
         &event_loop,
         &proxy,
+        &active_profile_id,
+        &shared_profiles,
         &shared_state,
-        &shared_shield,
+        &open_controllers,
+        first_ctx,
         start_incognito,
         false,
         &restored_tabs,
         initial_url.as_deref(),
-    )
-    .expect("Failed to start TPT Browser window");
-    controllers.insert(first_id, first_ctrl);
+        true,
+        None,
+        None,
+    ) {
+        Ok(res) => res,
+        Err(err) => {
+            #[cfg(target_os = "windows")]
+            {
+                use windows::core::PCWSTR;
+                use windows::Win32::UI::WindowsAndMessaging::{
+                    MessageBoxW, MB_ICONERROR, MB_OK,
+                };
+                let msg: Vec<u16> = format!(
+                    "TPT Browser failed to start. Ensure Microsoft Edge WebView2 Runtime is installed.\n\nDetails: {err}\0"
+                )
+                .encode_utf16()
+                .collect();
+                let title: Vec<u16> = "TPT Browser\0".encode_utf16().collect();
+                unsafe {
+                    MessageBoxW(
+                        None,
+                        PCWSTR(msg.as_ptr()),
+                        PCWSTR(title.as_ptr()),
+                        MB_OK | MB_ICONERROR,
+                    );
+                }
+            }
+            eprintln!("Failed to start TPT Browser window: {err}");
+            std::process::exit(1);
+        }
+    };
+    fn register_controller(
+        controllers: &mut HashMap<WindowId, BrowserController>,
+        open_controllers: &OpenControllersRegistry,
+        id: WindowId,
+        ctrl: BrowserController,
+    ) {
+        if let Ok(mut reg) = open_controllers.lock() {
+            reg.insert(
+                id,
+                (
+                    ctrl.profile_id.clone(),
+                    Arc::clone(&ctrl.state),
+                    ctrl.is_incognito,
+                ),
+            );
+        }
+        controllers.insert(id, ctrl);
+    }
+
+    register_controller(
+        &mut controllers.borrow_mut(),
+        &open_controllers,
+        first_id,
+        first_ctrl,
+    );
+    spawn_startup_vpn_optimize(first_ctx, &startup_vpn_cfg, &proxy, first_id);
+
+    {
+        let end_controllers = Rc::clone(&controllers);
+        let end_open_controllers = Arc::clone(&open_controllers);
+        let end_proxy = proxy.clone();
+        set_session_end_callback(move || {
+            if let Ok(mut ctrls) = end_controllers.try_borrow_mut() {
+                let ids: Vec<WindowId> = ctrls.keys().copied().collect();
+                for wid in ids {
+                    let canceled_ids = cleanup_window_download_ops(wid);
+                    cancel_pending_permission_requests_for_window(wid);
+                    if let Ok(mut reg) = end_open_controllers.lock() {
+                        reg.remove(&wid);
+                    }
+                    if let Some(mut ctrl) = ctrls.remove(&wid) {
+                        let save_session_tabs = !ctrl.is_incognito && !ctrl.is_secondary_window;
+                        let is_last_normal = !ctrl.is_incognito
+                            && !ctrls.values().any(|other| !other.is_incognito);
+                        ctrl.prepare_exit(&canceled_ids, save_session_tabs, is_last_normal);
+                    }
+                }
+                clear_pending_transferred_webviews();
+            } else {
+                let snapshot: Vec<(WindowId, String, Arc<RwLock<BrowserState>>, bool)> =
+                    end_open_controllers
+                        .lock()
+                        .map(|reg| {
+                            reg.iter()
+                                .map(|(&wid, (pid, st, incog))| {
+                                    (wid, pid.clone(), Arc::clone(st), *incog)
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                let entries: Vec<FallbackSessionEndEntry> = snapshot
+                    .into_iter()
+                    .map(|(wid, pid, st, incog)| {
+                        let canceled_ids = cleanup_window_download_ops(wid);
+                        cancel_pending_permission_requests_for_window(wid);
+                        (pid, st, incog, canceled_ids)
+                    })
+                    .collect();
+                run_fallback_session_end_cleanup(&entries, BrowserState::now_unix());
+            }
+            let _ = end_proxy.send_event(UserEvent::SessionEnding);
+        });
+    }
 
     let timer_proxy = proxy.clone();
     std::thread::spawn(move || loop {
@@ -4964,12 +8474,71 @@ fn main() {
         }
     });
 
+    enum ActiveTabDrag {
+        Floating {
+            window_id: WindowId,
+            grab_offset_x: f64,
+            detached_from: Option<WindowId>,
+            started_at: Instant,
+        },
+        Attached {
+            window_id: WindowId,
+            tab_id: u64,
+            grab_offset_x: f64,
+            last_client_x: i32,
+        },
+    }
+
+    let mut active_tab_drag: Option<ActiveTabDrag> = None;
+
+    fn begin_attached_tab_drag(
+        controllers: &HashMap<WindowId, BrowserController>,
+        active_tab_drag: &mut Option<ActiveTabDrag>,
+        target_id: WindowId,
+        tab_id: u64,
+        cx: i32,
+        grab_offset_x: f64,
+    ) {
+        if let Some(ActiveTabDrag::Attached { window_id, .. }) = active_tab_drag.take() {
+            if let Some(prev) = controllers.get(&window_id) {
+                set_attached_tab_drag_timer(&prev.window, false);
+            }
+        }
+        if let Some(target_ctrl) = controllers.get(&target_id) {
+            let (ox, _) = window_client_origin_px(&target_ctrl.window);
+            let scale = target_ctrl.window.scale_factor().max(0.5);
+            let client_x = (cx - ox) as f64 / scale;
+            bring_window_to_front(&target_ctrl.window);
+            target_ctrl.start_external_tab_drag(tab_id, client_x, grab_offset_x);
+            set_attached_tab_drag_timer(&target_ctrl.window, true);
+            *active_tab_drag = Some(ActiveTabDrag::Attached {
+                window_id: target_id,
+                tab_id,
+                grab_offset_x,
+                last_client_x: client_x.round() as i32,
+            });
+        }
+    }
+
     fn close_window(
         window_id: WindowId,
         controllers: &mut HashMap<WindowId, BrowserController>,
+        active_tab_drag: &mut Option<ActiveTabDrag>,
         control_flow: &mut ControlFlow,
     ) {
+        if matches!(
+            active_tab_drag,
+            Some(ActiveTabDrag::Floating { window_id: wid, .. } | ActiveTabDrag::Attached { window_id: wid, .. })
+            if *wid == window_id
+        ) {
+            if let Some(ActiveTabDrag::Attached { window_id: wid, .. }) = active_tab_drag.take() {
+                if let Some(ctrl) = controllers.get(&wid) {
+                    set_attached_tab_drag_timer(&ctrl.window, false);
+                }
+            }
+        }
         let canceled_ids = cleanup_window_download_ops(window_id);
+        cancel_pending_permission_requests_for_window(window_id);
         if let Some(mut ctrl) = controllers.remove(&window_id) {
             let save_session_tabs = !ctrl.is_incognito && !ctrl.is_secondary_window;
             let is_last_normal = !ctrl.is_incognito
@@ -4984,12 +8553,21 @@ fn main() {
             }
         }
         if controllers.is_empty() {
+            clear_pending_transferred_webviews();
             *control_flow = ControlFlow::Exit;
         }
     }
 
     event_loop.run(move |event, event_loop_target, control_flow| {
         *control_flow = ControlFlow::Wait;
+        let Ok(mut controllers_guard) = controllers.try_borrow_mut() else {
+            return;
+        };
+        let controllers = &mut *controllers_guard;
+        let Ok(mut profile_states_guard) = profile_states.try_borrow_mut() else {
+            return;
+        };
+        let profile_states = &mut *profile_states_guard;
 
         match event {
             Event::WindowEvent {
@@ -5009,11 +8587,16 @@ fn main() {
                     ctrl.hide_settings_popup(false);
                 } else if let Some(ctrl) = controllers
                     .values_mut()
-                    .find(|c| c.app_menu_popup_window_id() == Some(window_id))
+                    .find(|c| c.tab_hover_popup_window_id() == Some(window_id))
                 {
-                    ctrl.hide_app_menu_popup(false);
+                    ctrl.hide_tab_hover_popup();
+                } else if let Some(ctrl) = controllers
+                    .values_mut()
+                    .find(|c| c.omnibox_popup_window_id() == Some(window_id))
+                {
+                    ctrl.hide_omnibox_popup();
                 } else {
-                    close_window(window_id, &mut controllers, control_flow);
+                    close_window(window_id, controllers, &mut active_tab_drag, control_flow);
                 }
             }
             Event::WindowEvent {
@@ -5022,7 +8605,12 @@ fn main() {
                 ..
             } => {
                 if let Some(ctrl) = controllers.get_mut(&window_id) {
+                    ctrl.ensure_webview_health();
+                    if !ctrl.window.is_minimized() {
+                        ctrl.update_visibility_and_bounds();
+                    }
                     ctrl.refresh_default_browser_status();
+                    ctrl.hide_tab_hover_popup();
                     if ctrl
                         .bookmark_popup
                         .as_ref()
@@ -5036,13 +8624,6 @@ fn main() {
                         .is_some_and(|p| p.visible && !p.pending_show)
                     {
                         ctrl.hide_settings_popup(true);
-                    }
-                    if ctrl
-                        .app_menu_popup
-                        .as_ref()
-                        .is_some_and(|p| p.visible && !p.pending_show)
-                    {
-                        ctrl.hide_app_menu_popup(true);
                     }
                 }
             }
@@ -5065,14 +8646,17 @@ fn main() {
                     if ctrl.should_hide_settings_popup_on_blur() {
                         ctrl.hide_settings_popup(true);
                     }
-                } else if let Some(ctrl) = controllers
-                    .values_mut()
-                    .find(|c| c.app_menu_popup_window_id() == Some(window_id))
+                } else if controllers
+                    .values()
+                    .any(|c| {
+                        c.tab_hover_popup_window_id() == Some(window_id)
+                            || c.omnibox_popup_window_id() == Some(window_id)
+                    })
                 {
-                    if ctrl.should_hide_app_menu_popup_on_blur() {
-                        ctrl.hide_app_menu_popup(true);
-                    }
+                    // Non-activating hover/omnibox popups manage dismissal via hover/blur hooks.
                 } else if let Some(ctrl) = controllers.get_mut(&window_id) {
+                    ctrl.hide_tab_hover_popup();
+                    ctrl.hide_omnibox_popup();
                     ctrl.flush_dirty_state();
                 }
             }
@@ -5092,44 +8676,576 @@ fn main() {
             } => {
                 if let Some(ctrl) = controllers.get_mut(&window_id) {
                     ctrl.hide_all_popups();
-                    ctrl.cancel_visual_search_overlay();
                     ctrl.update_visibility_and_bounds();
+                    ctrl.sync_chrome_ui();
                 }
             }
             Event::UserEvent(user_event) => match user_event {
                 UserEvent::Window { window_id, kind } => {
                     if matches!(kind, WindowEventKind::CloseWindow) {
-                        close_window(window_id, &mut controllers, control_flow);
+                        close_window(window_id, controllers, &mut active_tab_drag, control_flow);
                     } else if let Some(ctrl) = controllers.get_mut(&window_id) {
                         ctrl.handle_window_event(kind, event_loop_target);
                     }
                 }
                 UserEvent::OpenNewWindow(url_opt) => {
+                    let pid = shared_profiles
+                        .read()
+                        .map(|r| r.active_profile_id.clone())
+                        .unwrap_or_else(|_| "default".to_string());
+                    let p_state = profile_states
+                        .entry(pid.clone())
+                        .or_insert_with(|| Arc::new(RwLock::new(BrowserState::load_for(&pid))))
+                        .clone();
+                    let (vpn_ctx, lazy_cfg) = ensure_normal_vpn_ctx(
+                        &mut normal_vpn_ctx,
+                        &p_state,
+                        &proxy,
+                        &filters_dir,
+                    );
                     if let Ok((id, ctrl)) = create_browser_controller(
                         event_loop_target,
                         &proxy,
-                        &shared_state,
-                        &shared_shield,
+                        &pid,
+                        &shared_profiles,
+                        &p_state,
+                        &open_controllers,
+                        vpn_ctx,
                         false,
                         true,
                         &[],
                         url_opt.as_deref(),
+                        true,
+                        None,
+                        None,
                     ) {
-                        controllers.insert(id, ctrl);
+                        register_controller(controllers, &open_controllers, id, ctrl);
+                        if let Some(ref vpn_cfg) = lazy_cfg {
+                            spawn_startup_vpn_optimize(vpn_ctx, vpn_cfg, &proxy, id);
+                        }
                     }
                 }
                 UserEvent::OpenIncognitoWindow(url_opt) => {
+                    let pid = shared_profiles
+                        .read()
+                        .map(|r| r.active_profile_id.clone())
+                        .unwrap_or_else(|_| "default".to_string());
+                    let p_state = profile_states
+                        .get(&pid)
+                        .cloned()
+                        .unwrap_or_else(|| Arc::clone(&shared_state));
+                    let incog_vpn_cfg = p_state.read().map(|s| s.vpn.clone()).unwrap_or_default();
+                    let incog_ctx = init_vpn_session_context(
+                        NEXT_VPN_SCOPE_ID.fetch_add(1, Ordering::Relaxed),
+                        incog_vpn_cfg.clone(),
+                        &proxy,
+                        &filters_dir,
+                        true,
+                    );
                     if let Ok((id, ctrl)) = create_browser_controller(
                         event_loop_target,
                         &proxy,
-                        &shared_state,
-                        &shared_shield,
+                        &pid,
+                        &shared_profiles,
+                        &p_state,
+                        &open_controllers,
+                        &incog_ctx,
                         true,
                         false,
                         &[],
                         url_opt.as_deref(),
+                        true,
+                        None,
+                        None,
                     ) {
-                        controllers.insert(id, ctrl);
+                        register_controller(controllers, &open_controllers, id, ctrl);
+                        spawn_startup_vpn_optimize(&incog_ctx, &incog_vpn_cfg, &proxy, id);
+                    }
+                }
+                UserEvent::OpenProfileWindow {
+                    profile_id,
+                    initial_url,
+                } => {
+                    if let Ok(mut reg) = shared_profiles.write() {
+                        if reg.get(&profile_id).is_some() && reg.active_profile_id != profile_id {
+                            reg.active_profile_id = profile_id.clone();
+                            let _ = reg.save();
+                        }
+                    }
+                    if let Some(existing) = controllers
+                        .values_mut()
+                        .find(|c| !c.is_incognito && c.profile_id == profile_id)
+                    {
+                        existing.window.set_focus();
+                        if let Some(u) = initial_url {
+                            existing.open_url_in_new_tab(&u);
+                        }
+                    } else {
+                        let p_state = profile_states
+                            .entry(profile_id.clone())
+                            .or_insert_with(|| {
+                                Arc::new(RwLock::new(BrowserState::load_for(&profile_id)))
+                            })
+                            .clone();
+                        let tabs_to_restore = if initial_url.is_none() {
+                            p_state
+                                .read()
+                                .ok()
+                                .filter(|s| s.restore_session_on_startup)
+                                .map(|s| s.load_tabs())
+                                .unwrap_or_default()
+                        } else {
+                            Vec::new()
+                        };
+                        let (vpn_ctx, lazy_cfg) = ensure_normal_vpn_ctx(
+                            &mut normal_vpn_ctx,
+                            &p_state,
+                            &proxy,
+                            &filters_dir,
+                        );
+                        if let Ok((id, ctrl)) = create_browser_controller(
+                            event_loop_target,
+                            &proxy,
+                            &profile_id,
+                            &shared_profiles,
+                            &p_state,
+                            &open_controllers,
+                            vpn_ctx,
+                            false,
+                            false,
+                            &tabs_to_restore,
+                            initial_url.as_deref(),
+                            true,
+                            None,
+                            None,
+                        ) {
+                            register_controller(controllers, &open_controllers, id, ctrl);
+                            if let Some(ref vpn_cfg) = lazy_cfg {
+                                spawn_startup_vpn_optimize(vpn_ctx, vpn_cfg, &proxy, id);
+                            }
+                        }
+                    }
+                    for ctrl in controllers.values() {
+                        ctrl.sync_ui();
+                    }
+                }
+                UserEvent::OpenDetachedTabWindow {
+                    source_window_id,
+                    profile_id,
+                    is_incognito,
+                    tab,
+                    transfer_token,
+                    grab_offset_x,
+                    cursor_pos,
+                } => {
+                    let transferred_wv = transfer_token.and_then(take_transferred_webview);
+                    let was_pinned = tab.pinned;
+                    if let Some((cx, cy)) = cursor_pos {
+                        if let Some(target_id) = find_merge_target_window(
+                            controllers,
+                            source_window_id,
+                            &profile_id,
+                            is_incognito,
+                            cx,
+                            cy,
+                        ) {
+                            let new_tab_id = controllers
+                                .get_mut(&target_id)
+                                .map(|t| t.insert_merged_tab(*tab.clone(), Some(cx), transferred_wv));
+                            if let Some(tab_id) = new_tab_id {
+                                if is_left_mouse_button_down() && !was_pinned {
+                                    begin_attached_tab_drag(
+                                        controllers,
+                                        &mut active_tab_drag,
+                                        target_id,
+                                        tab_id,
+                                        cx,
+                                        grab_offset_x,
+                                    );
+                                }
+                            }
+                            return;
+                        }
+                    }
+                    let p_state = profile_states
+                        .entry(profile_id.clone())
+                        .or_insert_with(|| {
+                            Arc::new(RwLock::new(BrowserState::load_for(&profile_id)))
+                        })
+                        .clone();
+                    let scale = event_loop_target
+                        .primary_monitor()
+                        .map(|m| m.scale_factor())
+                        .unwrap_or(1.0);
+                    let win_w = (1160.0 * scale).round() as i32;
+                    let win_h = (760.0 * scale).round() as i32;
+                    let initial_pos_px = cursor_pos.map(|(cx, cy)| {
+                        let work = monitor_work_area_for_point(cx, cy)
+                            .unwrap_or((0, 0, win_w + 400, win_h + 200));
+                        compute_detached_window_pos_px(
+                            cx,
+                            cy,
+                            grab_offset_x,
+                            win_w,
+                            win_h,
+                            work,
+                            scale,
+                        )
+                    });
+                    if is_incognito {
+                        let incog_vpn_cfg =
+                            p_state.read().map(|s| s.vpn.clone()).unwrap_or_default();
+                        let incog_ctx = init_vpn_session_context(
+                            NEXT_VPN_SCOPE_ID.fetch_add(1, Ordering::Relaxed),
+                            incog_vpn_cfg.clone(),
+                            &proxy,
+                            &filters_dir,
+                            true,
+                        );
+                        if let Ok((id, ctrl)) = create_browser_controller(
+                            event_loop_target,
+                            &proxy,
+                            &profile_id,
+                            &shared_profiles,
+                            &p_state,
+                            &open_controllers,
+                            &incog_ctx,
+                            true,
+                            true,
+                            &[],
+                            None,
+                            false,
+                            Some((*tab, transferred_wv)),
+                            initial_pos_px,
+                        ) {
+                            register_controller(controllers, &open_controllers, id, ctrl);
+                            spawn_startup_vpn_optimize(&incog_ctx, &incog_vpn_cfg, &proxy, id);
+                            if let Some(ctrl) = controllers.get(&id) {
+                                ctrl.window.set_focus();
+                                if is_left_mouse_button_down() {
+                                    active_tab_drag = Some(ActiveTabDrag::Floating {
+                                        window_id: id,
+                                        grab_offset_x,
+                                        detached_from: Some(source_window_id),
+                                        started_at: Instant::now(),
+                                    });
+                                    let _ = ctrl.window.drag_window();
+                                }
+                            }
+                        }
+                    } else {
+                        let (vpn_ctx, lazy_cfg) = ensure_normal_vpn_ctx(
+                            &mut normal_vpn_ctx,
+                            &p_state,
+                            &proxy,
+                            &filters_dir,
+                        );
+                        if let Ok((id, ctrl)) = create_browser_controller(
+                            event_loop_target,
+                            &proxy,
+                            &profile_id,
+                            &shared_profiles,
+                            &p_state,
+                            &open_controllers,
+                            vpn_ctx,
+                            false,
+                            true,
+                            &[],
+                            None,
+                            false,
+                            Some((*tab, transferred_wv)),
+                            initial_pos_px,
+                        ) {
+                            register_controller(controllers, &open_controllers, id, ctrl);
+                            if let Some(ref vpn_cfg) = lazy_cfg {
+                                spawn_startup_vpn_optimize(vpn_ctx, vpn_cfg, &proxy, id);
+                            }
+                            if let Some(ctrl) = controllers.get(&id) {
+                                ctrl.window.set_focus();
+                                if is_left_mouse_button_down() {
+                                    active_tab_drag = Some(ActiveTabDrag::Floating {
+                                        window_id: id,
+                                        grab_offset_x,
+                                        detached_from: Some(source_window_id),
+                                        started_at: Instant::now(),
+                                    });
+                                    let _ = ctrl.window.drag_window();
+                                }
+                            }
+                        }
+                    }
+                }
+                UserEvent::StartFloatingTabDrag {
+                    window_id,
+                    grab_offset_x,
+                } => {
+                    if let Some(ActiveTabDrag::Attached { window_id: wid, .. }) =
+                        active_tab_drag.take()
+                    {
+                        if let Some(prev) = controllers.get(&wid) {
+                            set_attached_tab_drag_timer(&prev.window, false);
+                        }
+                    }
+                    if let Some(ctrl) = controllers.get(&window_id) {
+                        if ctrl.tabs.tabs().len() == 1
+                            && !ctrl.is_fullscreen
+                            && is_left_mouse_button_down()
+                        {
+                            active_tab_drag = Some(ActiveTabDrag::Floating {
+                                window_id,
+                                grab_offset_x,
+                                detached_from: None,
+                                started_at: Instant::now(),
+                            });
+                            let _ = ctrl.window.drag_window();
+                        }
+                    }
+                }
+                UserEvent::WindowMoving(src_id) => {
+                    let Some(ActiveTabDrag::Floating {
+                        window_id,
+                        grab_offset_x,
+                        detached_from,
+                        started_at,
+                    }) = active_tab_drag
+                    else {
+                        return;
+                    };
+                    if window_id != src_id {
+                        return;
+                    }
+                    let merge_info = controllers.get(&src_id).and_then(|src| {
+                        if src.is_fullscreen || src.tabs.tabs().len() != 1 {
+                            return None;
+                        }
+                        let (cx, cy) = cursor_screen_pos()?;
+                        let target_id = find_merge_target_window(
+                            controllers,
+                            src_id,
+                            &src.profile_id,
+                            src.is_incognito,
+                            cx,
+                            cy,
+                        )?;
+                        if detached_from == Some(target_id)
+                            && started_at.elapsed() < Duration::from_millis(160)
+                        {
+                            return None;
+                        }
+                        let tab = src.tabs.tabs()[0].clone();
+                        let was_primary = !src.is_incognito && !src.is_secondary_window;
+                        Some((target_id, tab, cx, was_primary))
+                    });
+                    if let Some((target_id, tab, cx, was_primary)) = merge_info {
+                        active_tab_drag = None;
+                        let was_pinned = tab.pinned;
+                        let live_wv = controllers.get_mut(&src_id).and_then(|src_ctrl| {
+                            src_ctrl.is_secondary_window = true;
+                            let wv = src_ctrl.content_webviews.remove(&tab.id);
+                            hide_window_direct(&src_ctrl.window);
+                            cancel_window_move(&src_ctrl.window);
+                            wv
+                        });
+                        let _ = proxy.send_event(UserEvent::CloseWindowDeferred(src_id));
+                        let new_tab_id = controllers.get_mut(&target_id).map(|target_ctrl| {
+                            if was_primary {
+                                target_ctrl.is_secondary_window = false;
+                            }
+                            target_ctrl.insert_merged_tab(tab, Some(cx), live_wv)
+                        });
+                        if let Some(tab_id) = new_tab_id {
+                            if is_left_mouse_button_down() && !was_pinned {
+                                begin_attached_tab_drag(
+                                    controllers,
+                                    &mut active_tab_drag,
+                                    target_id,
+                                    tab_id,
+                                    cx,
+                                    grab_offset_x,
+                                );
+                            }
+                        }
+                    }
+                }
+                UserEvent::AttachedTabDragTick(win_id) => {
+                    let Some(ActiveTabDrag::Attached {
+                        window_id,
+                        tab_id,
+                        grab_offset_x,
+                        last_client_x,
+                    }) = active_tab_drag
+                    else {
+                        return;
+                    };
+                    if window_id != win_id {
+                        return;
+                    }
+                    let escaped = is_escape_key_down();
+                    if !is_left_mouse_button_down() || escaped {
+                        active_tab_drag = None;
+                        if let Some(ctrl) = controllers.get(&win_id) {
+                            set_attached_tab_drag_timer(&ctrl.window, false);
+                            ctrl.end_external_tab_drag(escaped);
+                        }
+                        return;
+                    }
+                    let Some((cx, cy)) = cursor_screen_pos() else {
+                        return;
+                    };
+                    enum TickAction {
+                        None,
+                        Detach,
+                        Move(f64, i32),
+                    }
+                    let action = controllers
+                        .get(&win_id)
+                        .map(|ctrl| {
+                            let (ox, oy) = window_client_origin_px(&ctrl.window);
+                            let (w, _) = client_size_px(&ctrl.window);
+                            let scale = ctrl.window.scale_factor().max(0.5);
+                            if ctrl.tabs.tabs().len() > 1
+                                && is_point_outside_attached_tab_strip(cx, cy, ox, oy, w, scale)
+                            {
+                                TickAction::Detach
+                            } else {
+                                let client_x = (cx - ox) as f64 / scale;
+                                let rx = client_x.round() as i32;
+                                if rx != last_client_x {
+                                    TickAction::Move(client_x, rx)
+                                } else {
+                                    TickAction::None
+                                }
+                            }
+                        })
+                        .unwrap_or(TickAction::None);
+                    match action {
+                        TickAction::Detach => {
+                            active_tab_drag = None;
+                            if let Some(ctrl) = controllers.get_mut(&win_id) {
+                                set_attached_tab_drag_timer(&ctrl.window, false);
+                                ctrl.end_external_tab_drag(true);
+                                ctrl.detach_tab_to_new_window(tab_id, Some(grab_offset_x));
+                            }
+                        }
+                        TickAction::Move(client_x, rx) => {
+                            if let Some(ActiveTabDrag::Attached {
+                                last_client_x: ref mut prev,
+                                ..
+                            }) = active_tab_drag
+                            {
+                                *prev = rx;
+                            }
+                            if let Some(ctrl) = controllers.get(&win_id) {
+                                ctrl.move_external_tab_drag(client_x);
+                            }
+                        }
+                        TickAction::None => {}
+                    }
+                }
+                UserEvent::WindowMoveFinished(src_id) => {
+                    let is_active_float = matches!(
+                        active_tab_drag,
+                        Some(ActiveTabDrag::Floating { window_id, .. }) if window_id == src_id
+                    );
+                    if !is_active_float {
+                        return;
+                    }
+                    active_tab_drag = None;
+                    let merge_info = controllers.get(&src_id).and_then(|src| {
+                        if src.is_fullscreen || src.tabs.tabs().len() != 1 {
+                            return None;
+                        }
+                        let (cx, cy) = cursor_screen_pos()?;
+                        let tab = src.tabs.tabs()[0].clone();
+                        let target_id = find_merge_target_window(
+                            controllers,
+                            src_id,
+                            &src.profile_id,
+                            src.is_incognito,
+                            cx,
+                            cy,
+                        )?;
+                        let was_primary = !src.is_incognito && !src.is_secondary_window;
+                        Some((target_id, tab, cx, was_primary))
+                    });
+                    if let Some((target_id, tab, cx, was_primary)) = merge_info {
+                        let live_wv = controllers.get_mut(&src_id).and_then(|src_ctrl| {
+                            // Prevent close_window from overwriting the promoted target's session tabs.
+                            src_ctrl.is_secondary_window = true;
+                            src_ctrl.content_webviews.remove(&tab.id)
+                        });
+                        if let Some(target_ctrl) = controllers.get_mut(&target_id) {
+                            if was_primary {
+                                target_ctrl.is_secondary_window = false;
+                            }
+                            target_ctrl.insert_merged_tab(tab, Some(cx), live_wv);
+                        }
+                        close_window(src_id, controllers, &mut active_tab_drag, control_flow);
+                    }
+                }
+                UserEvent::CloseWindowDeferred(win_id) => {
+                    close_window(win_id, controllers, &mut active_tab_drag, control_flow);
+                }
+                UserEvent::SyncProfiles => {
+                    for ctrl in controllers.values() {
+                        ctrl.sync_ui();
+                    }
+                }
+                UserEvent::VpnStateUpdated { scope_id } => {
+                    for ctrl in controllers.values_mut() {
+                        if ctrl.vpn_scope_id == scope_id {
+                            ctrl.sync_ui();
+                            ctrl.refresh_open_vpn_menu();
+                        }
+                    }
+                }
+                UserEvent::VpnConfigSynced {
+                    window_id,
+                    scope_id,
+                    op_epoch,
+                    op_seq,
+                } => {
+                    if let Some(target_id) = resolve_vpn_sync_target_key(
+                        window_id,
+                        scope_id,
+                        controllers.iter().map(|(id, c)| (*id, c.vpn_scope_id)),
+                    ) {
+                        if let Some(ctrl) = controllers.get_mut(&target_id) {
+                            ctrl.sync_vpn_snapshot_from_proxy(op_epoch, op_seq);
+                        }
+                        for (id, ctrl) in controllers.iter_mut() {
+                            if *id != target_id && ctrl.vpn_scope_id == scope_id {
+                                ctrl.sync_ui();
+                                ctrl.refresh_open_vpn_menu();
+                            }
+                        }
+                    } else if scope_id == NORMAL_VPN_SCOPE_ID {
+                        if let Some(ref ctx) = normal_vpn_ctx {
+                            if let Some(ref proxy_srv) = ctx.vpn_proxy {
+                                let active_pid = shared_profiles
+                                    .read()
+                                    .map(|r| r.active_profile_id.clone())
+                                    .unwrap_or_else(|_| "default".to_string());
+                                let p_state =
+                                    profile_states.get(&active_pid).unwrap_or(&shared_state);
+                                if let Ok(mut st) = p_state.write() {
+                                    if apply_epoch_guarded_vpn_sync(
+                                        op_epoch,
+                                        op_seq,
+                                        &ctx.sync,
+                                        proxy_srv,
+                                        &ctx.shield,
+                                        &mut st.vpn,
+                                    ) {
+                                        let _ = st.save_async_for(&active_pid);
+                                    }
+                                } else {
+                                    decrement_in_flight_bg_ops(&ctx.sync);
+                                }
+                            } else {
+                                decrement_in_flight_bg_ops(&ctx.sync);
+                            }
+                        }
                     }
                 }
                 UserEvent::SyncBookmarkState => {
@@ -5137,23 +9253,168 @@ fn main() {
                         ctrl.update_visibility_and_bounds();
                         ctrl.sync_ui();
                         ctrl.refresh_open_folder_popup();
+                        ctrl.refresh_open_app_menu();
                     }
                 }
                 UserEvent::OpenExternalUrl(raw_url) => {
                     if let Some(ctrl) = controllers.values_mut().find(|c| !c.is_incognito) {
                         let resolved = resolve_input(&raw_url);
-                        ctrl.open_url_in_new_tab(&resolved);
+                        if is_safe_external_open_url(&raw_url, &resolved) {
+                            ctrl.open_url_in_new_tab(&resolved);
+                        }
                     }
+                }
+                UserEvent::SessionEnding => {
+                    let ids: Vec<WindowId> = controllers.keys().copied().collect();
+                    for wid in ids {
+                        close_window(wid, controllers, &mut active_tab_drag, control_flow);
+                    }
+                    clear_pending_transferred_webviews();
+                    *control_flow = ControlFlow::Exit;
                 }
                 UserEvent::AutoHibernateTick => {
                     for ctrl in controllers.values_mut() {
+                        ctrl.ensure_webview_health();
                         ctrl.check_idle_hibernation();
+                    }
+                }
+                UserEvent::FilterListsUpdated => {
+                    for ctrl in controllers.values() {
+                        ctrl.sync_ui();
                     }
                 }
             },
             _ => {}
         }
     });
+}
+
+fn compute_detached_window_pos_px(
+    cx: i32,
+    cy: i32,
+    grab_offset_x: f64,
+    win_w: i32,
+    win_h: i32,
+    work: (i32, i32, i32, i32),
+    scale: f64,
+) -> (i32, i32) {
+    let s = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
+    let grab = grab_offset_x.clamp(24.0, 220.0);
+    let raw_x = cx - ((8.0 + grab) * s).round() as i32;
+    let raw_y = cy - (18.0 * s).round() as i32;
+    clamp_rect_to_work_area(raw_x, raw_y, win_w, win_h, work.0, work.1, work.2, work.3)
+}
+
+fn is_point_in_tab_bar_drop_zone(
+    cx: i32,
+    cy: i32,
+    origin_x: i32,
+    origin_y: i32,
+    win_w: i32,
+    scale: f64,
+) -> bool {
+    if win_w <= 0 {
+        return false;
+    }
+    let s = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
+    let top = origin_y - (10.0 * s).round() as i32;
+    let bottom = origin_y + (44.0 * s).round() as i32;
+    cx >= origin_x && cx < origin_x + win_w && cy >= top && cy <= bottom
+}
+
+fn is_point_outside_attached_tab_strip(
+    cx: i32,
+    cy: i32,
+    origin_x: i32,
+    origin_y: i32,
+    win_w: i32,
+    scale: f64,
+) -> bool {
+    if win_w <= 0 {
+        return true;
+    }
+    let s = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
+    cy > origin_y + (72.0 * s).round() as i32
+        || cy < origin_y - (28.0 * s).round() as i32
+        || cx < origin_x - (36.0 * s).round() as i32
+        || cx > origin_x + win_w + (36.0 * s).round() as i32
+}
+
+fn compute_merge_tab_index(
+    cursor_x: i32,
+    win_left: i32,
+    win_width: i32,
+    existing_tab_count: usize,
+    pinned_count: usize,
+    scale: f64,
+) -> usize {
+    if existing_tab_count == 0 {
+        return 0;
+    }
+    let s = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
+    let left_pad = (8.0 * s).round() as i32;
+    let right_reserve = (164.0 * s).round() as i32;
+    let strip_w = (win_width - left_pad - right_reserve).max(1);
+    let min_tab_w = (36.0 * s).round() as i32;
+    let max_tab_w = (240.0 * s).round() as i32;
+    let approx_tab_w = (strip_w / existing_tab_count as i32).clamp(min_tab_w, max_tab_w);
+    let rel_x = cursor_x - (win_left + left_pad);
+    let raw_idx = if rel_x <= 0 {
+        0
+    } else {
+        ((rel_x + approx_tab_w / 2) / approx_tab_w).max(0) as usize
+    };
+    let lower = pinned_count.min(existing_tab_count);
+    raw_idx.clamp(lower, existing_tab_count)
+}
+
+fn find_merge_target_window(
+    controllers: &HashMap<WindowId, BrowserController>,
+    exclude_id: WindowId,
+    profile_id: &str,
+    is_incognito: bool,
+    cx: i32,
+    cy: i32,
+) -> Option<WindowId> {
+    let mut candidates: Vec<(WindowId, &Window)> = Vec::new();
+    for (&wid, ctrl) in controllers {
+        if wid == exclude_id
+            || !ctrl.window.is_visible()
+            || ctrl.window.is_minimized()
+            || ctrl.is_fullscreen
+            || ctrl.is_incognito != is_incognito
+            || ctrl.profile_id != profile_id
+        {
+            continue;
+        }
+        let (ox, oy) = window_client_origin_px(&ctrl.window);
+        let (w, _) = client_size_px(&ctrl.window);
+        if is_point_in_tab_bar_drop_zone(cx, cy, ox, oy, w, ctrl.window.scale_factor()) {
+            candidates.push((wid, &ctrl.window));
+        }
+    }
+    if candidates.is_empty() {
+        return None;
+    }
+    let win_refs: Vec<&Window> = candidates.iter().map(|(_, w)| *w).collect();
+    let idx = topmost_window_index(&win_refs).unwrap_or(0);
+    Some(candidates[idx].0)
 }
 
 #[cfg(test)]
@@ -5163,7 +9424,37 @@ mod tests {
 
     #[test]
     fn test_generate_session_seed_is_non_zero() {
-        assert_ne!(generate_session_seed(), 0);
+        let a = generate_session_seed();
+        let b = generate_session_seed();
+        assert_ne!(a, 0);
+        assert_ne!(b, 0);
+        assert_ne!(a, b);
+    }
+
+    #[test]
+    fn test_webview_recovery_debounce_and_rate_limit() {
+        let t0 = Instant::now();
+        assert_eq!(should_allow_webview_recovery(None, 0, t0, true), (true, 1));
+        // Duplicate browser-exit notifications within 2s are debounced.
+        assert_eq!(
+            should_allow_webview_recovery(Some(t0), 1, t0 + Duration::from_millis(500), true),
+            (false, 1)
+        );
+        // After 2s cooldown, another recovery is allowed and increments count.
+        assert_eq!(
+            should_allow_webview_recovery(Some(t0), 1, t0 + Duration::from_secs(3), true),
+            (true, 2)
+        );
+        // Rapid crash loop is capped at 5 within 30s.
+        assert_eq!(
+            should_allow_webview_recovery(Some(t0), 5, t0 + Duration::from_secs(5), false),
+            (false, 5)
+        );
+        // After 30s quiet period, counter resets.
+        assert_eq!(
+            should_allow_webview_recovery(Some(t0), 5, t0 + Duration::from_secs(31), true),
+            (true, 1)
+        );
     }
 
     #[test]
@@ -5217,6 +9508,20 @@ mod tests {
             false,
             true
         ));
+        assert!(!should_reuse_existing_webview(
+            "https://github.com/",
+            "chrome-extension://abcdefghijklmnopabcdefghijklmnop/options.html",
+            true,
+            true,
+            true
+        ));
+        assert!(should_reuse_existing_webview(
+            "chrome-extension://abcdefghijklmnopabcdefghijklmnop/options.html",
+            "chrome-extension://abcdefghijklmnopabcdefghijklmnop/popup.html",
+            true,
+            true,
+            true
+        ));
 
         let json = r#"{"protocolVersion":"1.3","product":"Edg/157.0.4341.42","userAgent":"..."}"#;
         assert_eq!(
@@ -5229,23 +9534,147 @@ mod tests {
         );
         assert_eq!(encode_base64(b"hi"), "aGk=");
         assert_eq!(encode_base64(b"tpt"), "dHB0");
+        assert_eq!(webview_hooks::decode_base64("aGk="), Some(b"hi".to_vec()));
+        assert_eq!(webview_hooks::decode_base64("dHB0\n"), Some(b"tpt".to_vec()));
+        assert_eq!(webview_hooks::decode_base64("abc"), None);
+        assert_eq!(webview_hooks::decode_base64("==="), None);
         assert_eq!(format_interrupt_reason_code(3), "Disk full");
         assert_eq!(format_interrupt_reason_code(14), "Network disconnected");
         assert_eq!(format_interrupt_reason_code(6), "Blocked as malicious");
         assert_eq!(format_interrupt_reason_code(9999), "Download interrupted");
+        assert!(webview_hooks::is_youtube_json_endpoint(
+            "https://www.youtube.com/youtubei/v1/player/ad_break"
+        ));
+        assert!(webview_hooks::is_youtube_json_endpoint(
+            "https://www.youtube.com/get_midroll_info?v=abc"
+        ));
+        assert!(!webview_hooks::is_youtube_json_endpoint(
+            "https://www.youtube.com/watch?v=abc"
+        ));
+        assert!(!webview_hooks::is_youtube_json_endpoint(
+            "https://example.com/youtubei/v1/ads"
+        ));
+
+        assert_eq!(
+            webview_hooks::sanitize_cors_origin("https://www.youtube.com"),
+            Some("https://www.youtube.com".to_string())
+        );
+        assert_eq!(
+            webview_hooks::sanitize_cors_origin("https://www.youtube.com/watch?v=abc"),
+            Some("https://www.youtube.com".to_string())
+        );
+        assert_eq!(webview_hooks::sanitize_cors_origin("null"), None);
+        assert_eq!(
+            webview_hooks::sanitize_cors_origin("https://evil.com\r\nX-Injected: 1"),
+            None
+        );
+        assert_eq!(webview_hooks::sanitize_cors_method("get"), Some("GET".to_string()));
+        assert_eq!(webview_hooks::sanitize_cors_method("GET\r\nX: 1"), None);
+        assert_eq!(
+            webview_hooks::sanitize_cors_header_list("x-youtube-datasync-id, X-Goog-AuthUser"),
+            Some("x-youtube-datasync-id, X-Goog-AuthUser".to_string())
+        );
+        assert_eq!(
+            webview_hooks::sanitize_cors_header_list("x-bad\r\nInjected: 1"),
+            None
+        );
+
+        let cred_headers = webview_hooks::build_blocked_response_headers(
+            Some("application/json; charset=UTF-8"),
+            &webview_hooks::BlockedCorsRequest {
+                is_preflight: false,
+                origin: Some("https://www.youtube.com".to_string()),
+                ..webview_hooks::BlockedCorsRequest::default()
+            },
+        );
+        assert!(cred_headers.contains("Access-Control-Allow-Origin: https://www.youtube.com\r\n"));
+        assert!(cred_headers.contains("Access-Control-Allow-Credentials: true\r\n"));
+        assert!(cred_headers.contains("Vary: Origin\r\n"));
+        assert!(!cred_headers.contains("Access-Control-Allow-Origin: *"));
+
+        let anon_headers = webview_hooks::build_blocked_response_headers(
+            None,
+            &webview_hooks::BlockedCorsRequest::default(),
+        );
+        assert!(anon_headers.contains("Access-Control-Allow-Origin: *\r\n"));
+        assert!(!anon_headers.contains("Access-Control-Allow-Credentials"));
+
+        let preflight_headers = webview_hooks::build_blocked_response_headers(
+            Some("application/json"),
+            &webview_hooks::BlockedCorsRequest {
+                is_preflight: true,
+                origin: Some("https://www.youtube.com".to_string()),
+                request_method: Some("GET".to_string()),
+                request_headers: Some("x-youtube-datasync-id, content-type".to_string()),
+            },
+        );
+        assert!(preflight_headers.contains("Access-Control-Allow-Origin: https://www.youtube.com\r\n"));
+        assert!(preflight_headers.contains("Access-Control-Allow-Credentials: true\r\n"));
+        assert!(preflight_headers
+            .contains("Access-Control-Allow-Methods: GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS\r\n"));
+        assert!(preflight_headers
+            .contains("Access-Control-Allow-Headers: x-youtube-datasync-id, content-type\r\n"));
+        assert!(preflight_headers.contains("Access-Control-Max-Age: 600\r\n"));
+        assert!(preflight_headers.contains(
+            "Vary: Origin, Access-Control-Request-Method, Access-Control-Request-Headers\r\n"
+        ));
+        assert!(!preflight_headers.contains("Content-Type:"));
+        assert!(!preflight_headers.contains("Access-Control-Allow-Origin: *"));
+
+        let pagead_id =
+            webview_hooks::blocked_response_spec("https://googleads.g.doubleclick.net/pagead/id");
+        assert_eq!(pagead_id.status, 200);
+        let pagead_body = std::str::from_utf8(pagead_id.body.unwrap()).unwrap();
+        assert!(pagead_body.starts_with(")]}'"));
+        assert!(pagead_body.contains("OPT_OUT"));
+
+        let ad_status =
+            webview_hooks::blocked_response_spec("https://static.doubleclick.net/instream/ad_status.js");
+        assert_eq!(ad_status.status, 200);
+        assert!(std::str::from_utf8(ad_status.body.unwrap())
+            .unwrap()
+            .contains("window.google_ad_status = 1;"));
+
+        let adsbygoogle = webview_hooks::blocked_response_spec(
+            "https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js",
+        );
+        assert_eq!(adsbygoogle.status, 200);
+        assert!(std::str::from_utf8(adsbygoogle.body.unwrap())
+            .unwrap()
+            .contains("window.adsbygoogle"));
+
+        let yt_json = webview_hooks::blocked_response_spec(
+            "https://www.youtube.com/youtubei/v1/player/ad_break",
+        );
+        assert_eq!(yt_json.status, 200);
+        assert_eq!(yt_json.body, Some(b"{}".as_slice()));
+
+        let yt_midroll = webview_hooks::blocked_response_spec(
+            "https://www.youtube.com/get_midroll_info?v=abc",
+        );
+        assert_eq!(yt_midroll.status, 200);
+        assert_eq!(yt_midroll.body, Some(b"{}".as_slice()));
+
+        let generic_block =
+            webview_hooks::blocked_response_spec("https://doubleclick.net/ads/banner.png");
+        assert_eq!(generic_block.status, 204);
+        assert_eq!(generic_block.body, None);
     }
 
     #[test]
     fn test_browser_args_enable_graphics_acceleration() {
+        use webview_hooks::BROWSER_ARGS;
         assert!(BROWSER_ARGS.contains("--enable-gpu-rasterization"));
         assert!(BROWSER_ARGS.contains("--enable-zero-copy"));
         assert!(!BROWSER_ARGS.contains("--ignore-gpu-blocklist"));
         assert!(BROWSER_ARGS.contains("BackForwardCache"));
         assert!(BROWSER_ARGS.contains("SpareRendererForSitePerProcess"));
         assert!(BROWSER_ARGS.contains("UseEcoQoSForBackgroundProcess"));
-        assert!(BROWSER_ARGS.contains("--renderer-process-limit=4"));
+        assert!(BROWSER_ARGS.contains("--renderer-process-limit=16"));
         assert!(!BROWSER_ARGS.contains("--optimize-for-size"));
-        assert!(BROWSER_ARGS.contains("--disable-extensions"));
+        assert!(!BROWSER_ARGS.contains("--disable-extensions"));
+        assert!(!BROWSER_ARGS.contains("msPdfOOUI"));
+        assert!(!BROWSER_ARGS.contains("CalculateNativeWinOcclusion"));
         assert!(BROWSER_ARGS.contains("--webrtc-ip-handling-policy=disable_non_proxied_udp"));
         assert!(BROWSER_ARGS.contains("--force-webrtc-ip-handling-policy=disable_non_proxied_udp"));
         assert!(BROWSER_ARGS.contains("WebRtcHideLocalIpsWithMdns"));
@@ -5257,6 +9686,17 @@ mod tests {
         assert!(custom_args.contains("--lang=vi-VN"));
         assert!(!custom_args.contains("--lang=en-US"));
         assert!(custom_args.contains("--proxy-server=http://127.0.0.1:8080"));
+
+        let full_args = webview_hooks::build_browser_args_full(
+            None,
+            Some("http://127.0.0.1:41234"),
+            Some("localhost;127.0.0.1"),
+            Some("https://cloudflare-dns.com/dns-query"),
+        );
+        assert!(full_args.contains("--proxy-server=http://127.0.0.1:41234"));
+        assert!(full_args.contains("--proxy-bypass-list=localhost;127.0.0.1"));
+        assert!(full_args.contains("--dns-over-https-mode=secure"));
+        assert!(full_args.contains("--dns-over-https-templates=https://cloudflare-dns.com/dns-query"));
 
         assert_eq!(
             webview_hooks::build_timezone_override_params("Asia/Ho_Chi_Minh"),
@@ -5276,23 +9716,43 @@ mod tests {
         use tpt_browser::storage::BookmarkBarVisibility;
         assert!(should_show_bookmarks_bar(
             BookmarkBarVisibility::Always,
-            "https://example.com/"
+            "https://example.com/",
+            true
         ));
         assert!(should_show_bookmarks_bar(
             BookmarkBarVisibility::Always,
-            "velo://newtab"
+            "velo://newtab",
+            true
         ));
         assert!(!should_show_bookmarks_bar(
             BookmarkBarVisibility::OnlyOnNewTabs,
-            "https://example.com/"
+            "https://example.com/",
+            true
         ));
         assert!(should_show_bookmarks_bar(
             BookmarkBarVisibility::OnlyOnNewTabs,
-            "velo://newtab"
+            "velo://newtab",
+            true
         ));
         assert!(!should_show_bookmarks_bar(
             BookmarkBarVisibility::Never,
-            "velo://newtab"
+            "velo://newtab",
+            true
+        ));
+        assert!(!should_show_bookmarks_bar(
+            BookmarkBarVisibility::Always,
+            "https://example.com/",
+            false
+        ));
+        assert!(!should_show_bookmarks_bar(
+            BookmarkBarVisibility::OnlyOnNewTabs,
+            "velo://newtab",
+            false
+        ));
+        assert!(!should_show_bookmarks_bar(
+            BookmarkBarVisibility::Never,
+            "velo://newtab",
+            false
         ));
         assert!(!should_hide_popup_on_blur(true));
         assert!(should_hide_popup_on_blur(false));
@@ -5300,53 +9760,1504 @@ mod tests {
         assert!(!should_restore_focus_on_activate(2, false, false, false));
         assert!(!should_restore_focus_on_activate(0, false, false, false));
         assert!(!should_restore_focus_on_activate(1, true, false, false));
+
+        let hidden_rect = fullscreen_exit_trigger_rect_px(100, 50, 1920, 1.5, false);
+        let visible_rect = fullscreen_exit_trigger_rect_px(100, 50, 1920, 1.5, true);
+        assert_eq!(hidden_rect, (100, 50, 2020, 62));
+        assert_eq!(visible_rect, (100, 50, 2020, 194));
+        assert!(win32::point_in_rect(100, 50, hidden_rect));
+        assert!(win32::point_in_rect(2020, 62, hidden_rect));
+        assert!(!win32::point_in_rect(100, 63, hidden_rect));
+        assert!(!win32::point_in_rect(99, 50, hidden_rect));
+        let neg_rect = fullscreen_exit_trigger_rect_px(-1920, 100, 1920, 1.0, false);
+        assert_eq!(neg_rect, (-1920, 100, 0, 108));
+        assert!(win32::point_in_rect(-960, 104, neg_rect));
+        assert!(!win32::point_in_rect(-960, 109, neg_rect));
+        assert_eq!(fullscreen_exit_popup_pos_px(100, 50, 1920, 60, 1.5), (1030, 80));
         assert!(!should_restore_focus_on_activate(1, false, true, false));
         assert!(!should_restore_focus_on_activate(1, false, false, true));
+        assert!(should_use_wry_ipc_bridge(true));
+        assert!(!should_use_wry_ipc_bridge(false));
+        assert!(!should_enable_touchpad_gestures(true));
+        assert!(should_enable_touchpad_gestures(false));
     }
 
     #[test]
-    fn test_visual_search_split_layout_clamping_and_hidpi() {
-        // Panel closed: content occupies full width
+    fn test_attribute_process_memory_to_tabs_handles_single_shared_and_multi_pid() {
+        let mut tab_to_pids: HashMap<u64, HashSet<u32>> = HashMap::new();
+        tab_to_pids.insert(1, [100].into_iter().collect());
+        tab_to_pids.insert(2, [200, 300].into_iter().collect());
+        tab_to_pids.insert(3, [200].into_iter().collect());
+
+        let mut pid_mem = HashMap::new();
+        pid_mem.insert(100, 80_000_000);
+        pid_mem.insert(200, 100_000_000);
+        pid_mem.insert(300, 40_000_000);
+
+        let attributed = webview_hooks::attribute_process_memory_to_tabs(&tab_to_pids, &pid_mem);
+        assert_eq!(attributed.get(&1), Some(&80_000_000));
+        // PID 200 shared between tabs 2 and 3 (50M each); tab 2 also owns PID 300 (40M) => 90M
+        assert_eq!(attributed.get(&2), Some(&90_000_000));
+        assert_eq!(attributed.get(&3), Some(&50_000_000));
+    }
+
+    #[test]
+    fn test_is_dangerous_executable_path() {
+        assert!(is_dangerous_executable_path(Path::new("C:\\Downloads\\setup.exe")));
+        assert!(is_dangerous_executable_path(Path::new("script.PS1")));
+        assert!(is_dangerous_executable_path(Path::new("payload.bat")));
+        assert!(is_dangerous_executable_path(Path::new("shortcut.url")));
+        assert!(is_dangerous_executable_path(Path::new("disk.iso")));
+        assert!(is_dangerous_executable_path(Path::new("pkg.msix")));
+        assert!(is_dangerous_executable_path(Path::new("trick.exe ")));
+        assert!(is_dangerous_executable_path(Path::new("trick.bat.")));
+        assert!(is_dangerous_executable_path(Path::new("ads.exe:stream")));
+        assert!(!is_dangerous_executable_path(Path::new("report.pdf")));
+        assert!(!is_dangerous_executable_path(Path::new("photo.png")));
+    }
+
+    #[test]
+    fn test_reconcile_split_tabs_allows_tab_switching() {
+        assert_eq!(reconcile_split_tabs(None, 1, false), (None, false));
+        // Switching between left and right panes keeps pair and updates active side
         assert_eq!(
-            compute_split_rects_px(1280, 820, 106, 1.0, false, false),
-            ((0, 106, 1280, 714), None)
+            reconcile_split_tabs(Some((1, 2)), 2, false),
+            (Some((1, 2)), true)
+        );
+        assert_eq!(
+            reconcile_split_tabs(Some((1, 2)), 1, true),
+            (Some((1, 2)), false)
+        );
+        // Switching to a third tab replaces whichever pane was active
+        assert_eq!(
+            reconcile_split_tabs(Some((1, 2)), 3, false),
+            (Some((3, 2)), false)
+        );
+        assert_eq!(
+            reconcile_split_tabs(Some((1, 2)), 3, true),
+            (Some((1, 3)), true)
+        );
+    }
+
+    #[test]
+    fn test_vpn_main_helpers_protocol_settings_section_counters_and_snapshot_sync() {
+        assert_eq!(parse_vpn_server_protocol("http"), VpnProtocol::Http);
+        assert_eq!(parse_vpn_server_protocol("HTTPS"), VpnProtocol::Https);
+        assert_eq!(parse_vpn_server_protocol("auto"), VpnProtocol::Auto);
+        assert_eq!(parse_vpn_server_protocol("direct_doh"), VpnProtocol::DirectDoh);
+        assert_eq!(parse_vpn_server_protocol("direct-doh"), VpnProtocol::DirectDoh);
+        assert_eq!(parse_vpn_server_protocol("socks5"), VpnProtocol::Socks5);
+        assert_eq!(parse_vpn_server_protocol("unknown"), VpnProtocol::Socks5);
+
+        assert_eq!(
+            resolve_settings_section_target(Some(" VPN ")),
+            (Some("vpn".to_string()), None)
+        );
+        assert_eq!(
+            resolve_settings_section_target(Some("Extensions")),
+            (Some("extensions".to_string()), None)
+        );
+        assert_eq!(
+            resolve_settings_section_target(Some("example.com")),
+            (None, Some("example.com".to_string()))
         );
 
-        // Compact 420px side panel at 1.0x scale
-        assert_eq!(compute_visual_search_panel_width_px(1280, 1.0, false), 420);
-        let (content, panel) = compute_split_rects_px(1280, 820, 106, 1.0, true, false);
-        assert_eq!(content, (0, 106, 859, 714));
+        let mut snap = VpnStatusSnapshot {
+            netshield_ads_blocked: 5,
+            netshield_trackers_blocked: 7,
+            netshield_malware_blocked: u64::MAX - 1,
+            ..Default::default()
+        };
+        add_shield_counts_to_snapshot(&mut snap, (3, 2, 10));
+        assert_eq!(snap.netshield_ads_blocked, 8);
+        assert_eq!(snap.netshield_trackers_blocked, 9);
+        assert_eq!(snap.netshield_malware_blocked, u64::MAX);
+
+        let mut cfg = VpnConfig::default();
+        let mut sync_snap = tpt_browser::ui::vpn_snapshot_from_config(&cfg, None);
+        sync_snap.enabled = true;
+        sync_snap.active_server_id = "proton-local".to_string();
+        sync_snap.netshield = tpt_browser::vpn::NetShieldMode::MalwareOnly;
+        sync_snap.multihop_enabled = true;
+        sync_snap.entry_server_id = Some("tor-local".to_string());
+        sync_snap.port_override = Some(8443);
+        sync_snap.protocol_override = Some(VpnProtocol::Https);
+        sync_snap.auto_optimize_route = false;
+        apply_snapshot_to_vpn_config(&mut cfg, &sync_snap);
+
+        assert!(cfg.enabled);
+        assert_eq!(cfg.active_server_id, "proton-local");
+        assert_eq!(cfg.netshield, tpt_browser::vpn::NetShieldMode::MalwareOnly);
+        assert!(cfg.multihop_enabled);
+        assert_eq!(cfg.entry_server_id.as_deref(), Some("tor-local"));
+        assert_eq!(cfg.port_override, Some(8443));
+        assert_eq!(cfg.protocol_override, Some(VpnProtocol::Https));
+        assert!(!cfg.auto_optimize_route);
+    }
+
+    #[test]
+    fn test_next_custom_vpn_server_id_is_unique() {
+        let mut existing = Vec::new();
+        let id1 = next_custom_vpn_server_id(&existing);
+        existing.push(VpnServer {
+            id: id1.clone(),
+            name: "One".to_string(),
+            country: "US".to_string(),
+            protocol: VpnProtocol::Socks5,
+            host: "127.0.0.1".to_string(),
+            port: 1080,
+            username: None,
+            password: None,
+            builtin: false,
+        });
+        let id2 = next_custom_vpn_server_id(&existing);
+        assert_ne!(id1, id2);
+        assert!(id1.starts_with("custom-"));
+        assert!(id2.starts_with("custom-"));
+    }
+
+    #[test]
+    fn test_reconcile_and_mutate_vpn_config_preserves_optimizer_route() {
+        use std::net::{SocketAddr, TcpListener, TcpStream};
+        use tpt_browser::vpn::NetShieldMode;
+
+        let slow_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let slow_port = slow_listener.local_addr().unwrap().port();
+        let fast_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let fast_port = fast_listener.local_addr().unwrap().port();
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_slow = Arc::clone(&stop);
+        let slow_handle = std::thread::spawn(move || {
+            for stream in slow_listener.incoming().flatten() {
+                drop(stream);
+                if stop_slow.load(Ordering::Acquire) {
+                    break;
+                }
+            }
+        });
+        let stop_fast = Arc::clone(&stop);
+        let fast_handle = std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            for mut stream in fast_listener.incoming().flatten() {
+                if stop_fast.load(Ordering::Acquire) {
+                    break;
+                }
+                let mut buf = [0u8; 512];
+                if let Ok(n) = stream.read(&mut buf) {
+                    if n > 0 {
+                        let _ = stream.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n");
+                    }
+                }
+            }
+        });
+
+        let mut cfg = VpnConfig {
+            enabled: true,
+            active_server_id: "slow-node".to_string(),
+            kill_switch: false,
+            auto_optimize_route: true,
+            servers: vec![
+                VpnServer {
+                    id: "slow-node".to_string(),
+                    name: "Slow".to_string(),
+                    country: "US".to_string(),
+                    protocol: VpnProtocol::Socks5,
+                    host: "127.0.0.1".to_string(),
+                    port: slow_port,
+                    username: None,
+                    password: None,
+                    builtin: false,
+                },
+                VpnServer {
+                    id: "fast-node".to_string(),
+                    name: "Fast".to_string(),
+                    country: "US".to_string(),
+                    protocol: VpnProtocol::Http,
+                    host: "127.0.0.1".to_string(),
+                    port: fast_port,
+                    username: None,
+                    password: None,
+                    builtin: false,
+                },
+            ],
+            ..Default::default()
+        };
+        cfg.normalize();
+
+        let proxy = VpnProxyServer::start(cfg.clone()).unwrap();
+        proxy.optimize_route();
+        assert_eq!(proxy.snapshot().active_server_id, "fast-node");
+
+        // Stale caller state still points at slow-node; reconciling before NetShield mutation must keep fast-node.
+        assert_eq!(cfg.active_server_id, "slow-node");
+        let snap = proxy.snapshot();
+        let mutated = reconcile_and_mutate_vpn_config(&mut cfg, Some(&snap), |vpn| {
+            vpn.netshield = NetShieldMode::AdsTrackersMalware;
+            true
+        });
+        assert!(mutated);
+        assert_eq!(cfg.active_server_id, "fast-node");
+        proxy.update_config(cfg.clone());
+
+        let after = proxy.snapshot();
+        assert_eq!(after.active_server_id, "fast-node");
+        assert_eq!(after.netshield, NetShieldMode::AdsTrackersMalware);
+
+        drop(proxy);
+        stop.store(true, Ordering::Release);
+        let _ = TcpStream::connect(SocketAddr::from(([127, 0, 0, 1], slow_port)));
+        let _ = TcpStream::connect(SocketAddr::from(([127, 0, 0, 1], fast_port)));
+        let _ = slow_handle.join();
+        let _ = fast_handle.join();
+    }
+
+    #[test]
+    fn test_apply_epoch_guarded_vpn_sync_rejects_stale_probe_and_restores_user_intent() {
+        use tpt_browser::vpn::NetShieldMode;
+
+        let mut authoritative = VpnConfig {
+            enabled: false,
+            active_server_id: "direct-doh".to_string(),
+            netshield: NetShieldMode::MalwareOnly,
+            ..Default::default()
+        };
+        authoritative.normalize();
+
+        let proxy = VpnProxyServer::start(authoritative.clone()).unwrap();
+        let shield = Arc::new(ShieldEngine::new());
+        let sync = VpnSyncState::new(authoritative.clone());
+        let stale_op_seq = sync.bg_op_seq.fetch_add(1, Ordering::SeqCst) + 1;
+        sync.in_flight_bg_ops.store(1, Ordering::SeqCst);
+
+        // Background probe captured op_epoch = 0 before user toggled/mutated config.
+        let stale_op_epoch = sync.mutation_epoch.load(Ordering::SeqCst);
+        record_vpn_user_mutation(&sync);
+        assert!(sync.stale_proxy_unreconciled.load(Ordering::SeqCst));
+
+        // Background quick_connect overwrote proxy config with enabled=true.
+        let mut bg_cfg = authoritative.clone();
+        bg_cfg.enabled = true;
+        bg_cfg.netshield = NetShieldMode::Off;
+        proxy.update_config(bg_cfg);
+
+        // Stale sync must be rejected and authoritative user intent restored onto proxy + shield.
+        let accepted = apply_epoch_guarded_vpn_sync(
+            stale_op_epoch,
+            stale_op_seq,
+            &sync,
+            &proxy,
+            &shield,
+            &mut authoritative,
+        );
+        assert!(!accepted);
+        assert!(!authoritative.enabled);
+        assert!(!proxy.snapshot().enabled);
+        assert_eq!(proxy.snapshot().netshield, NetShieldMode::MalwareOnly);
+        assert_eq!(shield.netshield_mode(), NetShieldMode::MalwareOnly);
+        assert_eq!(sync.in_flight_bg_ops.load(Ordering::SeqCst), 0);
+        assert!(!sync.stale_proxy_unreconciled.load(Ordering::SeqCst));
+
+        // Matching-epoch sync must accept proxy snapshot into authoritative state + shield.
+        let fresh_op_seq = sync.bg_op_seq.fetch_add(1, Ordering::SeqCst) + 1;
+        sync.in_flight_bg_ops.fetch_add(1, Ordering::SeqCst);
+        let fresh_op_epoch = sync.mutation_epoch.load(Ordering::SeqCst);
+        let mut next_cfg = authoritative.clone();
+        next_cfg.enabled = true;
+        next_cfg.netshield = NetShieldMode::AdsTrackersMalware;
+        proxy.update_config(next_cfg);
+
+        let accepted_fresh = apply_epoch_guarded_vpn_sync(
+            fresh_op_epoch,
+            fresh_op_seq,
+            &sync,
+            &proxy,
+            &shield,
+            &mut authoritative,
+        );
+        assert!(accepted_fresh);
+        assert!(authoritative.enabled);
+        assert_eq!(authoritative.netshield, NetShieldMode::AdsTrackersMalware);
+        assert_eq!(shield.netshield_mode(), NetShieldMode::AdsTrackersMalware);
+        assert_eq!(sync.in_flight_bg_ops.load(Ordering::SeqCst), 0);
+        assert!(!sync.stale_proxy_unreconciled.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn test_interleaved_orthogonal_vpn_mutation_preserves_toggle_off_and_server_selection() {
+        use std::net::{SocketAddr, TcpListener, TcpStream};
+        use tpt_browser::vpn::NetShieldMode;
+
+        let slow_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let slow_port = slow_listener.local_addr().unwrap().port();
+        let fast_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let fast_port = fast_listener.local_addr().unwrap().port();
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_slow = Arc::clone(&stop);
+        let slow_handle = std::thread::spawn(move || {
+            for stream in slow_listener.incoming().flatten() {
+                drop(stream);
+                if stop_slow.load(Ordering::Acquire) {
+                    break;
+                }
+            }
+        });
+        let stop_fast = Arc::clone(&stop);
+        let fast_handle = std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            for mut stream in fast_listener.incoming().flatten() {
+                if stop_fast.load(Ordering::Acquire) {
+                    break;
+                }
+                let mut buf = [0u8; 512];
+                if let Ok(n) = stream.read(&mut buf) {
+                    if n > 0 {
+                        let _ = stream.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n");
+                    }
+                }
+            }
+        });
+
+        let mut authoritative = VpnConfig {
+            enabled: false,
+            active_server_id: "slow-node".to_string(),
+            kill_switch: false,
+            netshield: NetShieldMode::Off,
+            auto_optimize_route: true,
+            servers: vec![
+                VpnServer {
+                    id: "slow-node".to_string(),
+                    name: "Slow".to_string(),
+                    country: "US".to_string(),
+                    protocol: VpnProtocol::Socks5,
+                    host: "127.0.0.1".to_string(),
+                    port: slow_port,
+                    username: None,
+                    password: None,
+                    builtin: false,
+                },
+                VpnServer {
+                    id: "fast-node".to_string(),
+                    name: "Fast".to_string(),
+                    country: "US".to_string(),
+                    protocol: VpnProtocol::Http,
+                    host: "127.0.0.1".to_string(),
+                    port: fast_port,
+                    username: None,
+                    password: None,
+                    builtin: false,
+                },
+            ],
+            ..Default::default()
+        };
+        authoritative.normalize();
+
+        let proxy = VpnProxyServer::start(authoritative.clone()).unwrap();
+        let shield = Arc::new(ShieldEngine::new());
+        let sync = VpnSyncState::new(authoritative.clone());
+
+        // Probe 3b: QuickConnect starts, user explicitly sends ToggleVpn(Some(false)),
+        // background quick_connect writes enabled=true, then user toggles KillSwitch
+        // BEFORE VpnConfigSynced runs.
+        let op_seq_3b = sync.bg_op_seq.fetch_add(1, Ordering::SeqCst) + 1;
+        sync.in_flight_bg_ops.fetch_add(1, Ordering::SeqCst);
+        let op_epoch_3b = sync.mutation_epoch.load(Ordering::SeqCst);
+
+        // ToggleVpn(Some(false)) when authoritative.enabled is already false:
+        record_vpn_user_mutation(&sync);
+        assert!(sync.stale_proxy_unreconciled.load(Ordering::SeqCst));
+
+        // Background quick_connect completes on worker thread and writes enabled=true onto proxy.
+        let mut dirty_qc = authoritative.clone();
+        dirty_qc.enabled = true;
+        dirty_qc.active_server_id = "fast-node".to_string();
+        proxy.update_config(dirty_qc);
+        assert!(proxy.snapshot().enabled);
+
+        // Interleaved SetVpnKillSwitch before VpnConfigSynced arrives:
+        let snap_3b = read_reconcile_vpn_snapshot(Some(&proxy), &sync);
+        assert!(snap_3b.is_none());
+        assert!(reconcile_and_mutate_vpn_config(
+            &mut authoritative,
+            snap_3b.as_ref(),
+            |vpn| {
+                vpn.kill_switch = true;
+                true
+            }
+        ));
+        *sync.authoritative_mirror.lock().unwrap() = authoritative.clone();
+        record_vpn_user_mutation(&sync);
+        proxy.update_config(authoritative.clone());
+
+        assert!(!authoritative.enabled);
+        assert!(authoritative.kill_switch);
+        assert!(!proxy.snapshot().enabled);
+        assert!(proxy.snapshot().kill_switch);
+
+        let accepted_3b = apply_epoch_guarded_vpn_sync(
+            op_epoch_3b,
+            op_seq_3b,
+            &sync,
+            &proxy,
+            &shield,
+            &mut authoritative,
+        );
+        assert!(!accepted_3b);
+        assert!(!authoritative.enabled);
+        assert!(authoritative.kill_switch);
+        assert!(!proxy.snapshot().enabled);
+        assert_eq!(sync.in_flight_bg_ops.load(Ordering::SeqCst), 0);
+        assert!(!sync.stale_proxy_unreconciled.load(Ordering::SeqCst));
+
+        // Probe 3c: OptimizeVpnRoute starts, user selects "slow-node", optimize_route writes
+        // "fast-node" onto proxy, then user sets NetShield before VpnConfigSynced arrives.
+        authoritative.enabled = true;
+        *sync.authoritative_mirror.lock().unwrap() = authoritative.clone();
+        proxy.update_config(authoritative.clone());
+        let op_seq_3c = sync.bg_op_seq.fetch_add(1, Ordering::SeqCst) + 1;
+        sync.in_flight_bg_ops.fetch_add(1, Ordering::SeqCst);
+        let op_epoch_3c = sync.mutation_epoch.load(Ordering::SeqCst);
+
+        let snap_sel = read_reconcile_vpn_snapshot(Some(&proxy), &sync);
+        assert!(reconcile_and_mutate_vpn_config(
+            &mut authoritative,
+            snap_sel.as_ref(),
+            |vpn| {
+                vpn.active_server_id = "slow-node".to_string();
+                true
+            }
+        ));
+        *sync.authoritative_mirror.lock().unwrap() = authoritative.clone();
+        record_vpn_user_mutation(&sync);
+        proxy.update_config(authoritative.clone());
+        assert!(sync.stale_proxy_unreconciled.load(Ordering::SeqCst));
+
+        // Background optimize_route picks fast-node and writes it directly to proxy.
+        proxy.optimize_route();
+        assert_eq!(proxy.snapshot().active_server_id, "fast-node");
+
+        // Interleaved SetNetShieldMode before VpnConfigSynced arrives:
+        let snap_3c = read_reconcile_vpn_snapshot(Some(&proxy), &sync);
+        assert!(snap_3c.is_none());
+        assert!(reconcile_and_mutate_vpn_config(
+            &mut authoritative,
+            snap_3c.as_ref(),
+            |vpn| {
+                vpn.netshield = NetShieldMode::AdsTrackersMalware;
+                true
+            }
+        ));
+        *sync.authoritative_mirror.lock().unwrap() = authoritative.clone();
+        record_vpn_user_mutation(&sync);
+        shield.set_netshield_mode(authoritative.netshield);
+        proxy.update_config(authoritative.clone());
+
+        let accepted_3c = apply_epoch_guarded_vpn_sync(
+            op_epoch_3c,
+            op_seq_3c,
+            &sync,
+            &proxy,
+            &shield,
+            &mut authoritative,
+        );
+        assert!(!accepted_3c);
+        assert_eq!(authoritative.active_server_id, "slow-node");
+        assert_eq!(authoritative.netshield, NetShieldMode::AdsTrackersMalware);
+        assert_eq!(proxy.snapshot().active_server_id, "slow-node");
         assert_eq!(
-            panel,
-            Some(((860, 106, 420, 44), (860, 150, 420, 670)))
+            proxy.snapshot().netshield,
+            NetShieldMode::AdsTrackersMalware
+        );
+        assert_eq!(sync.in_flight_bg_ops.load(Ordering::SeqCst), 0);
+        assert!(!sync.stale_proxy_unreconciled.load(Ordering::SeqCst));
+
+        drop(proxy);
+        stop.store(true, Ordering::Release);
+        let _ = TcpStream::connect(SocketAddr::from(([127, 0, 0, 1], slow_port)));
+        let _ = TcpStream::connect(SocketAddr::from(([127, 0, 0, 1], fast_port)));
+        let _ = slow_handle.join();
+        let _ = fast_handle.join();
+    }
+
+    #[test]
+    fn test_resolve_vpn_sync_target_key_falls_back_to_sibling_when_originating_window_closes() {
+        // Originating window still open -> selects originating window.
+        let open_windows = vec![(10u64, NORMAL_VPN_SCOPE_ID), (20u64, NORMAL_VPN_SCOPE_ID), (30u64, 1u64)];
+        assert_eq!(
+            resolve_vpn_sync_target_key(10, NORMAL_VPN_SCOPE_ID, open_windows),
+            Some(10)
         );
 
-        // Wide 580px side panel at 1.0x scale
-        assert_eq!(compute_visual_search_panel_width_px(1280, 1.0, true), 580);
-        let (content_w, panel_w) = compute_split_rects_px(1280, 820, 106, 1.0, true, true);
-        assert_eq!(content_w, (0, 106, 699, 714));
+        // Originating window 10 closed -> falls back to sibling window 20 sharing NORMAL_VPN_SCOPE_ID.
+        let after_win1_closed = vec![(30u64, 1u64), (20u64, NORMAL_VPN_SCOPE_ID)];
         assert_eq!(
-            panel_w,
-            Some(((700, 106, 580, 44), (700, 150, 580, 670)))
+            resolve_vpn_sync_target_key(10, NORMAL_VPN_SCOPE_ID, after_win1_closed),
+            Some(20)
         );
 
-        // Narrow 640px window preserves content floor (~45% of width)
-        let narrow_w = compute_visual_search_panel_width_px(640, 1.0, true);
-        assert_eq!(narrow_w, 351);
-        let (content_n, panel_n) = compute_split_rects_px(640, 420, 74, 1.0, true, true);
-        assert_eq!(content_n, (0, 74, 288, 346));
+        // All Normal windows closed (only Incognito window 30 open) -> None (never routes to Incognito).
+        let only_incognito = vec![(30u64, 1u64)];
         assert_eq!(
-            panel_n,
-            Some(((289, 74, 351, 44), (289, 118, 351, 302)))
+            resolve_vpn_sync_target_key(10, NORMAL_VPN_SCOPE_ID, only_incognito),
+            None
         );
 
-        // HiDPI 1.5x scaling
-        assert_eq!(compute_visual_search_panel_width_px(1920, 1.5, false), 630);
-        let (content_hi, panel_hi) = compute_split_rects_px(1920, 1080, 159, 1.5, true, false);
-        assert_eq!(content_hi, (0, 159, 1289, 921));
-        assert_eq!(
-            panel_hi,
-            Some(((1290, 159, 630, 66), (1290, 225, 630, 855)))
+        // Shared Normal context still reconciles via fallback sibling window when Window 1 closes.
+        let mut shared_vpn = VpnConfig {
+            enabled: false,
+            ..Default::default()
+        };
+        shared_vpn.normalize();
+        let shared_proxy = VpnProxyServer::start(shared_vpn.clone()).unwrap();
+        let shared_shield = Arc::new(ShieldEngine::new());
+        let shared_sync = VpnSyncState::new(shared_vpn.clone());
+        let op_seq = shared_sync.bg_op_seq.fetch_add(1, Ordering::SeqCst) + 1;
+        shared_sync.in_flight_bg_ops.store(1, Ordering::SeqCst);
+
+        let op_epoch = shared_sync.mutation_epoch.load(Ordering::SeqCst);
+        // Window 2 toggles VPN off while Window 1's background quick_connect wrote enabled=true.
+        record_vpn_user_mutation(&shared_sync);
+        let mut dirty_bg = shared_vpn.clone();
+        dirty_bg.enabled = true;
+        shared_proxy.update_config(dirty_bg);
+
+        // Window 1 closes; VpnConfigSynced routes to fallback Window 2 and restores enabled=false.
+        let target = resolve_vpn_sync_target_key(
+            10u64,
+            NORMAL_VPN_SCOPE_ID,
+            [(20u64, NORMAL_VPN_SCOPE_ID)],
         );
+        assert_eq!(target, Some(20));
+        let accepted = apply_epoch_guarded_vpn_sync(
+            op_epoch,
+            op_seq,
+            &shared_sync,
+            &shared_proxy,
+            &shared_shield,
+            &mut shared_vpn,
+        );
+        assert!(!accepted);
+        assert!(!shared_vpn.enabled);
+        assert!(!shared_proxy.snapshot().enabled);
+        assert_eq!(shared_sync.in_flight_bg_ops.load(Ordering::SeqCst), 0);
+        assert!(!shared_sync.stale_proxy_unreconciled.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn test_overlapping_bg_ops_preserve_imported_servers_and_quick_connect_after_mutation() {
+        use std::net::{SocketAddr, TcpListener, TcpStream};
+
+        let slow_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let slow_port = slow_listener.local_addr().unwrap().port();
+        let fast_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let fast_port = fast_listener.local_addr().unwrap().port();
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_slow = Arc::clone(&stop);
+        let slow_handle = std::thread::spawn(move || {
+            for stream in slow_listener.incoming().flatten() {
+                drop(stream);
+                if stop_slow.load(Ordering::Acquire) {
+                    break;
+                }
+            }
+        });
+        let stop_fast = Arc::clone(&stop);
+        let fast_handle = std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            for mut stream in fast_listener.incoming().flatten() {
+                if stop_fast.load(Ordering::Acquire) {
+                    break;
+                }
+                let mut buf = [0u8; 512];
+                if let Ok(n) = stream.read(&mut buf) {
+                    if n > 0 {
+                        let _ = stream.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n");
+                    }
+                }
+            }
+        });
+
+        let mut authoritative = VpnConfig {
+            enabled: false,
+            active_server_id: "slow-node".to_string(),
+            kill_switch: false,
+            auto_optimize_route: false,
+            servers: vec![
+                VpnServer {
+                    id: "slow-node".to_string(),
+                    name: "Slow".to_string(),
+                    country: "US".to_string(),
+                    protocol: VpnProtocol::Socks5,
+                    host: "127.0.0.1".to_string(),
+                    port: slow_port,
+                    username: None,
+                    password: None,
+                    builtin: false,
+                },
+                VpnServer {
+                    id: "fast-node".to_string(),
+                    name: "Fast".to_string(),
+                    country: "US".to_string(),
+                    protocol: VpnProtocol::Http,
+                    host: "127.0.0.1".to_string(),
+                    port: fast_port,
+                    username: None,
+                    password: None,
+                    builtin: false,
+                },
+            ],
+            ..Default::default()
+        };
+        authoritative.normalize();
+
+        let proxy = VpnProxyServer::start(authoritative.clone()).unwrap();
+        let shield = Arc::new(ShieldEngine::new());
+        let sync = VpnSyncState::new(authoritative.clone());
+
+        // Probe 4: op1 (QuickConnect, epoch=0) -> KillSwitch(true) (epoch=1, stale=true)
+        // -> op2 (ImportVpnServers, epoch=1) -> VpnConfigSynced(0) arrives BEFORE VpnConfigSynced(1).
+        let op1_seq = sync.bg_op_seq.fetch_add(1, Ordering::SeqCst) + 1;
+        sync.in_flight_bg_ops.fetch_add(1, Ordering::SeqCst);
+        let op1_epoch = sync.mutation_epoch.load(Ordering::SeqCst);
+
+        // User enables KillSwitch while op1 is in flight.
+        assert!(reconcile_and_mutate_vpn_config(
+            &mut authoritative,
+            read_reconcile_vpn_snapshot(Some(&proxy), &sync).as_ref(),
+            |vpn| {
+                vpn.kill_switch = true;
+                true
+            }
+        ));
+        *sync.authoritative_mirror.lock().unwrap() = authoritative.clone();
+        record_vpn_user_mutation(&sync);
+        proxy.update_config(authoritative.clone());
+        assert!(sync.stale_proxy_unreconciled.load(Ordering::SeqCst));
+
+        // User triggers op2 (ImportVpnServers) at epoch=1; op2 prepares clean proxy and imports relay.
+        let op2_seq = sync.bg_op_seq.fetch_add(1, Ordering::SeqCst) + 1;
+        sync.in_flight_bg_ops.fetch_add(1, Ordering::SeqCst);
+        let op2_epoch = sync.mutation_epoch.load(Ordering::SeqCst);
+        assert!(prepare_vpn_bg_op_run(op2_epoch, &sync, &proxy, &shield));
+        let imported_count = proxy
+            .import_servers("socks5://127.0.0.1:10899#ImportedRelay")
+            .unwrap();
+        assert_eq!(imported_count, 1);
+
+        // VpnConfigSynced(0) arrives first: must NOT wipe op2's ImportedRelay from proxy!
+        let acc1 = apply_epoch_guarded_vpn_sync(
+            op1_epoch,
+            op1_seq,
+            &sync,
+            &proxy,
+            &shield,
+            &mut authoritative,
+        );
+        assert!(!acc1);
+        assert!(proxy
+            .snapshot()
+            .servers
+            .iter()
+            .any(|s| s.name == "ImportedRelay"));
+
+        // VpnConfigSynced(1) arrives second: accepted into authoritative + preserved in proxy.
+        let acc2 = apply_epoch_guarded_vpn_sync(
+            op2_epoch,
+            op2_seq,
+            &sync,
+            &proxy,
+            &shield,
+            &mut authoritative,
+        );
+        assert!(acc2);
+        assert!(authoritative
+            .servers
+            .iter()
+            .any(|s| s.name == "ImportedRelay"));
+        assert!(proxy
+            .snapshot()
+            .servers
+            .iter()
+            .any(|s| s.name == "ImportedRelay"));
+        assert!(authoritative.kill_switch);
+        assert!(!authoritative.enabled);
+        assert_eq!(sync.in_flight_bg_ops.load(Ordering::SeqCst), 0);
+        assert!(!sync.stale_proxy_unreconciled.load(Ordering::SeqCst));
+
+        // Probe 4b: op3 (QuickConnect, epoch=1) -> ToggleVpn(Some(false)) (epoch=2, stale=true)
+        // -> op4 (QuickConnect, epoch=2) -> VpnConfigSynced(1) arrives BEFORE VpnConfigSynced(2).
+        let op3_seq = sync.bg_op_seq.fetch_add(1, Ordering::SeqCst) + 1;
+        sync.in_flight_bg_ops.fetch_add(1, Ordering::SeqCst);
+        let op3_epoch = sync.mutation_epoch.load(Ordering::SeqCst);
+
+        // ToggleVpn(Some(false)) when authoritative.enabled is already false:
+        record_vpn_user_mutation(&sync);
+        assert!(sync.stale_proxy_unreconciled.load(Ordering::SeqCst));
+
+        let op4_seq = sync.bg_op_seq.fetch_add(1, Ordering::SeqCst) + 1;
+        sync.in_flight_bg_ops.fetch_add(1, Ordering::SeqCst);
+        let op4_epoch = sync.mutation_epoch.load(Ordering::SeqCst);
+        assert!(prepare_vpn_bg_op_run(op4_epoch, &sync, &proxy, &shield));
+        proxy.quick_connect();
+        assert!(proxy.snapshot().enabled);
+
+        let acc3 = apply_epoch_guarded_vpn_sync(
+            op3_epoch,
+            op3_seq,
+            &sync,
+            &proxy,
+            &shield,
+            &mut authoritative,
+        );
+        assert!(!acc3);
+        assert!(proxy.snapshot().enabled);
+
+        let acc4 = apply_epoch_guarded_vpn_sync(
+            op4_epoch,
+            op4_seq,
+            &sync,
+            &proxy,
+            &shield,
+            &mut authoritative,
+        );
+        assert!(acc4);
+        assert!(authoritative.enabled);
+        assert!(proxy.snapshot().enabled);
+        assert_ne!(authoritative.active_server_id, "direct-doh");
+        assert_eq!(sync.in_flight_bg_ops.load(Ordering::SeqCst), 0);
+        assert!(!sync.stale_proxy_unreconciled.load(Ordering::SeqCst));
+
+        drop(proxy);
+        stop.store(true, Ordering::Release);
+        let _ = TcpStream::connect(SocketAddr::from(([127, 0, 0, 1], slow_port)));
+        let _ = TcpStream::connect(SocketAddr::from(([127, 0, 0, 1], fast_port)));
+        let _ = slow_handle.join();
+        let _ = fast_handle.join();
+    }
+
+    #[test]
+    fn test_case_z_stale_quick_connect_and_toggle_off_not_clobbered_by_subsequent_discover_or_optimize(
+    ) {
+        use std::net::{SocketAddr, TcpListener, TcpStream};
+        use std::sync::mpsc;
+
+        let slow_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let slow_port = slow_listener.local_addr().unwrap().port();
+        let fast_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let fast_port = fast_listener.local_addr().unwrap().port();
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_slow = Arc::clone(&stop);
+        let slow_handle = std::thread::spawn(move || {
+            for stream in slow_listener.incoming().flatten() {
+                drop(stream);
+                if stop_slow.load(Ordering::Acquire) {
+                    break;
+                }
+            }
+        });
+        let stop_fast = Arc::clone(&stop);
+        let fast_handle = std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            for mut stream in fast_listener.incoming().flatten() {
+                if stop_fast.load(Ordering::Acquire) {
+                    break;
+                }
+                let mut buf = [0u8; 512];
+                if let Ok(n) = stream.read(&mut buf) {
+                    if n > 0 {
+                        let _ = stream.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n");
+                    }
+                }
+            }
+        });
+
+        let mut authoritative = VpnConfig {
+            enabled: false,
+            active_server_id: "slow-node".to_string(),
+            auto_optimize_route: false,
+            servers: vec![
+                VpnServer {
+                    id: "slow-node".to_string(),
+                    name: "Slow".to_string(),
+                    country: "US".to_string(),
+                    protocol: VpnProtocol::Socks5,
+                    host: "127.0.0.1".to_string(),
+                    port: slow_port,
+                    username: None,
+                    password: None,
+                    builtin: false,
+                },
+                VpnServer {
+                    id: "fast-node".to_string(),
+                    name: "Fast".to_string(),
+                    country: "US".to_string(),
+                    protocol: VpnProtocol::Http,
+                    host: "127.0.0.1".to_string(),
+                    port: fast_port,
+                    username: None,
+                    password: None,
+                    builtin: false,
+                },
+            ],
+            ..Default::default()
+        };
+        authoritative.normalize();
+
+        let proxy = Arc::new(VpnProxyServer::start(authoritative.clone()).unwrap());
+        let shield = Arc::new(ShieldEngine::new());
+        let sync = VpnSyncState::new(authoritative.clone());
+
+        // Part A: Multi-threaded bg_op_lock serialization + Case Z ordering:
+        // op1 (QuickConnect, epoch=0) writes enabled=true on proxy while still holding bg_op_lock.
+        // Main thread issues ToggleVpn(Some(false)) (epoch=1, stale=true, authoritative.enabled was false),
+        // then spawns op2 (OptimizeVpnRoute, epoch=1).
+        // op2 delivers VpnConfigSynced(1) FIRST, then op1 delivers VpnConfigSynced(0) SECOND.
+        let op1_seq = sync.bg_op_seq.fetch_add(1, Ordering::SeqCst) + 1;
+        sync.in_flight_bg_ops.fetch_add(1, Ordering::SeqCst);
+        let op1_epoch = sync.mutation_epoch.load(Ordering::SeqCst);
+
+        let (op1_entered_tx, op1_entered_rx) = mpsc::channel();
+        let (op1_release_tx, op1_release_rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+
+        let sync1 = sync.clone();
+        let p1 = Arc::clone(&proxy);
+        let sh1 = Arc::clone(&shield);
+        let done_tx1 = done_tx.clone();
+        let t1 = std::thread::spawn(move || {
+            let _g = sync1.bg_op_lock.lock().unwrap();
+            assert!(prepare_vpn_bg_op_run(op1_epoch, &sync1, &p1, &sh1));
+            p1.quick_connect();
+            let _ = op1_entered_tx.send(());
+            let _ = op1_release_rx.recv();
+            let _ = done_tx1.send((op1_epoch, op1_seq));
+        });
+
+        op1_entered_rx.recv().unwrap();
+        assert!(proxy.snapshot().enabled);
+
+        // User clicks ToggleVpn(Some(false)) while op1 is still in flight (authoritative.enabled == false):
+        {
+            let _guard = sync.authoritative_mirror.lock().unwrap();
+            record_vpn_user_mutation(&sync);
+            proxy.update_config(authoritative.clone());
+        }
+        assert!(sync.stale_proxy_unreconciled.load(Ordering::SeqCst));
+
+        // User triggers op2 (OptimizeVpnRoute) at epoch=1; op2 waits on bg_op_lock until op1 exits.
+        let op2_seq = sync.bg_op_seq.fetch_add(1, Ordering::SeqCst) + 1;
+        sync.in_flight_bg_ops.fetch_add(1, Ordering::SeqCst);
+        let op2_epoch = sync.mutation_epoch.load(Ordering::SeqCst);
+        let sync2 = sync.clone();
+        let p2 = Arc::clone(&proxy);
+        let sh2 = Arc::clone(&shield);
+        let t2 = std::thread::spawn(move || {
+            let _g = sync2.bg_op_lock.lock().unwrap();
+            if prepare_vpn_bg_op_run(op2_epoch, &sync2, &p2, &sh2) {
+                p2.optimize_route();
+            }
+            let _ = done_tx.send((op2_epoch, op2_seq));
+        });
+
+        // Release op1; op1 finishes, then op2 restores enabled=false before optimize_route runs.
+        let _ = op1_release_tx.send(());
+        let first = done_rx.recv().unwrap();
+        let second = done_rx.recv().unwrap();
+        t1.join().unwrap();
+        t2.join().unwrap();
+        assert_eq!(first, (op1_epoch, op1_seq));
+        assert_eq!(second, (op2_epoch, op2_seq));
+
+        // Simulate Case Z out-of-order event delivery: VpnConfigSynced(1) processed BEFORE VpnConfigSynced(0)!
+        let acc2 = apply_epoch_guarded_vpn_sync(
+            op2_epoch,
+            op2_seq,
+            &sync,
+            &proxy,
+            &shield,
+            &mut authoritative,
+        );
+        assert!(acc2);
+        assert!(!authoritative.enabled);
+        assert!(!proxy.snapshot().enabled);
+
+        let acc1 = apply_epoch_guarded_vpn_sync(
+            op1_epoch,
+            op1_seq,
+            &sync,
+            &proxy,
+            &shield,
+            &mut authoritative,
+        );
+        assert!(!acc1);
+        assert!(!authoritative.enabled);
+        assert!(!proxy.snapshot().enabled);
+        assert_eq!(sync.in_flight_bg_ops.load(Ordering::SeqCst), 0);
+        assert!(!sync.stale_proxy_unreconciled.load(Ordering::SeqCst));
+
+        // Part B: Direct defense-in-depth check on apply_epoch_guarded_vpn_sync when
+        // stale_proxy_unreconciled is still true (op2 ran on dirty proxy without pre-op restore).
+        let op3_seq = sync.bg_op_seq.fetch_add(1, Ordering::SeqCst) + 1;
+        sync.in_flight_bg_ops.fetch_add(1, Ordering::SeqCst);
+        let op3_epoch = sync.mutation_epoch.load(Ordering::SeqCst);
+        record_vpn_user_mutation(&sync);
+        assert!(sync.stale_proxy_unreconciled.load(Ordering::SeqCst));
+
+        let mut dirty_proxy = authoritative.clone();
+        dirty_proxy.enabled = true;
+        proxy.update_config(dirty_proxy);
+
+        let op4_seq = sync.bg_op_seq.fetch_add(1, Ordering::SeqCst) + 1;
+        sync.in_flight_bg_ops.fetch_add(1, Ordering::SeqCst);
+        let op4_epoch = sync.mutation_epoch.load(Ordering::SeqCst);
+
+        // op4 arrives first while stale_proxy_unreconciled is still true -> MUST be rejected!
+        let acc4 = apply_epoch_guarded_vpn_sync(
+            op4_epoch,
+            op4_seq,
+            &sync,
+            &proxy,
+            &shield,
+            &mut authoritative,
+        );
+        assert!(!acc4);
+        assert!(!authoritative.enabled);
+        assert!(!proxy.snapshot().enabled);
+
+        let acc3 = apply_epoch_guarded_vpn_sync(
+            op3_epoch,
+            op3_seq,
+            &sync,
+            &proxy,
+            &shield,
+            &mut authoritative,
+        );
+        assert!(!acc3);
+        assert!(!authoritative.enabled);
+        assert!(!proxy.snapshot().enabled);
+        assert_eq!(sync.in_flight_bg_ops.load(Ordering::SeqCst), 0);
+        assert!(!sync.stale_proxy_unreconciled.load(Ordering::SeqCst));
+
+        drop(proxy);
+        stop.store(true, Ordering::Release);
+        let _ = TcpStream::connect(SocketAddr::from(([127, 0, 0, 1], slow_port)));
+        let _ = TcpStream::connect(SocketAddr::from(([127, 0, 0, 1], fast_port)));
+        let _ = slow_handle.join();
+        let _ = fast_handle.join();
+    }
+
+    #[test]
+    fn test_toggle_vpn_none_uses_live_proxy_enabled_when_stale_unreconciled() {
+        let mut authoritative = VpnConfig {
+            enabled: false,
+            kill_switch: false,
+            active_server_id: "direct-doh".to_string(),
+            ..Default::default()
+        };
+        authoritative.normalize();
+
+        let proxy = VpnProxyServer::start(authoritative.clone()).unwrap();
+        let sync = VpnSyncState::new(authoritative.clone());
+
+        // When not stale, ToggleVpn(None) defers to authoritative/reconciled state (returns None).
+        assert_eq!(resolve_toggle_vpn_target_enabled(None, Some(&proxy), &sync), None);
+
+        // Simulate op1 (QuickConnect) writing enabled=true to proxy while stale_proxy_unreconciled=true
+        // (e.g. from an earlier SetVpnKillSwitch), leaving authoritative.enabled=false.
+        sync.in_flight_bg_ops.store(1, Ordering::SeqCst);
+        record_vpn_user_mutation(&sync);
+        assert!(sync.stale_proxy_unreconciled.load(Ordering::SeqCst));
+
+        let mut dirty_cfg = authoritative.clone();
+        dirty_cfg.enabled = true;
+        dirty_cfg.kill_switch = true;
+        proxy.update_config(dirty_cfg);
+        assert!(proxy.snapshot().enabled);
+
+        // ToggleVpn(None) must read live proxy.snapshot().enabled (true) -> target Some(false),
+        // WITHOUT pulling dirty proxy fields into authoritative.
+        let target = resolve_toggle_vpn_target_enabled(None, Some(&proxy), &sync);
+        assert_eq!(target, Some(false));
+        let snap = read_reconcile_vpn_snapshot(Some(&proxy), &sync);
+        assert!(snap.is_none());
+        let mutated = reconcile_and_mutate_vpn_config(&mut authoritative, snap.as_ref(), |vpn| {
+            let next = target.unwrap_or(!vpn.enabled);
+            if vpn.enabled == next {
+                return false;
+            }
+            vpn.enabled = next;
+            true
+        });
+        assert!(!mutated);
+        assert!(!authoritative.kill_switch);
+        assert!(!authoritative.enabled);
+
+        // When stale_proxy_unreconciled=true and live proxy is disabled, ToggleVpn(None) -> Some(true).
+        proxy.update_config(authoritative.clone());
+        assert!(!proxy.snapshot().enabled);
+        assert_eq!(
+            resolve_toggle_vpn_target_enabled(None, Some(&proxy), &sync),
+            Some(true)
+        );
+    }
+
+    #[test]
+    fn test_isolated_vpn_contexts_do_not_leak_between_normal_and_incognito() {
+        use tpt_browser::vpn::NetShieldMode;
+
+        let mut normal_cfg = VpnConfig {
+            enabled: false,
+            netshield: NetShieldMode::Off,
+            ..Default::default()
+        };
+        normal_cfg.normalize();
+        let mut incog_cfg = normal_cfg.clone();
+
+        let normal_proxy = VpnProxyServer::start(normal_cfg.clone()).unwrap();
+        let normal_shield = Arc::new(ShieldEngine::new());
+        normal_shield.set_netshield_mode(normal_cfg.netshield);
+        let normal_epoch = AtomicU64::new(0);
+
+        let incog_proxy = VpnProxyServer::start(incog_cfg.clone()).unwrap();
+        let incog_shield = Arc::new(ShieldEngine::new());
+        incog_shield.set_netshield_mode(incog_cfg.netshield);
+        let incog_epoch = AtomicU64::new(0);
+
+        assert_ne!(normal_proxy.port(), incog_proxy.port());
+
+        // Mutate Incognito VPN & NetShield without touching Normal state/proxy/shield.
+        let incog_snap = incog_proxy.snapshot();
+        assert!(reconcile_and_mutate_vpn_config(
+            &mut incog_cfg,
+            Some(&incog_snap),
+            |vpn| {
+                vpn.enabled = true;
+                vpn.netshield = NetShieldMode::AdsTrackersMalware;
+                true
+            }
+        ));
+        incog_epoch.fetch_add(1, Ordering::SeqCst);
+        incog_shield.set_netshield_mode(incog_cfg.netshield);
+        incog_proxy.update_config(incog_cfg.clone());
+
+        assert!(!normal_cfg.enabled);
+        assert!(!normal_proxy.snapshot().enabled);
+        assert_eq!(normal_proxy.snapshot().netshield, NetShieldMode::Off);
+        assert_eq!(normal_shield.netshield_mode(), NetShieldMode::Off);
+        assert_eq!(normal_epoch.load(Ordering::SeqCst), 0);
+
+        assert!(incog_proxy.snapshot().enabled);
+        assert_eq!(
+            incog_proxy.snapshot().netshield,
+            NetShieldMode::AdsTrackersMalware
+        );
+        assert_eq!(
+            incog_shield.netshield_mode(),
+            NetShieldMode::AdsTrackersMalware
+        );
+        assert_eq!(incog_epoch.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn test_invalid_import_vpn_servers_preserves_prior_servers_and_surfaces_error() {
+        use std::sync::atomic::AtomicUsize;
+
+        let mut cfg = VpnConfig::default();
+        cfg.servers.push(VpnServer {
+            id: "existing-custom".to_string(),
+            name: "Existing Custom".to_string(),
+            country: "JP".to_string(),
+            protocol: VpnProtocol::Socks5,
+            host: "127.0.0.1".to_string(),
+            port: 10801,
+            username: None,
+            password: None,
+            builtin: false,
+        });
+        cfg.normalize();
+        let expected_ids: Vec<String> = cfg.servers.iter().map(|s| s.id.clone()).collect();
+
+        let proxy = VpnProxyServer::start(cfg).unwrap();
+        let notifications = Arc::new(AtomicUsize::new(0));
+        let notifications_c = Arc::clone(&notifications);
+        proxy.set_on_state_change(Arc::new(move || {
+            notifications_c.fetch_add(1, Ordering::Relaxed);
+        }));
+
+        let err = report_invalid_vpn_server_import("not a valid server payload", Some(&proxy))
+            .expect_err("invalid payload should return error");
+        assert!(err.contains("Invalid server import payload"));
+
+        let snap = proxy.snapshot();
+        let actual_ids: Vec<String> = snap.servers.iter().map(|s| s.id.clone()).collect();
+        assert_eq!(actual_ids, expected_ids);
+        assert!(snap
+            .last_error
+            .as_deref()
+            .is_some_and(|e| e.contains("Invalid server import payload")));
+        assert!(notifications.load(Ordering::Relaxed) >= 1);
+    }
+
+    #[test]
+    fn test_tab_bar_drop_zone_bounds() {
+        assert!(is_point_in_tab_bar_drop_zone(500, 118, 100, 100, 1000, 1.0));
+        assert!(is_point_in_tab_bar_drop_zone(100, 90, 100, 100, 1000, 1.0));
+        assert!(is_point_in_tab_bar_drop_zone(1099, 144, 100, 100, 1000, 1.0));
+        assert!(!is_point_in_tab_bar_drop_zone(99, 118, 100, 100, 1000, 1.0));
+        assert!(!is_point_in_tab_bar_drop_zone(1100, 118, 100, 100, 1000, 1.0));
+        assert!(!is_point_in_tab_bar_drop_zone(500, 89, 100, 100, 1000, 1.0));
+        assert!(!is_point_in_tab_bar_drop_zone(500, 145, 100, 100, 1000, 1.0));
+        assert!(!is_point_in_tab_bar_drop_zone(500, 118, 100, 100, 0, 1.0));
+        // HiDPI 1.5x expands vertical band (-15..+66 from origin_y)
+        assert!(is_point_in_tab_bar_drop_zone(500, 166, 100, 100, 1000, 1.5));
+        assert!(!is_point_in_tab_bar_drop_zone(500, 167, 100, 100, 1000, 1.5));
+    }
+
+    #[test]
+    fn test_attached_tab_strip_hysteresis_deadzone() {
+        // Attach band is 90..=144; detach threshold is <72 or >172.
+        // Deadzone (72..89 and 145..172) neither attaches nor detaches.
+        assert!(!is_point_in_tab_bar_drop_zone(500, 155, 100, 100, 1000, 1.0));
+        assert!(!is_point_outside_attached_tab_strip(500, 155, 100, 100, 1000, 1.0));
+        assert!(is_point_outside_attached_tab_strip(500, 173, 100, 100, 1000, 1.0));
+        assert!(is_point_outside_attached_tab_strip(500, 71, 100, 100, 1000, 1.0));
+        assert!(is_point_outside_attached_tab_strip(63, 118, 100, 100, 1000, 1.0));
+        assert!(is_point_outside_attached_tab_strip(1137, 118, 100, 100, 1000, 1.0));
+    }
+
+    #[test]
+    fn test_compute_detached_window_pos_pins_tab_under_cursor() {
+        let work = (0, 0, 1920, 1040);
+        // Tab grabbed 80px from tab left -> window left = cx - (8 + 80) = cx - 88
+        let (x, y) = compute_detached_window_pos_px(600, 200, 80.0, 1160, 760, work, 1.0);
+        assert_eq!(x, 512);
+        assert_eq!(y, 182);
+
+        // Grab offset clamped to [24, 220] and window clamped to work area
+        let (cx_left, _) = compute_detached_window_pos_px(10, 10, 5.0, 1160, 760, work, 1.0);
+        assert_eq!(cx_left, 0);
+        let (x_hi, _) = compute_detached_window_pos_px(500, 200, 500.0, 1160, 760, work, 1.0);
+        assert_eq!(x_hi, 500 - 228);
+        let (_, y_bottom) = compute_detached_window_pos_px(600, 300, 80.0, 1160, 760, work, 1.0);
+        assert_eq!(y_bottom, 280);
+    }
+
+    #[test]
+    fn test_compute_merge_tab_index() {
+        assert_eq!(compute_merge_tab_index(300, 100, 1000, 0, 0, 1.0), 0);
+        // 2 sparse tabs (each capped at 240px): left edge -> 0, middle -> 1, far right -> 2
+        assert_eq!(compute_merge_tab_index(100, 100, 1200, 2, 0, 1.0), 0);
+        assert_eq!(compute_merge_tab_index(350, 100, 1200, 2, 0, 1.0), 1);
+        assert_eq!(compute_merge_tab_index(800, 100, 1200, 2, 0, 1.0), 2);
+        // Never inserts unpinned tab before pinned tabs
+        assert_eq!(compute_merge_tab_index(110, 100, 1200, 4, 2, 1.0), 2);
+    }
+
+    #[test]
+    fn test_external_open_url_and_vpn_input_sanitization() {
+        assert!(is_safe_external_open_url(
+            "https://example.com/",
+            "https://example.com/"
+        ));
+        assert!(is_safe_external_open_url(
+            "C:\\docs\\page.html",
+            "file:///C:/docs/page.html"
+        ));
+        assert!(!is_safe_external_open_url(
+            "velo://settings",
+            "velo://settings"
+        ));
+        assert!(!is_safe_external_open_url(
+            "chrome-extension://abcdefghijklmnopabcdefghijklmnop/popup.html",
+            "chrome-extension://abcdefghijklmnopabcdefghijklmnop/popup.html"
+        ));
+        assert!(!is_safe_external_open_url(
+            "\\\\evil\\share\\doc.html",
+            "file://evil/share/doc.html"
+        ));
+        assert!(!is_safe_external_open_url(
+            "https://example.com/\0bad",
+            "https://example.com/"
+        ));
+
+        assert_eq!(sanitize_vpn_host(" 127.0.0.1 "), Some("127.0.0.1".to_string()));
+        assert_eq!(sanitize_vpn_host("evil.com/path"), None);
+        assert_eq!(sanitize_vpn_host("user@host.com"), None);
+        assert_eq!(sanitize_vpn_host("host\r\n"), None);
+        assert_eq!(
+            sanitize_doh_url(" https://dns.quad9.net/dns-query "),
+            Some("https://dns.quad9.net/dns-query".to_string())
+        );
+        assert_eq!(sanitize_doh_url("ftp://bad.example/"), None);
+        assert_eq!(sanitize_doh_url("https://bad.example/\r\n"), None);
+        assert_eq!(
+            sanitize_bypass_domains(vec![
+                " Localhost ".to_string(),
+                "bad domain".to_string(),
+                "*.INTERNAL".to_string(),
+                "".to_string(),
+            ]),
+            vec!["localhost".to_string(), "*.internal".to_string()]
+        );
+    }
+
+    #[test]
+    fn test_read_bounded_import_file_rejects_oversized_files() {
+        let dir = std::env::temp_dir().join(format!(
+            "tpt_import_bound_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        let small = dir.join("small.csv");
+        let large = dir.join("large.csv");
+        std::fs::write(&small, "name,url,username,password\n").unwrap();
+        std::fs::write(&large, vec![b'a'; 64]).unwrap();
+
+        let ok = read_bounded_import_file(small.to_str().unwrap(), 64).unwrap();
+        assert!(ok.starts_with("name,url"));
+
+        let err = read_bounded_import_file(large.to_str().unwrap(), 32).unwrap_err();
+        assert!(err.starts_with("file too large"), "unexpected err: {err}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_navigation_precheck_and_visible_internal_split_targets() {
+        assert_eq!(
+            evaluate_navigation_precheck("blob:https://example.com/123", false, false, || false),
+            NavigationPrecheck::CheckShield
+        );
+        assert_eq!(
+            evaluate_navigation_precheck("blob:file:///C:/secret.txt", false, false, || false),
+            NavigationPrecheck::Block
+        );
+        assert_eq!(
+            evaluate_navigation_precheck("blob:file:///C:/secret.txt", true, false, || false),
+            NavigationPrecheck::CheckShield
+        );
+        assert_eq!(
+            evaluate_navigation_precheck("blob:javascript:alert(1)", false, false, || false),
+            NavigationPrecheck::Block
+        );
+        assert_eq!(
+            evaluate_navigation_precheck("blob:https://example.com/123", false, true, || false),
+            NavigationPrecheck::RedirectFromInternal
+        );
+        assert_eq!(
+            evaluate_navigation_precheck("velo://settings", false, true, || false),
+            NavigationPrecheck::Block
+        );
+        assert_eq!(
+            evaluate_navigation_precheck("data:text/html,hi", false, true, || true),
+            NavigationPrecheck::AllowImmediate
+        );
+        assert_eq!(
+            evaluate_navigation_precheck("data:text/html,hi", false, true, || false),
+            NavigationPrecheck::Block
+        );
+
+        let mut tabs = TabStateMachine::new();
+        let active_id = tabs.active_tab_id();
+        assert!(tabs.navigate_to_url(active_id, "https://example.com"));
+        let split_internal_id = tabs.new_background_tab(SETTINGS_URL);
+        let hidden_internal_id = tabs.new_background_tab(HISTORY_URL);
+        assert_ne!(split_internal_id, hidden_internal_id);
+        let visible = collect_visible_internal_tabs(&tabs, Some((active_id, split_internal_id)));
+        assert_eq!(visible, vec![(split_internal_id, SETTINGS_URL.to_string())]);
+    }
+
+    #[test]
+    fn test_apply_snapshot_to_vpn_config_and_import_preserve_server_passwords() {
+        let mut cfg = VpnConfig::default();
+        cfg.servers.push(VpnServer {
+            id: "custom-auth".to_string(),
+            name: "Custom Auth".to_string(),
+            country: "US".to_string(),
+            protocol: VpnProtocol::Socks5,
+            host: "127.0.0.1".to_string(),
+            port: 10888,
+            username: Some("alice".to_string()),
+            password: Some("s3cr3t!".to_string()),
+            builtin: false,
+        });
+        cfg.active_server_id = "custom-auth".to_string();
+        cfg.normalize();
+
+        let proxy = VpnProxyServer::start(cfg.clone()).unwrap();
+        let shield = Arc::new(ShieldEngine::new());
+        let sync = VpnSyncState::new(cfg.clone());
+
+        // Proxy snapshot strips passwords for UI safety, but apply_snapshot_to_vpn_config must keep them.
+        let snap = proxy.snapshot();
+        let snap_srv = snap.servers.iter().find(|s| s.id == "custom-auth").unwrap();
+        assert_eq!(snap_srv.password, None);
+
+        apply_snapshot_to_vpn_config(&mut cfg, &snap);
+        let preserved = cfg.servers.iter().find(|s| s.id == "custom-auth").unwrap();
+        assert_eq!(preserved.password.as_deref(), Some("s3cr3t!"));
+
+        // Merging an imported server with password keeps credentials across epoch-guarded VpnConfigSynced.
+        let raw_import = "socks5://bob:hunter2@127.0.0.1:10899#US|ImportedAuth";
+        let imported = parse_and_report_vpn_server_import(raw_import, Some(&proxy)).unwrap();
+        merge_imported_vpn_passwords(&mut cfg, &imported);
+        *sync.authoritative_mirror.lock().unwrap() = cfg.clone();
+
+        let op_seq = sync.bg_op_seq.fetch_add(1, Ordering::SeqCst) + 1;
+        sync.in_flight_bg_ops.fetch_add(1, Ordering::SeqCst);
+        let op_epoch = sync.mutation_epoch.load(Ordering::SeqCst);
+        assert_eq!(proxy.import_servers(raw_import).unwrap(), 1);
+        assert!(apply_epoch_guarded_vpn_sync(
+            op_epoch,
+            op_seq,
+            &sync,
+            &proxy,
+            &shield,
+            &mut cfg,
+        ));
+
+        let synced_imported = cfg
+            .servers
+            .iter()
+            .find(|s| s.host == "127.0.0.1" && s.port == 10899)
+            .unwrap();
+        assert_eq!(synced_imported.username.as_deref(), Some("bob"));
+        assert_eq!(synced_imported.password.as_deref(), Some("hunter2"));
+        assert_eq!(
+            cfg.servers
+                .iter()
+                .find(|s| s.id == "custom-auth")
+                .unwrap()
+                .password
+                .as_deref(),
+            Some("s3cr3t!")
+        );
+    }
+
+    #[test]
+    fn test_remove_vpn_server_clears_stale_overrides_and_dangling_entry_server_id() {
+        let mut cfg = VpnConfig::default();
+        cfg.servers.push(VpnServer {
+            id: "custom-exit".to_string(),
+            name: "Custom Exit".to_string(),
+            country: "CH".to_string(),
+            protocol: VpnProtocol::Socks5,
+            host: "127.0.0.1".to_string(),
+            port: 10881,
+            username: None,
+            password: None,
+            builtin: false,
+        });
+        cfg.servers.push(VpnServer {
+            id: "custom-entry".to_string(),
+            name: "Custom Entry".to_string(),
+            country: "NL".to_string(),
+            protocol: VpnProtocol::Http,
+            host: "127.0.0.1".to_string(),
+            port: 10882,
+            username: None,
+            password: None,
+            builtin: false,
+        });
+        cfg.active_server_id = "custom-exit".to_string();
+        cfg.entry_server_id = Some("custom-entry".to_string());
+        cfg.port_override = Some(8443);
+        cfg.protocol_override = Some(VpnProtocol::Https);
+        cfg.normalize();
+
+        // Removing a built-in server is a no-op and must not clear overrides.
+        assert!(!remove_vpn_server_from_config(&mut cfg, "direct-doh"));
+        assert_eq!(cfg.port_override, Some(8443));
+        assert_eq!(cfg.protocol_override, Some(VpnProtocol::Https));
+
+        // Removing the entry server clears dangling entry_server_id while keeping active overrides.
+        assert!(remove_vpn_server_from_config(&mut cfg, "custom-entry"));
+        assert_eq!(cfg.entry_server_id, None);
+        assert_eq!(cfg.port_override, Some(8443));
+
+        // Removing the active server clears port_override and protocol_override before normalize fallback.
+        assert!(remove_vpn_server_from_config(&mut cfg, "custom-exit"));
+        assert_eq!(cfg.port_override, None);
+        assert_eq!(cfg.protocol_override, None);
+        cfg.normalize();
+        assert_ne!(cfg.active_server_id, "custom-exit");
+    }
+
+    #[test]
+    fn test_fallback_session_end_cleanup_and_delete_profile_guard() {
+        use tpt_browser::storage::HistoryAutoDelete;
+
+        assert!(check_delete_profile_allowed("p2", "default", ["p1"].into_iter()).is_ok());
+        assert!(check_delete_profile_allowed("default", "default", []).is_err());
+        assert!(check_delete_profile_allowed("p2", "default", ["p1", "p2"].into_iter()).is_err());
+
+        let mut normal_state = BrowserState {
+            history_auto_delete: HistoryAutoDelete::OnExit,
+            ..Default::default()
+        };
+        normal_state.record_history("https://example.com/", "Example", 1000);
+        normal_state.upsert_download(DownloadEntry {
+            id: 901,
+            url: "https://example.com/file.bin".to_string(),
+            filename: "file.bin".to_string(),
+            path: String::new(),
+            bytes_received: 10,
+            total_bytes: 100,
+            speed_bytes_per_sec: 5,
+            state: DownloadState::InProgress,
+            can_resume: false,
+            error: None,
+            started_at_unix: 1000,
+        });
+
+        let mut incog_state = BrowserState {
+            history_auto_delete: HistoryAutoDelete::OnExit,
+            ..Default::default()
+        };
+        incog_state.record_history("https://kept.example/", "Kept", 1000);
+
+        let normal_lock = Arc::new(RwLock::new(normal_state));
+        let incog_lock = Arc::new(RwLock::new(incog_state));
+        let entries = vec![
+            (
+                "__fallback_test_normal".to_string(),
+                Arc::clone(&normal_lock),
+                false,
+                vec![901],
+            ),
+            (
+                "__fallback_test_incog".to_string(),
+                Arc::clone(&incog_lock),
+                true,
+                Vec::new(),
+            ),
+        ];
+
+        run_fallback_session_end_cleanup(&entries, 2000);
+
+        let n = normal_lock.read().unwrap();
+        assert!(n.history.is_empty());
+        assert_eq!(n.downloads[0].state, DownloadState::Canceled);
+        let inc = incog_lock.read().unwrap();
+        assert_eq!(inc.history.len(), 1);
+        let dir = BrowserState::profile_root_dir_for("__fallback_test_normal");
+        if dir != BrowserState::app_data_dir() {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    #[test]
+    fn test_should_clear_invalid_split_tabs_preserves_during_rapid_churn() {
+        assert!(!should_clear_invalid_split_tabs(None, false, false, false));
+        assert!(!should_clear_invalid_split_tabs(Some((1, 2)), true, true, false));
+        // Rapid churn with missing WebView while settling must preserve split_tabs.
+        assert!(!should_clear_invalid_split_tabs(Some((1, 2)), true, false, true));
+        // Missing/hibernated tab must always clear split_tabs even while settling.
+        assert!(should_clear_invalid_split_tabs(Some((1, 2)), false, false, true));
+        // Missing WebView outside rapid churn clears split_tabs.
+        assert!(should_clear_invalid_split_tabs(Some((1, 2)), true, false, false));
     }
 }

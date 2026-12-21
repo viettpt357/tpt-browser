@@ -2,909 +2,3192 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<title>Cookies &amp; Site Permissions — TPT</title>
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Settings — TPT</title>
 <style>
   :root {
-    --bg: #0b0f17;
-    --card: #131a27;
-    --card-alt: #0f1521;
-    --border: #233047;
-    --text: #e5ecf6;
-    --muted: #8a99b5;
+    --bg: #17181b;
+    --card: #202125;
+    --card-alt: #1b1c20;
+    --input-bg: #202125;
+    --border: rgba(255, 255, 255, 0.08);
+    --border-strong: rgba(255, 255, 255, 0.14);
+    --text: #eceef2;
+    --muted: #9aa0a6;
     --accent: #38bdf8;
     --success: #10b981;
-    --warn: #f59e0b;
     --danger: #ef4444;
   }
+  :root[data-theme="midnight"] { --bg: #07080b; --card: #101218; --card-alt: #0c0e13; --input-bg: #101218; }
+  :root[data-theme="nord"] { --bg: #1b2029; --card: #2e3440; --card-alt: #242933; --input-bg: #242933; --border: rgba(216, 222, 233, 0.14); --border-strong: rgba(216, 222, 233, 0.24); --text: #eceff4; --muted: #b8c2d1; }
+  :root[data-theme="catppuccin"] { --bg: #141421; --card: #1e1e2e; --card-alt: #181825; --input-bg: #181825; --border: rgba(166, 173, 200, 0.16); --border-strong: rgba(166, 173, 200, 0.26); --text: #cdd6f4; --muted: #a6adc8; }
+  :root[data-theme="light"] { --bg: #f3f5f8; --card: #ffffff; --card-alt: #eceff4; --input-bg: #ffffff; --border: rgba(15, 23, 42, 0.11); --border-strong: rgba(15, 23, 42, 0.2); --text: #1a1d24; --muted: #525866; }
+  :root[data-theme="light"] body .switch-track { background: #cbd5e1; border-color: rgba(15, 23, 42, 0.16); }
+  :root[data-theme="light"] body .switch-track::after { background: #ffffff; }
   * {
     box-sizing: border-box;
     margin: 0;
     padding: 0;
     font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
   }
+  html {
+    scroll-behavior: smooth;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    html { scroll-behavior: auto; }
+  }
   body {
     min-height: 100vh;
-    background: radial-gradient(circle at top, #152238 0%, var(--bg) 65%);
+    background: var(--bg);
     color: var(--text);
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    padding: 36px 24px 64px;
+    line-height: 1.45;
   }
   body.incognito {
-    background: radial-gradient(circle at top, #1f1733 0%, #0b0a12 65%);
+    --bg: #15131c;
+    --card: #1d1a26;
+    --card-alt: #181520;
+    --input-bg: #181520;
   }
-  .container {
-    width: 100%;
-    max-width: 900px;
-  }
-  .page-header {
+  .settings-shell {
     display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 14px;
-    flex-wrap: wrap;
-    margin-bottom: 18px;
+    align-items: flex-start;
+    max-width: 1120px;
+    margin: 0 auto;
+    padding: 20px 24px 64px;
+    gap: 28px;
   }
-  .page-title {
-    font-size: 24px;
-    font-weight: 700;
-    display: flex;
-    align-items: center;
-    gap: 10px;
+  .sidebar {
+    width: 232px;
+    flex-shrink: 0;
+    position: sticky;
+    top: 20px;
   }
-  .tab-pills {
-    display: inline-flex;
-    background: var(--card);
-    border: 1px solid var(--border);
-    border-radius: 10px;
-    padding: 4px;
-    gap: 4px;
-  }
-  .tab-pill {
-    border: none;
-    background: transparent;
-    color: var(--muted);
-    padding: 7px 14px;
-    border-radius: 7px;
-    font-size: 13px;
+  .sidebar-title {
+    font-size: 20px;
     font-weight: 600;
-    cursor: pointer;
-    display: inline-flex;
-    align-items: center;
-    gap: 7px;
+    color: var(--text);
+    padding: 4px 12px 18px;
+    letter-spacing: -0.01em;
   }
-  .tab-pill:hover {
+  .nav-list {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .nav-item {
+    display: flex;
+    align-items: center;
+    gap: 11px;
+    padding: 8px 12px;
+    border-radius: 8px;
+    text-decoration: none;
+    color: var(--muted);
+    font-size: 13px;
+    font-weight: 500;
+    transition: background 0.12s ease, color 0.12s ease;
+  }
+  .nav-item svg {
+    width: 16px;
+    height: 16px;
+    flex-shrink: 0;
+    opacity: 0.85;
+  }
+  .nav-item:hover {
+    background: rgba(255, 255, 255, 0.05);
     color: var(--text);
   }
-  .tab-pill.active {
-    background: rgba(56, 189, 248, 0.16);
-    color: #e0f2fe;
+  .nav-item.active {
+    background: rgba(255, 255, 255, 0.08);
+    color: var(--text);
+  }
+  :root[data-theme="light"] .nav-item:hover {
+    background: rgba(15, 23, 42, 0.05);
+  }
+  :root[data-theme="light"] .nav-item.active {
+    background: rgba(15, 23, 42, 0.09);
+  }
+  .input {
+    height: 32px;
+    padding: 0 10px;
+    border-radius: 7px;
+    border: 1px solid var(--border);
+    background: var(--input-bg);
+    color: var(--text);
+    font-size: 12.5px;
+    outline: none;
+  }
+  .input:focus {
+    border-color: var(--accent);
+  }
+  .btn-primary {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #07101d;
+    font-weight: 600;
+  }
+  .btn-primary:hover {
+    filter: brightness(1.08);
+  }
+  :root[data-theme="light"] .btn-primary {
+    color: #ffffff;
+  }
+  :root[data-theme="light"] .btn-danger {
+    color: #b91c1c;
+    border-color: rgba(220, 38, 38, 0.35);
+    background: rgba(220, 38, 38, 0.08);
+  }
+  :root[data-theme="light"] .form-error {
+    color: #b91c1c;
+  }
+  :root[data-theme="light"] .badge-status.ok {
+    color: #047857;
+  }
+  :root[data-theme="light"] .btn:hover,
+  :root[data-theme="light"] .shortcut-key-btn:hover {
+    background: rgba(15, 23, 42, 0.06);
+  }
+  :root[data-theme="light"] kbd {
+    background: rgba(15, 23, 42, 0.06);
+    border-color: var(--border);
+    color: var(--text);
+  }
+  .nav-item.active svg {
+    color: var(--accent);
+    opacity: 1;
+  }
+  .nav-divider {
+    height: 1px;
+    background: var(--border);
+    margin: 10px 12px;
+  }
+  .main-col {
+    flex: 1;
+    min-width: 0;
+    max-width: 680px;
+    margin: 0 auto;
+  }
+  .search-wrap {
+    position: relative;
+    margin-bottom: 22px;
+  }
+  .search-icon {
+    position: absolute;
+    left: 14px;
+    top: 50%;
+    transform: translateY(-50%);
+    width: 15px;
+    height: 15px;
+    color: var(--muted);
+    pointer-events: none;
+  }
+  .search-input {
+    width: 100%;
+    height: 38px;
+    padding: 0 14px 0 40px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--card);
+    color: var(--text);
+    font-size: 13px;
+    outline: none;
+    transition: border-color 0.12s ease, background 0.12s ease;
+  }
+  .search-input::placeholder {
+    color: var(--muted);
+  }
+  .search-input:focus {
+    border-color: var(--accent);
+    background: var(--card-alt);
   }
   .incognito-note {
     display: none;
-    margin-bottom: 16px;
+    margin-bottom: 18px;
     padding: 10px 14px;
     border-radius: 10px;
-    background: rgba(139, 92, 246, 0.14);
-    border: 1px solid rgba(139, 92, 246, 0.4);
+    background: rgba(167, 139, 250, 0.12);
+    border: 1px solid rgba(167, 139, 250, 0.35);
     color: #ddd6fe;
     font-size: 12.5px;
     align-items: center;
-    gap: 8px;
+    gap: 9px;
   }
   body.incognito .incognito-note {
     display: flex;
   }
-  .controls {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    flex-wrap: wrap;
-    margin-bottom: 16px;
+  .section-group {
+    display: none;
+    margin-bottom: 24px;
+    scroll-margin-top: 20px;
+  }
+  .section-group.active-page {
+    display: block;
+  }
+  body.is-searching .section-group {
+    display: block;
+  }
+  .section-group.search-hidden,
+  body.is-searching .section-group.search-hidden {
+    display: none;
+  }
+  .section-label {
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--text);
+    margin: 0 0 10px 2px;
+  }
+  .card {
     background: var(--card);
     border: 1px solid var(--border);
     border-radius: 12px;
-    padding: 12px 14px;
+    overflow: hidden;
   }
-  .search-input, .text-input, .policy-select {
-    background: #0e1420;
-    border: 1px solid var(--border);
+  .setting-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 13px 16px;
+    border-bottom: 1px solid var(--border);
+    flex-wrap: wrap;
+  }
+  .setting-row:last-child {
+    border-bottom: none;
+  }
+  .setting-row.search-hidden {
+    display: none;
+  }
+  .setting-info {
+    flex: 1;
+    min-width: min(220px, 100%);
+  }
+  .setting-name {
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--text);
+  }
+  .setting-desc {
+    font-size: 12px;
+    color: var(--muted);
+    margin-top: 2px;
+  }
+  .setting-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    min-width: 0;
+    max-width: 100%;
+  }
+  .policy-select {
+    min-width: 175px;
+    background: var(--card-alt);
+    border: 1px solid var(--border-strong);
     color: var(--text);
     border-radius: 8px;
-    padding: 8px 12px;
-    font-size: 13px;
+    padding: 7px 10px;
+    font-size: 12.5px;
     outline: none;
+    cursor: pointer;
   }
-  .search-input {
-    flex: 1;
-    min-width: 210px;
-  }
-  .search-input:focus, .text-input:focus, .policy-select:focus {
+  .policy-select:focus {
     border-color: var(--accent);
   }
+  .policy-select.compact {
+    min-width: 0;
+  }
+  .form-error {
+    display: none;
+    width: 100%;
+    font-size: 12px;
+    color: #fca5a5;
+    margin-top: 4px;
+    text-align: right;
+  }
+  .form-error.visible {
+    display: block;
+  }
+  .btn:disabled,
+  .policy-select:disabled,
+  .swatch-btn:disabled {
+    opacity: 0.45;
+    cursor: default;
+    pointer-events: none;
+  }
+  .btn:focus-visible,
+  .policy-select:focus-visible,
+  .nav-item:focus-visible,
+  .search-input:focus-visible,
+  .swatch-btn:focus-visible,
+  .switch input:focus-visible + .switch-track {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
   .btn {
-    background: rgba(56, 189, 248, 0.12);
-    border: 1px solid rgba(56, 189, 248, 0.35);
-    color: #bae6fd;
+    background: rgba(255, 255, 255, 0.07);
+    border: 1px solid var(--border-strong);
+    color: var(--text);
     border-radius: 8px;
-    padding: 8px 12px;
+    padding: 7px 12px;
     font-size: 12.5px;
-    font-weight: 600;
+    font-weight: 500;
     cursor: pointer;
     display: inline-flex;
     align-items: center;
     gap: 6px;
     white-space: nowrap;
+    transition: background 0.12s ease, border-color 0.12s ease;
   }
   .btn:hover {
-    background: rgba(56, 189, 248, 0.22);
+    background: rgba(255, 255, 255, 0.12);
+  }
+  .btn-subtle {
+    background: transparent;
+    border-color: var(--border-strong);
+    color: var(--text);
+  }
+  .btn-subtle:hover {
+    background: rgba(255, 255, 255, 0.08);
   }
   .btn-danger {
     background: rgba(239, 68, 68, 0.12);
-    border: 1px solid rgba(239, 68, 68, 0.35);
+    border-color: rgba(239, 68, 68, 0.35);
     color: #fca5a5;
   }
   .btn-danger:hover {
     background: rgba(239, 68, 68, 0.22);
   }
-  .btn-sm {
-    padding: 5px 10px;
-    font-size: 11.5px;
-  }
-  .checkbox-pill {
+
+  /* Helium pill toggle switches */
+  .switch {
+    position: relative;
     display: inline-flex;
     align-items: center;
     gap: 8px;
-    font-size: 12.5px;
+    cursor: pointer;
+    user-select: none;
+  }
+  .switch input {
+    position: absolute;
+    opacity: 0;
+    width: 1px;
+    height: 1px;
+    margin: 0;
+  }
+  .switch-track {
+    position: relative;
+    width: 34px;
+    height: 18px;
+    border-radius: 999px;
+    background: #3b3e45;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    transition: background 0.15s ease, border-color 0.15s ease;
+    flex-shrink: 0;
+  }
+  .switch-track::after {
+    content: "";
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 12px;
+    height: 12px;
+    border-radius: 999px;
+    background: #9aa0a6;
+    transition: transform 0.15s ease, background 0.15s ease;
+  }
+  .switch input:checked + .switch-track {
+    background: var(--accent);
+    border-color: var(--accent);
+  }
+  .switch input:checked + .switch-track::after {
+    transform: translateX(16px);
+    background: #ffffff;
+  }
+  .switch input:disabled + .switch-track {
+    opacity: 0.45;
+    cursor: default;
+  }
+  .switch-label-text {
+    font-size: 12px;
+    color: var(--muted);
+  }
+
+  /* Dual-tone theme tiles matching Helium Customize panel */
+  .swatch-group {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .swatch-btn {
+    position: relative;
+    width: 48px;
+    height: 44px;
+    border-radius: 10px;
+    border: 1px solid var(--border-strong);
+    background: linear-gradient(
+      180deg,
+      var(--swatch-top, #1e2d3d) 0% 50%,
+      var(--swatch-left, #7dd3fc) 50% 100%
+    );
+    overflow: hidden;
+    cursor: pointer;
+    transition: transform 0.12s ease, border-color 0.12s ease, box-shadow 0.12s ease;
+  }
+  .swatch-btn::before {
+    content: "";
+    position: absolute;
+    right: 0;
+    bottom: 0;
+    width: 50%;
+    height: 50%;
+    background: var(--swatch-right, #2b323c);
+  }
+  .swatch-btn::after {
+    content: "";
+    position: absolute;
+    top: 4px;
+    right: 4px;
+    width: 13px;
+    height: 13px;
+    border-radius: 999px;
+    background: var(--accent);
+    border: 1.5px solid #17181b;
+    opacity: 0;
+    transform: scale(0.75);
+    transition: opacity 0.12s ease, transform 0.12s ease;
+  }
+  .swatch-btn:hover {
+    transform: translateY(-1px);
+    border-color: rgba(255, 255, 255, 0.28);
+  }
+  .swatch-btn[aria-pressed="true"] {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 2px var(--bg), 0 0 0 3.5px var(--accent);
+  }
+  .swatch-btn[aria-pressed="true"]::after {
+    opacity: 1;
+    transform: scale(1);
+    background: var(--accent) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%23111317' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.5 6.2 5 8.6 9.5 3.6'/%3E%3C/svg%3E") center / 9px 9px no-repeat;
+  }
+
+  .badge-status {
+    font-size: 12px;
+    font-weight: 600;
+    padding: 3px 10px;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    background: rgba(255, 255, 255, 0.06);
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .badge-status.ok {
+    border-color: rgba(34, 229, 159, 0.45);
+    background: rgba(30, 168, 133, 0.18);
+    color: #22e59f;
+  }
+  .badge-status.ok.doh {
+    border-color: color-mix(in srgb, var(--accent) 40%, transparent);
+    background: color-mix(in srgb, var(--accent) 14%, transparent);
+    color: var(--accent);
+  }
+  .badge-status.error {
+    border-color: rgba(239, 68, 68, 0.45);
+    background: rgba(239, 68, 68, 0.16);
+    color: #f87171;
+  }
+  #vpn-section .card {
+    background: var(--card);
+    border-color: var(--border);
+  }
+  #vpn-section .vpn-hero-row {
+    background: linear-gradient(180deg, rgba(22, 152, 118, 0.16) 0%, transparent 100%);
+  }
+  #vpn-section #btn-vpn-quick-connect,
+  #vpn-section #btn-vpn-sync-regions {
+    background: #1ea885;
+    border-color: #22e59f;
+    color: #062119;
+    font-weight: 600;
+  }
+  #vpn-section #btn-vpn-quick-connect:hover,
+  #vpn-section #btn-vpn-sync-regions:hover {
+    background: #22c79d;
+  }
+  #vpn-section #vpn-telemetry-desc,
+  #vpn-section #vpn-netshield-counters,
+  #vpn-section #vpn-route-telemetry {
+    font-variant-numeric: tabular-nums;
+  }
+  #vpn-servers-list .ext-item {
+    border-radius: 9px;
+    background: rgba(255, 255, 255, 0.035);
+    border-color: rgba(255, 255, 255, 0.08);
+    transition: background 0.15s ease, border-color 0.15s ease;
+  }
+  #vpn-servers-list .ext-item.vpn-active {
+    background: rgba(30, 168, 133, 0.14);
+    border-color: rgba(34, 229, 159, 0.42);
+    box-shadow: inset 3px 0 0 #22e59f;
+  }
+  #vpn-servers-list .ext-desc {
+    font-variant-numeric: tabular-nums;
+  }
+  .vpn-region-bar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 10px 16px 4px;
+  }
+  .vpn-region-chip {
+    height: 26px;
+    padding: 0 10px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--card-alt);
     color: var(--text);
-    background: #0e1420;
+    font-size: 11.5px;
+    font-weight: 600;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    cursor: pointer;
+    transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+  }
+  .vpn-flag-svg {
+    width: 24px;
+    height: 16px;
+    border-radius: 4px;
+    flex-shrink: 0;
+    box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.14);
+    display: inline-block;
+    vertical-align: middle;
+    overflow: hidden;
+  }
+  .vpn-region-chip:hover {
+    background: color-mix(in srgb, var(--accent) 12%, var(--card-alt));
+  }
+  .vpn-region-chip.is-active {
+    background: rgba(30, 168, 133, 0.22);
+    border-color: rgba(34, 229, 159, 0.52);
+    color: #22e59f;
+  }
+  :root[data-theme="light"] .vpn-region-chip.is-active {
+    background: rgba(16, 185, 129, 0.16);
+    border-color: rgba(5, 150, 105, 0.45);
+    color: #047857;
+  }
+  .vpn-region-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 999px;
+    background: #22e59f;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    #vpn-servers-list .ext-item {
+      transition: none;
+    }
+  }
+  .shortcuts-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(220px, 100%), 1fr));
+    gap: 8px;
+    padding: 14px 16px;
+  }
+  .shortcut-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    background: var(--card-alt);
     border: 1px solid var(--border);
     border-radius: 8px;
-    padding: 7px 11px;
-    cursor: pointer;
-  }
-  .checkbox-pill input {
-    accent-color: var(--accent);
-    width: 14px;
-    height: 14px;
-    cursor: pointer;
-  }
-  .stats-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    flex-wrap: wrap;
+    padding: 8px 10px;
     font-size: 12px;
-    color: var(--muted);
-    margin: 0 4px 10px;
   }
-  .panel {
+  .shortcut-item.search-hidden {
     display: none;
   }
-  .panel.active {
-    display: block;
+  .shortcut-keys, kbd {
+    font-family: Consolas, monospace;
+    font-size: 11px;
+    color: var(--text);
+    background: rgba(255, 255, 255, 0.06);
+    border: 1px solid var(--border-strong);
+    border-radius: 5px;
+    padding: 2px 6px;
   }
-  .card {
-    background: var(--card);
-    border: 1px solid var(--border);
-    border-radius: 14px;
-    overflow: hidden;
-    margin-bottom: 14px;
+  .shortcut-key-btn {
+    font-family: Consolas, monospace;
+    font-size: 11px;
+    color: var(--text);
+    background: rgba(255, 255, 255, 0.06);
+    border: 1px solid var(--border-strong);
+    border-radius: 6px;
+    padding: 3px 8px;
+    cursor: pointer;
+    transition: border-color 0.12s ease, background 0.12s ease;
   }
-  .section-head {
-    padding: 13px 16px;
-    border-bottom: 1px solid rgba(35, 48, 71, 0.75);
-    display: flex;
+  .shortcut-key-btn:hover {
+    border-color: var(--accent);
+    background: rgba(255, 255, 255, 0.1);
+  }
+  .shortcut-key-btn.recording {
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+  .shortcut-key-btn:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+  .shortcut-reset-btn {
+    font-size: 11px;
+    color: var(--muted);
+    background: transparent;
+    border: none;
+    cursor: pointer;
+    padding: 2px 4px;
+  }
+  .shortcut-reset-btn:hover {
+    color: var(--text);
+  }
+  .shortcut-item-actions {
+    display: inline-flex;
     align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    flex-wrap: wrap;
+    gap: 5px;
   }
-  .section-title {
-    font-size: 14px;
-    font-weight: 700;
-  }
-  .section-sub {
+  .path-pill {
+    font-family: Consolas, monospace;
     font-size: 12px;
     color: var(--muted);
-    margin-top: 2px;
-  }
-  .domain-card {
-    border-bottom: 1px solid rgba(35, 48, 71, 0.75);
-  }
-  .domain-card:last-child {
-    border-bottom: none;
-  }
-  .domain-header {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    padding: 12px 16px;
-    cursor: pointer;
-    transition: background 0.14s ease;
-  }
-  .domain-header:hover {
-    background: #192334;
-  }
-  .domain-name {
-    font-size: 13.5px;
-    font-weight: 600;
-    color: var(--text);
-    flex: 1;
+    background: var(--card-alt);
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    padding: 5px 10px;
+    max-width: min(320px, 100%);
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .badge {
-    font-size: 11px;
-    font-weight: 600;
-    padding: 3px 8px;
-    border-radius: 999px;
-    background: rgba(56, 189, 248, 0.14);
-    color: #bae6fd;
-  }
-  .badge-muted {
-    background: rgba(138, 153, 181, 0.14);
-    color: var(--muted);
-  }
-  .badge-ok {
-    background: rgba(16, 185, 129, 0.15);
-    color: #6ee7b7;
-  }
-  .badge-warn {
-    background: rgba(245, 158, 11, 0.15);
-    color: #fcd34d;
-  }
-  .cookie-list {
+  .ext-status {
     display: none;
-    background: var(--card-alt);
-    border-top: 1px solid rgba(35, 48, 71, 0.55);
-    padding: 6px 16px 10px;
+    margin: 12px 16px 0;
+    padding: 8px 12px;
+    border-radius: 8px;
+    font-size: 12px;
+    background: rgba(255, 255, 255, 0.06);
+    border: 1px solid var(--border-strong);
+    color: var(--text);
   }
-  .domain-card.open .cookie-list {
+  .ext-status.visible {
     display: block;
   }
-  .cookie-row {
+  .ext-list {
+    padding: 12px 16px 14px;
     display: flex;
-    align-items: center;
-    gap: 12px;
-    padding: 8px 0;
-    border-bottom: 1px solid rgba(35, 48, 71, 0.4);
-  }
-  .cookie-row:last-child {
-    border-bottom: none;
-  }
-  .cookie-main {
-    flex: 1;
-    min-width: 0;
-  }
-  .cookie-name {
-    font-size: 12.5px;
-    font-weight: 600;
-    color: var(--text);
-    word-break: break-all;
-  }
-  .cookie-meta {
-    font-size: 11px;
-    color: var(--muted);
-    margin-top: 3px;
-    display: flex;
-    flex-wrap: wrap;
+    flex-direction: column;
     gap: 8px;
   }
-  .cookie-val {
-    font-family: Consolas, monospace;
-    color: #93c5fd;
-    word-break: break-all;
+  .ext-empty {
+    font-size: 12.5px;
+    color: var(--muted);
+    padding: 4px 0;
   }
-  .defaults-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(275px, 1fr));
-    gap: 10px;
-    padding: 14px 16px;
-  }
-  .perm-box {
-    background: #0e1420;
+  .ext-item {
+    background: var(--card-alt);
     border: 1px solid var(--border);
     border-radius: 10px;
-    padding: 10px 12px;
+    padding: 11px 13px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .ext-item.search-hidden {
+    display: none;
+  }
+  .ext-item-top {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 10px;
+    gap: 12px;
+    flex-wrap: wrap;
   }
-  .perm-label {
-    font-size: 12.5px;
-    font-weight: 600;
-  }
-  .seg {
-    display: inline-flex;
-    background: #151e2e;
-    border: 1px solid var(--border);
-    border-radius: 7px;
-    padding: 2px;
-    gap: 2px;
-  }
-  .seg button {
-    border: none;
-    background: transparent;
-    color: var(--muted);
-    padding: 4px 8px;
-    font-size: 11px;
-    font-weight: 600;
-    border-radius: 5px;
-    cursor: pointer;
-  }
-  .seg button.active-ask {
-    background: rgba(138, 153, 181, 0.25);
-    color: var(--text);
-  }
-  .seg button.active-allow {
-    background: rgba(16, 185, 129, 0.24);
-    color: #6ee7b7;
-  }
-  .seg button.active-block {
-    background: rgba(239, 68, 68, 0.24);
-    color: #fca5a5;
-  }
-  .site-add-row {
+  .ext-item-title-row {
     display: flex;
     align-items: center;
     gap: 8px;
     flex-wrap: wrap;
-    padding: 12px 16px;
-    border-bottom: 1px solid rgba(35, 48, 71, 0.75);
-    background: var(--card-alt);
   }
-  .site-perm-group {
-    padding: 12px 16px;
-    border-bottom: 1px solid rgba(35, 48, 71, 0.65);
+  .ext-name {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text);
   }
-  .site-perm-group:last-child {
-    border-bottom: none;
+  .ext-version {
+    font-size: 11px;
+    color: var(--muted);
+    background: rgba(255, 255, 255, 0.06);
+    border-radius: 999px;
+    padding: 1px 7px;
   }
-  .site-perm-header {
+  .ext-desc {
+    font-size: 12px;
+    color: var(--muted);
+    margin-top: 2px;
+  }
+  .ext-id {
+    font-family: Consolas, monospace;
+    font-size: 11px;
+    color: var(--muted);
+    margin-top: 2px;
+    word-break: break-all;
+  }
+  .ext-actions {
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    margin-bottom: 8px;
-  }
-  .site-perm-origin {
-    font-size: 13.5px;
-    font-weight: 700;
-    color: #bae6fd;
-  }
-  .site-perm-items {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
     gap: 8px;
+    flex-wrap: wrap;
   }
-  .empty-state {
-    padding: 36px 24px;
+  .search-empty {
+    display: none;
     text-align: center;
+    padding: 36px 16px;
     color: var(--muted);
-    font-size: 13.5px;
+    font-size: 13px;
+  }
+  .search-empty.visible {
+    display: block;
+  }
+  @media (max-width: 780px) {
+    .settings-shell {
+      flex-direction: column;
+      padding: 16px 16px 48px;
+      gap: 16px;
+    }
+    .sidebar {
+      width: 100%;
+      position: static;
+    }
+    .sidebar-title {
+      padding: 0 2px 10px;
+    }
+    .nav-list {
+      flex-direction: row;
+      overflow-x: auto;
+      padding-bottom: 4px;
+    }
+    .nav-item {
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    .nav-divider {
+      display: none;
+    }
+    .main-col {
+      width: 100%;
+      max-width: none;
+    }
   }
 </style>
 </head>
 <body>
-  <div class="container">
-    <div class="page-header">
-      <h1 class="page-title">
-        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+  <div class="settings-shell">
+    <aside class="sidebar" aria-label="Settings sections">
+      <div class="sidebar-title">Settings</div>
+      <nav class="nav-list">
+        <a class="nav-item active" href="#profiles-section">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 20a8 8 0 0 1 16 0"/></svg>
+          <span>Profiles</span>
+        </a>
+        <a class="nav-item" href="#appearance-section">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a9 9 0 1 0 0 18 2 2 0 0 0 2-2v-.5a1.5 1.5 0 0 1 1.5-1.5H18a3 3 0 0 0 3-3 9 9 0 0 0-9-9Z"/><circle cx="7.5" cy="11.5" r="1"/><circle cx="10.5" cy="7.5" r="1"/><circle cx="15.5" cy="8.5" r="1"/></svg>
+          <span>Appearance &amp; Theme</span>
+        </a>
+        <a class="nav-item" href="#search-section">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span>Search &amp; Startup</span>
+        </a>
+        <a class="nav-item" href="#tabs-section">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 13v-2"/><path d="M5.6 18.4A9 9 0 1 1 18.4 18.4"/><path d="m12 12 3.5-3.5"/></svg>
+          <span>Tabs &amp; Memory</span>
+        </a>
+        <a class="nav-item" href="#privacy-section">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 5 6v6c0 4.5 3 8.2 7 9 4-.8 7-4.5 7-9V6l-7-3Z"/></svg>
+          <span>Privacy &amp; Security</span>
+        </a>
+        <a class="nav-item" href="#passwords-section">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7.5" cy="15.5" r="4.5"/><path d="m11 12 8-8"/><path d="m16 7 3 3"/></svg>
+          <span>Passwords</span>
+        </a>
+        <a class="nav-item" href="#vpn-section">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+          <span>Built-in VPN</span>
+        </a>
+        <a class="nav-item" href="#downloads-section">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11"/><path d="m7.5 11.5 4.5 4.5 4.5-4.5"/><path d="M5 19h14"/></svg>
+          <span>Downloads &amp; System</span>
+        </a>
+        <div class="nav-divider" aria-hidden="true"></div>
+        <a class="nav-item" href="#extensions-section">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 5a2 2 0 1 1 4 0v2h2a1 1 0 0 1 1 1v4h-2a2 2 0 1 0 0 4h2v3a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1v-3h2a2 2 0 1 0 0-4H5V8a1 1 0 0 1 1-1h8V5Z"/></svg>
+          <span>Extensions</span>
+        </a>
+        <a class="nav-item" href="#shortcuts-section">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10h.01M11 10h.01M15 10h.01M17 14H7"/></svg>
+          <span>Shortcuts</span>
+        </a>
+      </nav>
+    </aside>
+
+    <main class="main-col">
+      <div class="search-wrap">
+        <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>
         </svg>
-        Cookies &amp; Site Permissions
-      </h1>
-      <div class="tab-pills" role="tablist">
-        <button class="tab-pill active" id="tab-btn-cookies" type="button" role="tab" aria-selected="true">Cookies &amp; Site Data</button>
-        <button class="tab-pill" id="tab-btn-permissions" type="button" role="tab" aria-selected="false">Site Permissions</button>
-        <button class="tab-pill" id="tab-btn-visual-search" type="button" role="tab" aria-selected="false">Visual Search</button>
+        <input class="search-input" id="settings-search" type="search" placeholder="Search settings" aria-label="Search settings" />
       </div>
-    </div>
 
-    <div class="incognito-note">
-      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <path d="M3 11h18"/><path d="M5 11l2-6h10l2 6"/><circle cx="8.5" cy="16" r="2.5"/><circle cx="15.5" cy="16" r="2.5"/><path d="M11 16h2"/>
-      </svg>
-      <span>Incognito Session: cookies and permission changes here apply only to this temporary incognito window and vanish when closed.</span>
-    </div>
-
-    <div class="controls">
-      <input class="search-input" id="mgr-filter" type="text" placeholder="Filter by domain, site origin, cookie name, or permission..." autofocus />
-      <button class="btn" id="mgr-clear-filter-btn" type="button" style="display:none;">Show All Sites</button>
-      <button class="btn" id="mgr-refresh-btn" type="button">Refresh Cookies</button>
-      <button class="btn btn-danger" id="mgr-clear-cache-btn" type="button" title="Clear cached files and cookies (Ctrl+Shift+Del)">Clear Cache &amp; Cookies</button>
-    </div>
-
-    <div class="panel active" id="panel-cookies">
-      <div class="controls">
-        <label style="font-size:12.5px;color:var(--muted);" for="tracking-prevention-select">Tracking Prevention:</label>
-        <select class="policy-select" id="tracking-prevention-select">
-          <option value="off">Off</option>
-          <option value="basic">Basic</option>
-          <option value="balanced">Balanced (Recommended)</option>
-          <option value="strict">Strict</option>
-        </select>
-        <label class="checkbox-pill" title="Clear stored cookies when the last normal browser window exits">
-          <input type="checkbox" id="clear-cookies-on-exit" />
-          <span>Clear cookies on exit</span>
-        </label>
-        <button class="btn btn-danger" id="delete-all-cookies-btn" type="button" style="margin-left:auto;">Delete All Cookies</button>
+      <div class="incognito-note">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M3 11h18"/><path d="M5 11l2-6h10l2 6"/><circle cx="8.5" cy="16" r="2.5"/><circle cx="15.5" cy="16" r="2.5"/><path d="M11 16h2"/>
+        </svg>
+        <span>Incognito Session: persistent browser settings are disabled here; tracking prevention changes affect only this window.</span>
       </div>
-      <div class="stats-row" id="cookies-stats"></div>
-      <div class="card" id="cookies-list"></div>
-    </div>
 
-    <div class="panel" id="panel-permissions">
-      <div class="card">
-        <div class="section-head">
-          <div>
-            <div class="section-title">Default Site Permissions</div>
-            <div class="section-sub">Fallback behavior when a site requests a capability unless overridden below.</div>
+      <section class="section-group" id="profiles-section">
+        <h2 class="section-label">Profiles &amp; Google Account</h2>
+        <div class="card">
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-name">Add browser profile</div>
+              <div class="setting-desc">Create an isolated profile with its own Google session, bookmarks, cookies, and settings.</div>
+            </div>
+            <div class="setting-actions">
+              <input class="policy-select" id="new-profile-name" type="text" placeholder="Profile name (e.g. Work)" style="min-width:165px;cursor:text;" />
+              <button class="btn" id="btn-create-profile" type="button">Add profile</button>
+            </div>
+          </div>
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-name">Import &amp; export bookmarks</div>
+              <div class="setting-desc">Import from Chrome, Edge, Brave, or HTML backups, or export your bookmarks as HTML.</div>
+            </div>
+            <div class="setting-actions" style="gap:8px;">
+              <button class="btn" id="btn-import-bookmarks" type="button">Import bookmarks</button>
+              <button class="btn btn-subtle" id="btn-export-bookmarks" type="button">Export bookmarks</button>
+            </div>
+          </div>
+          <div class="ext-status" id="data-transfer-status"></div>
+          <div class="ext-list" id="profiles-list"></div>
+        </div>
+      </section>
+
+      <section class="section-group" id="appearance-section">
+        <h2 class="section-label">Appearance</h2>
+        <div class="card">
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-name">Browser theme</div>
+              <div class="setting-desc">Switch surface colors across the toolbar, tab strip, and internal pages.</div>
+            </div>
+            <div class="setting-actions">
+              <select class="policy-select" id="theme-select" aria-label="Browser theme">
+                <option value="default">Default Dark</option>
+                <option value="midnight">Midnight Black</option>
+                <option value="nord">Nord</option>
+                <option value="catppuccin">Catppuccin Mocha</option>
+                <option value="light">Light</option>
+              </select>
+            </div>
+          </div>
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-name">Force dark mode on websites</div>
+              <div class="setting-desc">Automatically invert bright pages into dark mode across tabs.</div>
+            </div>
+            <div class="setting-actions">
+              <label class="switch">
+                <input type="checkbox" role="switch" id="force-dark-toggle" aria-label="Force dark mode on websites" />
+                <span class="switch-track"></span>
+              </label>
+            </div>
+          </div>
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-name">Accent theme</div>
+              <div class="setting-desc">Applies across the toolbar, active indicators, and internal browser pages.</div>
+            </div>
+            <div class="setting-actions">
+              <div class="swatch-group" id="accent-swatches" role="group" aria-label="Accent color">
+                <button class="swatch-btn" type="button" data-accent="sky" style="--swatch-top:#193549;--swatch-left:#38bdf8;--swatch-right:#253344" aria-label="Sky accent" aria-pressed="true" title="Sky"></button>
+                <button class="swatch-btn" type="button" data-accent="indigo" style="--swatch-top:#26264d;--swatch-left:#818cf8;--swatch-right:#2d2d42" aria-label="Indigo accent" aria-pressed="false" title="Indigo"></button>
+                <button class="swatch-btn" type="button" data-accent="emerald" style="--swatch-top:#163832;--swatch-left:#34d399;--swatch-right:#23332f" aria-label="Emerald accent" aria-pressed="false" title="Emerald"></button>
+                <button class="swatch-btn" type="button" data-accent="rose" style="--swatch-top:#44202b;--swatch-left:#fb7185;--swatch-right:#36272e" aria-label="Rose accent" aria-pressed="false" title="Rose"></button>
+                <button class="swatch-btn" type="button" data-accent="amber" style="--swatch-top:#423117;--swatch-left:#fbbf24;--swatch-right:#332d22" aria-label="Amber accent" aria-pressed="false" title="Amber"></button>
+                <button class="swatch-btn" type="button" data-accent="slate" style="--swatch-top:#292c34;--swatch-left:#cbd5e1;--swatch-right:#22242a" aria-label="Slate accent" aria-pressed="false" title="Slate"></button>
+              </div>
+            </div>
+          </div>
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-name">Address bar layout</div>
+              <div class="setting-desc">Use a full-width Classic bar or a Helium-style Centered address bar.</div>
+            </div>
+            <div class="setting-actions">
+              <select class="policy-select" id="toolbar-layout-select" aria-label="Address bar layout">
+                <option value="classic">Classic</option>
+                <option value="centered">Centered</option>
+              </select>
+            </div>
+          </div>
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-name">Compact tabs</div>
+              <div class="setting-desc">Fit more tabs on screen with narrower tab widths and tighter padding.</div>
+            </div>
+            <div class="setting-actions">
+              <label class="switch">
+                <input type="checkbox" role="switch" id="compact-tabs-toggle" aria-label="Compact tabs" />
+                <span class="switch-track"></span>
+              </label>
+            </div>
+          </div>
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-name">Minimal URL in address bar</div>
+              <div class="setting-desc">Show only the site domain when the address bar is not focused.</div>
+            </div>
+            <div class="setting-actions">
+              <label class="switch">
+                <input type="checkbox" role="switch" id="minimal-url-toggle" aria-label="Minimal URL in address bar" />
+                <span class="switch-track"></span>
+              </label>
+            </div>
+          </div>
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-name">Bookmarks bar</div>
+              <div class="setting-desc">Choose when the bookmarks bar is visible below the address bar.</div>
+            </div>
+            <div class="setting-actions">
+              <select class="policy-select" id="bookmark-bar-select" aria-label="Bookmarks bar visibility">
+                <option value="always">Always show</option>
+                <option value="only_on_new_tabs">Only on New Tabs</option>
+                <option value="never">Never show</option>
+              </select>
+            </div>
+          </div>
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-name">Tab hover preview card</div>
+              <div class="setting-desc">Show a preview thumbnail and memory usage when hovering over a tab.</div>
+            </div>
+            <div class="setting-actions">
+              <label class="switch">
+                <input type="checkbox" role="switch" id="tab-hover-preview-toggle" aria-label="Tab hover preview card" />
+                <span class="switch-track"></span>
+              </label>
+            </div>
           </div>
         </div>
-        <div class="defaults-grid" id="default-permissions-grid"></div>
-      </div>
+      </section>
 
-      <div class="card">
-        <div class="section-head">
-          <div>
-            <div class="section-title">Per-Site Overrides &amp; Recent Requests</div>
-            <div class="section-sub">Control Camera, Microphone, Location, Notifications, Autoplay, and other permissions per origin.</div>
+      <section class="section-group" id="search-section">
+        <h2 class="section-label">Search &amp; Startup</h2>
+        <div class="card">
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-name">Default search engine</div>
+              <div class="setting-desc">Used by the address bar, omnibox suggestions, and New Tab search box.</div>
+            </div>
+            <div class="setting-actions">
+              <select class="policy-select" id="search-engine-select" aria-label="Default search engine">
+                <option value="google">Google</option>
+                <option value="duck_duck_go">DuckDuckGo</option>
+                <option value="brave">Brave Search</option>
+                <option value="startpage">Startpage</option>
+                <option value="kagi">Kagi</option>
+                <option value="bing">Bing</option>
+              </select>
+            </div>
           </div>
-          <button class="btn btn-danger btn-sm" id="clear-all-site-perms-btn" type="button">Reset All Sites</button>
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-name">Restore previous session on startup</div>
+              <div class="setting-desc">Reopen your previous tabs when launching TPT instead of starting fresh.</div>
+            </div>
+            <div class="setting-actions">
+              <label class="switch">
+                <input type="checkbox" role="switch" id="restore-session-toggle" aria-label="Restore previous session on startup" />
+                <span class="switch-track"></span>
+              </label>
+            </div>
+          </div>
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-name">Homepage &amp; New Tab URL</div>
+              <div class="setting-desc">Custom page opened by new tabs and fresh launches (leave blank for built-in New Tab).</div>
+            </div>
+            <div class="setting-actions" style="gap:6px;">
+              <input class="input" id="homepage-url-input" type="url" placeholder="velo://newtab or https://..." style="width:220px;" aria-label="Homepage URL" />
+              <button class="btn btn-primary" id="btn-homepage-save" type="button">Save</button>
+              <button class="btn btn-subtle" id="btn-homepage-clear" type="button">Default</button>
+            </div>
+          </div>
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-name">Show recent tabs on New Tab</div>
+              <div class="setting-desc">Display recently closed and visited pages below the search bar on the built-in New Tab page.</div>
+            </div>
+            <div class="setting-actions">
+              <label class="switch">
+                <input type="checkbox" role="switch" id="show-newtab-recent-tabs-toggle" aria-label="Show recent tabs on New Tab" />
+                <span class="switch-track"></span>
+              </label>
+            </div>
+          </div>
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-name">Default page zoom</div>
+              <div class="setting-desc">Baseline zoom applied to newly opened pages when no per-tab zoom is set.</div>
+            </div>
+            <div class="setting-actions">
+              <select class="policy-select" id="default-zoom-select" aria-label="Default page zoom">
+                <option value="75">75%</option>
+                <option value="80">80%</option>
+                <option value="90">90%</option>
+                <option value="100">100% (Default)</option>
+                <option value="110">110%</option>
+                <option value="125">125%</option>
+                <option value="150">150%</option>
+              </select>
+            </div>
+          </div>
         </div>
-        <form class="site-add-row" id="add-site-perm-form">
-          <input class="text-input" id="add-site-origin" type="text" placeholder="https://example.com or meet.google.com" style="flex:1;min-width:220px;" required />
-          <select class="policy-select" id="add-site-kind"></select>
-          <select class="policy-select" id="add-site-decision">
-            <option value="allow">Allow</option>
-            <option value="block">Block</option>
-          </select>
-          <button class="btn" type="submit">Save Site Rule</button>
-        </form>
-        <div id="site-permissions-list"></div>
-      </div>
-    </div>
+      </section>
 
-    <div class="panel" id="panel-visual-search">
-      <div class="card">
-        <div class="section-head">
-          <div>
-            <div class="section-title">Visual Search</div>
-            <div class="section-sub">Search with any image, region capture, or photo on the web in the right-hand side panel.</div>
+      <section class="section-group" id="tabs-section">
+        <h2 class="section-label">Performance &amp; Tabs</h2>
+        <div class="card">
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-name">Auto-hibernate idle tabs</div>
+              <div class="setting-desc">Put inactive background tabs to sleep after a period of inactivity to save RAM.</div>
+            </div>
+            <div class="setting-actions">
+              <select class="policy-select" id="idle-hibernate-select" aria-label="Auto-hibernate idle tabs timeout">
+                <option value="0">Never</option>
+                <option value="5">After 5 minutes</option>
+                <option value="15">After 15 minutes</option>
+                <option value="30">After 30 minutes</option>
+                <option value="60">After 60 minutes</option>
+              </select>
+              <button class="btn btn-subtle" id="btn-sleep-background" type="button">Hibernate now</button>
+            </div>
+          </div>
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-name">Vertical tabs</div>
+              <div class="setting-desc">Move the tab strip into a collapsible left sidebar.</div>
+            </div>
+            <div class="setting-actions">
+              <label class="switch">
+                <input type="checkbox" role="switch" id="vertical-tabs-toggle" aria-label="Vertical tabs" />
+                <span class="switch-track"></span>
+              </label>
+            </div>
           </div>
         </div>
-        <div class="controls" style="margin:14px 16px;border-radius:10px;">
-          <label style="font-size:12.5px;color:var(--muted);" for="visual-search-provider-select">Default Visual Search Engine:</label>
-          <select class="policy-select" id="visual-search-provider-select">
-            <option value="google_lens">Google Lens (Default)</option>
-            <option value="bing">Bing Visual Search</option>
-            <option value="yandex">Yandex Images</option>
-            <option value="tineye">TinEye</option>
-          </select>
-          <label class="checkbox-pill" title="Show a quick Visual Search button when hovering over images on web pages">
-            <input type="checkbox" id="visual-search-hover-toggle" />
-            <span>Show Visual Search button when hovering over images</span>
-          </label>
+      </section>
+
+      <section class="section-group" id="passwords-section">
+        <h2 class="section-label">Passwords</h2>
+        <div class="card">
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-name">Offer to save passwords</div>
+              <div class="setting-desc">Prompt to save or update login credentials in the encrypted Windows DPAPI vault.</div>
+            </div>
+            <div class="setting-actions">
+              <label class="switch">
+                <input type="checkbox" role="switch" id="toggle-offer-save-passwords" aria-label="Offer to save passwords" />
+                <span class="switch-track"></span>
+              </label>
+            </div>
+          </div>
+          <div class="setting-row" style="gap:8px; flex-wrap:wrap;">
+            <input class="input" id="pw-search-input" type="search" placeholder="Search saved passwords by origin or username..." style="flex:1; min-width:200px;" />
+            <button class="btn" id="btn-import-passwords" type="button">Import CSV</button>
+            <button class="btn btn-subtle" id="btn-export-passwords" type="button">Export CSV</button>
+          </div>
+          <div class="setting-row" style="gap:8px; flex-wrap:wrap;">
+            <input class="input" id="pw-add-origin" type="text" placeholder="https://example.com" style="flex:1; min-width:160px;" />
+            <input class="input" id="pw-add-user" type="text" placeholder="Username" style="flex:1; min-width:130px;" />
+            <input class="input" id="pw-add-pass" type="password" placeholder="Password" style="flex:1; min-width:130px;" />
+            <button class="btn btn-primary" id="btn-pw-save" type="button">Save</button>
+          </div>
+          <div class="ext-status" id="pw-transfer-status"></div>
+          <div id="pw-list"></div>
         </div>
-        <div style="padding:0 16px 16px;font-size:12.5px;color:var(--muted);line-height:1.55;">
-          Entry points: press <strong>Ctrl+Shift+S</strong> or click the Visual Search icon in the address bar to drag-select any screen region, right-click any image or page, or click the hover icon on web photos.
+      </section>
+
+      <section class="section-group" id="privacy-section">
+        <h2 class="section-label">Privacy &amp; Security</h2>
+        <div class="card">
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-name">Tracking prevention</div>
+              <div class="setting-desc">Controls strictness of tracker and third-party ad request blocking.</div>
+            </div>
+            <div class="setting-actions">
+              <select class="policy-select" id="tracking-prevention-select" aria-label="Tracking prevention level">
+                <option value="off">Off</option>
+                <option value="basic">Basic</option>
+                <option value="balanced">Balanced</option>
+                <option value="strict">Strict</option>
+              </select>
+            </div>
+          </div>
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-name">Fingerprint protection</div>
+              <div class="setting-desc">Native CDP hardware/timezone/locale overrides plus stealth canvas, WebGL &amp; audio farbling (applies to new &amp; reloaded tabs).</div>
+            </div>
+            <div class="setting-actions">
+              <select class="policy-select" id="fingerprint-protection-select" aria-label="Fingerprint protection mode">
+                <option value="off">Off</option>
+                <option value="scramble">Scramble (Recommended)</option>
+                <option value="resist">Resist (Uniform RFP)</option>
+              </select>
+            </div>
+          </div>
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-name">Adblock filter lists</div>
+              <div class="setting-desc">EasyList, EasyPrivacy, uBlock filters, and ABPVN (auto-updates daily).</div>
+            </div>
+            <div class="setting-actions">
+              <span class="badge-status" id="filter-lists-status">Built-in fallback</span>
+              <button class="btn btn-subtle" id="btn-refresh-filters" type="button">Update now</button>
+            </div>
+          </div>
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-name">Strip URL tracking parameters</div>
+              <div class="setting-desc">Automatically removes UTM, click IDs, and referral tracking tokens from URLs.</div>
+            </div>
+            <div class="setting-actions">
+              <label class="switch">
+                <input type="checkbox" role="switch" id="strip-tracking-params-toggle" aria-label="Strip URL tracking parameters" />
+                <span class="switch-track"></span>
+              </label>
+            </div>
+          </div>
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-name">HTTPS-Only Mode</div>
+              <div class="setting-desc">Automatically upgrade public http:// links to https:// before connecting.</div>
+            </div>
+            <div class="setting-actions">
+              <label class="switch">
+                <input type="checkbox" role="switch" id="https-only-toggle" aria-label="HTTPS-Only Mode" />
+                <span class="switch-track"></span>
+              </label>
+            </div>
+          </div>
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-name">Block local network port scans</div>
+              <div class="setting-desc">Block public websites from probing localhost or private LAN addresses.</div>
+            </div>
+            <div class="setting-actions">
+              <label class="switch">
+                <input type="checkbox" role="switch" id="block-local-net-toggle" aria-label="Block local network port scans" />
+                <span class="switch-track"></span>
+              </label>
+            </div>
+          </div>
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-name">Sync timezone with VPN region</div>
+              <div class="setting-desc">Match website JavaScript timezone to your connected VPN country.</div>
+            </div>
+            <div class="setting-actions">
+              <label class="switch">
+                <input type="checkbox" role="switch" id="vpn-sync-tz-toggle" aria-label="Sync timezone with VPN region" />
+                <span class="switch-track"></span>
+              </label>
+            </div>
+          </div>
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-name">YouTube Nonstop</div>
+              <div class="setting-desc">Keep YouTube videos playing without idle confirmation popups pausing playback.</div>
+            </div>
+            <div class="setting-actions">
+              <label class="switch">
+                <input type="checkbox" role="switch" id="yt-nonstop-toggle" aria-label="YouTube Nonstop" />
+                <span class="switch-track"></span>
+              </label>
+            </div>
+          </div>
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-name">Clear cookies on exit</div>
+              <div class="setting-desc">Automatically remove stored site cookies when closing the browser.</div>
+            </div>
+            <div class="setting-actions">
+              <label class="switch">
+                <input type="checkbox" role="switch" id="clear-cookies-on-exit" aria-label="Clear cookies on exit" />
+                <span class="switch-track"></span>
+              </label>
+            </div>
+          </div>
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-name">History retention</div>
+              <div class="setting-desc">Automatically prune older browsing history entries on schedule or exit.</div>
+            </div>
+            <div class="setting-actions">
+              <select class="policy-select" id="history-autodelete" title="Auto-delete browsing history" aria-label="History retention auto-delete policy">
+                <option value="never">Keep forever</option>
+                <option value="on_exit">Clear on exit</option>
+                <option value="after24_hours">After 24 hours</option>
+                <option value="after7_days">After 7 days</option>
+                <option value="after30_days">After 30 days</option>
+              </select>
+            </div>
+          </div>
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-name">Block pop-up windows</div>
+              <div class="setting-desc">Deny unrequested pop-up windows opened by websites.</div>
+            </div>
+            <div class="setting-actions">
+              <label class="switch">
+                <input type="checkbox" role="switch" id="toggle-block-popups" aria-label="Block pop-up windows" />
+                <span class="switch-track"></span>
+              </label>
+            </div>
+          </div>
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-name">Send &ldquo;Do Not Track&rdquo; (DNT) request</div>
+              <div class="setting-desc">Off by default (Global Privacy Control <code>Sec-GPC: 1</code> is always sent; enabling DNT adds a minor fingerprint bit).</div>
+            </div>
+            <div class="setting-actions">
+              <label class="switch">
+                <input type="checkbox" role="switch" id="toggle-send-dnt" aria-label="Send Do Not Track request" />
+                <span class="switch-track"></span>
+              </label>
+            </div>
+          </div>
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-name">Browsing data, cookies &amp; site permissions</div>
+              <div class="setting-desc">Inspect domain cookies and per-origin permissions, or clear cache and cookies now.</div>
+            </div>
+            <div class="setting-actions">
+              <button class="btn" id="btn-open-hist-cookies" type="button">Cookies</button>
+              <button class="btn" id="btn-open-hist-perms" type="button">Permissions</button>
+              <button class="btn btn-subtle" id="btn-open-hist-main" type="button">History</button>
+              <button class="btn btn-danger" id="btn-clear-browsing-data" type="button">Clear Cache &amp; Cookies</button>
+            </div>
+          </div>
         </div>
-      </div>
-    </div>
+        <div class="card" id="site-permissions-card" style="margin-top:12px;">
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-name">Default site permissions</div>
+              <div class="setting-desc">Control what sites can ask for or access by default (Camera, Mic, Location, Notifications, Clipboard, etc.).</div>
+            </div>
+          </div>
+          <div id="settings-default-perms-list"></div>
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-name">Saved site permission overrides</div>
+              <div class="setting-desc">Origins you have explicitly allowed or blocked.</div>
+            </div>
+            <div class="setting-actions">
+              <button class="btn btn-subtle" id="btn-clear-all-site-perms" type="button">Reset all overrides</button>
+            </div>
+          </div>
+          <div id="settings-site-perms-list"></div>
+        </div>
+      </section>
+
+      <section class="section-group" id="vpn-section">
+        <h2 class="section-label">Built-in VPN &amp; Encrypted Proxy</h2>
+        <div class="card">
+          <div class="incognito-note" id="vpn-incognito-note" style="margin:12px 16px 0;">
+            <span>Incognito Session: persistent VPN settings and server catalog edits are locked and will not be saved to disk.</span>
+          </div>
+          <div class="setting-row vpn-hero-row">
+            <div class="setting-info">
+              <div class="setting-name">VPN Protection <span class="badge-status" id="vpn-status-badge">Disconnected</span></div>
+              <div class="setting-desc" id="vpn-telemetry-desc">Tunnels browser traffic with remote DNS, WebRTC UDP blocking, and Kill Switch through your SOCKS5/HTTP/HTTPS endpoint or Direct DoH fallback. Note: discovered public nodes are third-party community proxies — use your own trusted server for sensitive traffic.</div>
+            </div>
+            <div class="setting-actions">
+              <button class="btn" id="btn-vpn-quick-connect" type="button">Quick Connect</button>
+              <button class="btn btn-subtle" id="btn-vpn-test" type="button">Test Latency</button>
+              <button class="btn btn-subtle" id="btn-vpn-ipleak" type="button">Check IP Leak</button>
+              <label class="switch">
+                <input type="checkbox" role="switch" id="vpn-enabled-toggle" aria-label="Enable Built-in VPN" />
+                <span class="switch-track"></span>
+              </label>
+            </div>
+          </div>
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-name">Strict Kill Switch</div>
+              <div class="setting-desc">Block non-bypassed traffic instead of falling back to direct connections when the VPN endpoint is unreachable.</div>
+            </div>
+            <div class="setting-actions">
+              <label class="switch">
+                <input type="checkbox" role="switch" id="vpn-kill-switch-toggle" aria-label="Strict Kill Switch" />
+                <span class="switch-track"></span>
+              </label>
+            </div>
+          </div>
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-name">NetShield Protection</div>
+              <div class="setting-desc" id="vpn-netshield-counters">Block ads, trackers, and malware inside the VPN proxy. Ads: 0 · Trackers: 0 · Malware: 0</div>
+            </div>
+            <div class="setting-actions">
+              <select class="policy-select" id="vpn-netshield-select" aria-label="NetShield Protection">
+                <option value="ads_trackers_malware">Ads, Trackers &amp; Malware</option>
+                <option value="malware_only">Malware Only</option>
+                <option value="off">Off</option>
+              </select>
+            </div>
+          </div>
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-name">Secure Core (Multi-Hop)</div>
+              <div class="setting-desc">Chain traffic through an entry relay before exiting through your selected server.</div>
+            </div>
+            <div class="setting-actions">
+              <label class="switch">
+                <input type="checkbox" role="switch" id="vpn-multihop-toggle" aria-label="Secure Core Multi-Hop" />
+                <span class="switch-track"></span>
+              </label>
+              <select class="policy-select" id="vpn-entry-server-select" aria-label="Secure Core entry server">
+                <option value="">Auto (Best Entry)</option>
+              </select>
+            </div>
+          </div>
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-name">Tunnel Protocol &amp; Port Override</div>
+              <div class="setting-desc">Select the active transport protocol or override the server port (1–65535).</div>
+            </div>
+            <div class="setting-actions">
+              <select class="policy-select" id="vpn-protocol-select" aria-label="VPN Protocol">
+                <option value="auto">Auto</option>
+                <option value="socks5">SOCKS5</option>
+                <option value="http">HTTP</option>
+                <option value="https">HTTPS</option>
+                <option value="direct_doh">Direct DoH</option>
+              </select>
+              <input class="policy-select compact" id="vpn-port-override-input" type="number" min="1" max="65535" placeholder="Auto port" aria-label="Port override" style="width:92px;" />
+              <button class="btn btn-subtle" id="btn-vpn-apply-port" type="button">Apply</button>
+              <div class="form-error" id="vpn-port-error" role="alert"></div>
+            </div>
+          </div>
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-name">ExitLag Route Optimizer</div>
+              <div class="setting-desc" id="vpn-route-telemetry">Route: Auto · Ping: — · Direct: — · Jitter: — · Saved: — · Probed: 0</div>
+            </div>
+            <div class="setting-actions">
+              <button class="btn" id="btn-vpn-optimize" type="button">Optimize Route</button>
+              <label class="switch">
+                <input type="checkbox" role="switch" id="vpn-auto-optimize-toggle" aria-label="Auto-optimize route" />
+                <span class="switch-track"></span>
+                <span class="switch-label-text">Auto</span>
+              </label>
+            </div>
+          </div>
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-name">Encrypted DNS (DoH)</div>
+              <div class="setting-desc">Runtime RFC 8484 DNS-over-HTTPS resolver enforced by the built-in VPN proxy (applies immediately without relaunch).</div>
+            </div>
+            <div class="setting-actions">
+              <select class="policy-select" id="vpn-doh-select" aria-label="DNS-over-HTTPS provider">
+                <option value="cloudflare">Cloudflare (1.1.1.1)</option>
+                <option value="quad9">Quad9 (9.9.9.9)</option>
+                <option value="google">Google (8.8.8.8)</option>
+                <option value="mullvad">Mullvad DNS</option>
+                <option value="adguard">AdGuard DNS</option>
+                <option value="system">System DNS</option>
+                <option value="custom">Custom URL</option>
+              </select>
+              <input class="policy-select compact" id="vpn-doh-custom-url" type="url" placeholder="https://dns.example/dns-query" aria-label="Custom DoH URL" style="width:200px;display:none;" />
+              <button class="btn" id="btn-vpn-save-doh" type="button" style="display:none;">Save</button>
+              <div class="form-error" id="vpn-doh-error" role="alert"></div>
+            </div>
+          </div>
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-name">Split Tunneling (Bypass Domains)</div>
+              <div class="setting-desc">Comma-separated hosts, wildcards, or CIDRs routed directly without the VPN (e.g. localhost, 127.0.0.1, *.local).</div>
+            </div>
+            <div class="setting-actions">
+              <input class="policy-select compact" id="vpn-bypass-input" type="text" placeholder="localhost, 127.0.0.1, *.local" style="width:220px;" />
+              <button class="btn" id="btn-vpn-save-bypass" type="button">Save</button>
+            </div>
+          </div>
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-name">Add VPN / Proxy Endpoint</div>
+              <div class="setting-desc">Connect to ProtonVPN, Mullvad, WireGuard, or SSH SOCKS5/HTTP/HTTPS tunnels.</div>
+            </div>
+            <div class="setting-actions" style="flex-wrap:wrap;gap:6px;justify-content:flex-end;">
+              <input class="policy-select compact" id="vpn-srv-name" type="text" placeholder="Name (e.g. Proton CH)" style="width:130px;" />
+              <input class="policy-select compact" id="vpn-srv-country" type="text" placeholder="CH" maxlength="6" style="width:52px;" />
+              <select class="policy-select compact" id="vpn-srv-proto" aria-label="Proxy protocol" style="width:92px;">
+                <option value="socks5">SOCKS5</option>
+                <option value="http">HTTP</option>
+                <option value="https">HTTPS</option>
+                <option value="auto">Auto</option>
+              </select>
+              <input class="policy-select compact" id="vpn-srv-host" type="text" placeholder="127.0.0.1" style="width:120px;" />
+              <input class="policy-select compact" id="vpn-srv-port" type="number" min="1" max="65535" placeholder="1080" style="width:78px;" />
+              <input class="policy-select compact" id="vpn-srv-user" type="text" placeholder="User (opt)" style="width:92px;" />
+              <input class="policy-select compact" id="vpn-srv-pass" type="password" placeholder="Pass (opt)" style="width:92px;" />
+              <button class="btn btn-primary" id="btn-vpn-add-server" type="button">Add</button>
+              <div class="form-error" id="vpn-srv-error" role="alert"></div>
+            </div>
+          </div>
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-name">Server Discovery &amp; Import</div>
+              <div class="setting-desc">Scan local VPN daemons (Proton, WARP, Tor, Clash, V2Ray) or import proxy URIs / JSON.</div>
+            </div>
+            <div class="setting-actions" style="flex-wrap:wrap;gap:6px;justify-content:flex-end;">
+              <button class="btn btn-subtle" id="btn-vpn-discover" type="button">Discover Local VPNs</button>
+              <button class="btn" id="btn-vpn-sync-regions" type="button">Sync Multi-Region</button>
+              <input class="policy-select compact" id="vpn-import-input" type="text" placeholder="socks5://host:port or JSON..." aria-label="Import VPN servers" style="width:190px;" />
+              <button class="btn" id="btn-vpn-import" type="button">Import</button>
+              <div class="form-error" id="vpn-import-error" role="alert"></div>
+            </div>
+          </div>
+          <div class="ext-list" id="vpn-servers-list"></div>
+        </div>
+      </section>
+
+      <section class="section-group" id="downloads-section">
+        <h2 class="section-label">Downloads &amp; System</h2>
+        <div class="card">
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-name">Downloads location</div>
+              <div class="setting-desc">Also used when saving page screenshots (<kbd>Ctrl+Shift+S</kbd>).</div>
+            </div>
+            <div class="setting-actions">
+              <span class="path-pill" id="settings-download-dir">Default (Downloads)</span>
+              <button class="btn" id="btn-pick-dl-dir" type="button">Change</button>
+              <button class="btn btn-subtle" id="btn-open-dl-dir" type="button">Open</button>
+              <button class="btn btn-subtle" id="btn-reset-dl-dir" type="button" style="display:none;">Reset</button>
+            </div>
+          </div>
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-name">Ask where to save each file before downloading</div>
+              <div class="setting-desc">Open a Save As dialog for every download instead of saving directly to the downloads folder.</div>
+            </div>
+            <div class="setting-actions">
+              <label class="switch">
+                <input type="checkbox" role="switch" id="toggle-ask-download-location" aria-label="Ask where to save each file before downloading" />
+                <span class="switch-track"></span>
+              </label>
+            </div>
+          </div>
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-name">Default browser</div>
+              <div class="setting-desc">Open web links in TPT automatically across Windows.</div>
+            </div>
+            <div class="setting-actions">
+              <span class="badge-status" id="default-browser-status">Not default browser</span>
+              <button class="btn" id="btn-set-default-browser" type="button">Set as Default</button>
+            </div>
+          </div>
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-name">Reset settings to defaults</div>
+              <div class="setting-desc">Restore appearance, privacy, startup, and download preferences without deleting bookmarks, history, passwords, or VPN servers.</div>
+            </div>
+            <div class="setting-actions">
+              <button class="btn btn-danger" id="btn-reset-settings" type="button">Reset settings</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="section-group" id="extensions-section">
+        <h2 class="section-label">Chrome Extensions</h2>
+        <div class="card">
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-name">Install extension</div>
+              <div class="setting-desc">Load an unpacked extension directory with manifest.json or a .crx / .zip package.</div>
+            </div>
+            <div class="setting-actions">
+              <button class="btn" id="btn-ext-unpacked" type="button">Load Unpacked</button>
+              <button class="btn" id="btn-ext-packed" type="button">Install .crx / .zip</button>
+              <button class="btn btn-subtle" id="btn-ext-refresh" type="button">Refresh</button>
+            </div>
+          </div>
+          <div class="ext-status" id="extensions-status"></div>
+          <div class="ext-list" id="extensions-list"></div>
+        </div>
+      </section>
+
+      <section class="section-group" id="shortcuts-section">
+        <h2 class="section-label">Keyboard Shortcuts</h2>
+        <div class="card">
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-name">Customize shortcuts</div>
+              <div class="setting-desc">Click any key binding to record a new shortcut (press Backspace to disable, Esc to cancel).</div>
+            </div>
+            <div class="setting-actions">
+              <button class="btn btn-subtle" id="btn-reset-shortcuts" type="button">Reset all</button>
+            </div>
+          </div>
+          <div class="shortcuts-grid" id="shortcuts-list"></div>
+        </div>
+      </section>
+
+      <div class="search-empty" id="search-empty">No settings match your search.</div>
+    </main>
   </div>
 
 <script>
+  function createCountryFlagSvg(rawCode) {
+    const cc = String(rawCode || 'VPN').trim().toUpperCase();
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('viewBox', '0 0 24 16');
+    svg.setAttribute('aria-hidden', 'true');
+    svg.classList.add('vpn-flag-svg');
+    const el = (tag, attrs) => {
+      const n = document.createElementNS(ns, tag);
+      for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
+      svg.appendChild(n);
+      return n;
+    };
+    const r = (x, y, w, h, fill) => el('rect', { x, y, width: w, height: h, fill });
+    const c = (cx, cy, rad, fill) => el('circle', { cx, cy, r: rad, fill });
+    const p = (d, fill) => el('path', { d, fill });
+    const star = (cx, cy, R, fill) => {
+      const pts = [];
+      for (let i = 0; i < 10; i++) {
+        const rad = i % 2 === 0 ? R : R * 0.4;
+        const a = -Math.PI / 2 + (i * Math.PI) / 5;
+        pts.push(`${(cx + rad * Math.cos(a)).toFixed(2)},${(cy + rad * Math.sin(a)).toFixed(2)}`);
+      }
+      el('polygon', { points: pts.join(' '), fill });
+    };
+    const h3 = (a, b, d) => { r(0, 0, 24, 5.34, a); r(0, 5.33, 24, 5.34, b); r(0, 10.66, 24, 5.34, d); };
+    const v3 = (a, b, d) => { r(0, 0, 8, 16, a); r(8, 0, 8, 16, b); r(16, 0, 8, 16, d); };
+
+    if (cc === 'US') {
+      r(0, 0, 24, 16, '#ffffff');
+      for (let i = 0; i < 7; i++) r(0, i * 2.46, 24, 1.23, '#b91c1c');
+      r(0, 0, 10.5, 8.6, '#1e3a8a');
+      for (let row = 0; row < 3; row++) {
+        for (let col = 0; col < 4; col++) {
+          c(1.6 + col * 2.4, 1.8 + row * 2.5, 0.55, '#ffffff');
+        }
+      }
+    } else if (cc === 'GB' || cc === 'UK') {
+      r(0, 0, 24, 16, '#012169');
+      const d1 = p('M0,0 L24,16 M24,0 L0,16', 'none');
+      d1.setAttribute('stroke', '#ffffff'); d1.setAttribute('stroke-width', '3.2');
+      const d2 = p('M0,0 L24,16 M24,0 L0,16', 'none');
+      d2.setAttribute('stroke', '#c8102e'); d2.setAttribute('stroke-width', '1.4');
+      r(0, 5.6, 24, 4.8, '#ffffff'); r(9.6, 0, 4.8, 16, '#ffffff');
+      r(0, 6.4, 24, 3.2, '#c8102e'); r(10.4, 0, 3.2, 16, '#c8102e');
+    } else if (cc === 'JP') { r(0, 0, 24, 16, '#ffffff'); c(12, 8, 4.4, '#bc002d'); }
+    else if (cc === 'SG') { r(0, 0, 24, 8, '#ef3340'); r(0, 8, 24, 8, '#ffffff'); c(5.4, 4, 2.4, '#ffffff'); c(6.4, 4, 2.1, '#ef3340'); }
+    else if (cc === 'DE') { h3('#111827', '#dd0000', '#ffce00'); }
+    else if (cc === 'NL') { h3('#ae1c28', '#ffffff', '#21468b'); }
+    else if (cc === 'RU') { h3('#ffffff', '#0039a6', '#d52b1e'); }
+    else if (cc === 'AT') { h3('#ed2939', '#ffffff', '#ed2939'); }
+    else if (cc === 'PL') { r(0, 0, 24, 8, '#ffffff'); r(0, 8, 24, 8, '#dc143c'); }
+    else if (cc === 'UA') { r(0, 0, 24, 8, '#0057b7'); r(0, 8, 24, 8, '#ffd700'); }
+    else if (cc === 'ID') { r(0, 0, 24, 8, '#ce1126'); r(0, 8, 24, 8, '#ffffff'); }
+    else if (cc === 'FR') { v3('#0055a4', '#ffffff', '#ef4135'); }
+    else if (cc === 'IT') { v3('#009246', '#ffffff', '#ce2b37'); }
+    else if (cc === 'BE') { v3('#111827', '#fae042', '#ed2939'); }
+    else if (cc === 'IE') { v3('#169b62', '#ffffff', '#ff883e'); }
+    else if (cc === 'RO') { v3('#002b7f', '#fcd116', '#ce1126'); }
+    else if (cc === 'CA') {
+      r(0, 0, 6, 16, '#ff0000'); r(6, 0, 12, 16, '#ffffff'); r(18, 0, 6, 16, '#ff0000');
+      p('M12,3 L13.1,5.8 L15.6,5.2 L14.4,7.6 L16.2,8.8 L13.4,9.8 L13.7,11.2 L12.4,11 L12.4,13.2 L11.6,13.2 L11.6,11 L10.3,11.2 L10.6,9.8 L7.8,8.8 L9.6,7.6 L8.4,5.2 L10.9,5.8 Z', '#ff0000');
+    } else if (cc === 'SE') { r(0, 0, 24, 16, '#006aa7'); r(0, 6.4, 24, 3.2, '#fecc00'); r(7.2, 0, 3.2, 16, '#fecc00'); }
+    else if (cc === 'FI') { r(0, 0, 24, 16, '#ffffff'); r(0, 6.2, 24, 3.6, '#003580'); r(7.0, 0, 3.6, 16, '#003580'); }
+    else if (cc === 'NO') { r(0, 0, 24, 16, '#ba0c2f'); r(0, 6, 24, 4, '#ffffff'); r(6.8, 0, 4, 16, '#ffffff'); r(0, 7, 24, 2, '#00205b'); r(7.8, 0, 2, 16, '#00205b'); }
+    else if (cc === 'CH') { r(0, 0, 24, 16, '#ff0000'); r(10.3, 3.2, 3.4, 9.6, '#ffffff'); r(7.2, 6.3, 9.6, 3.4, '#ffffff'); }
+    else if (cc === 'KR') {
+      r(0, 0, 24, 16, '#ffffff');
+      p('M12,4 A4,4 0 0,1 12,12 A2,2 0 0,1 12,8 A2,2 0 0,0 12,4 Z', '#cd2e3a');
+      p('M12,12 A4,4 0 0,1 12,4 A2,2 0 0,1 12,8 A2,2 0 0,0 12,12 Z', '#0047a0');
+    } else if (cc === 'HK') { r(0, 0, 24, 16, '#de2910'); c(12, 8, 3.2, '#ffffff'); c(12, 8, 1.1, '#de2910'); }
+    else if (cc === 'TW') { r(0, 0, 24, 16, '#fe0000'); r(0, 0, 12, 8, '#000095'); c(6, 4, 2.1, '#ffffff'); }
+    else if (cc === 'VN') { r(0, 0, 24, 16, '#da251d'); star(12, 8, 4.2, '#ffff00'); }
+    else if (cc === 'TR') { r(0, 0, 24, 16, '#e30a17'); c(9.6, 8, 3.6, '#ffffff'); c(10.8, 8, 2.9, '#e30a17'); star(14.5, 8, 1.5, '#ffffff'); }
+    else if (cc === 'AU' || cc === 'NZ') {
+      r(0, 0, 24, 16, '#00008b'); r(0, 0, 11, 8, '#012169');
+      r(0, 3.2, 11, 1.6, '#ffffff'); r(4.7, 0, 1.6, 8, '#ffffff');
+      r(0, 3.6, 11, 0.8, '#c8102e'); r(5.1, 0, 0.8, 8, '#c8102e');
+    } else if (cc === 'BR') { r(0, 0, 24, 16, '#009c3b'); el('polygon', { points: '12,2 21.5,8 12,14 2.5,8', fill: '#ffdf00' }); c(12, 8, 3.2, '#002776'); }
+    else if (cc === 'IN') { h3('#ff9933', '#ffffff', '#138808'); c(12, 8, 2.1, '#000080'); }
+    else if (cc === 'CL') { r(0, 0, 24, 8, '#ffffff'); r(0, 8, 24, 8, '#d52b1e'); r(0, 0, 8, 8, '#0039a6'); star(4, 4, 2.0, '#ffffff'); }
+    else if (cc === 'TH') { r(0, 0, 24, 2.6, '#a51931'); r(0, 2.6, 24, 2.6, '#f4f5f8'); r(0, 5.2, 24, 5.6, '#2d2a4a'); r(0, 10.8, 24, 2.6, '#f4f5f8'); r(0, 13.4, 24, 2.6, '#a51931'); }
+    else if (cc === 'ES') { r(0, 0, 24, 4, '#aa151b'); r(0, 4, 24, 8, '#f1bf00'); r(0, 12, 24, 4, '#aa151b'); }
+    else if (cc === 'CZ') { r(0, 0, 24, 8, '#ffffff'); r(0, 8, 24, 8, '#d7141a'); el('polygon', { points: '0,0 12,8 0,16', fill: '#11457e' }); }
+    else if (cc === 'DOH' || cc === 'CF') { r(0, 0, 24, 16, cc === 'CF' ? '#ea580c' : '#0284c7'); c(12, 8, 3.6, '#ffffff'); }
+    else if (cc === 'TOR') { r(0, 0, 24, 16, '#6d28d9'); c(12, 8, 4.2, '#ddd6fe'); }
+    else { r(0, 0, 24, 16, '#334155'); c(12, 8, 4.5, '#38bdf8'); }
+    return svg;
+  }
+
   function postIpc(payload) {
     if (window.ipc && typeof window.ipc.postMessage === 'function') {
       window.ipc.postMessage(JSON.stringify(payload));
     }
   }
 
-  let latestState = null;
-  let activeTab = 'cookies';
-  let openDomains = new Set();
-  let lastAppliedFilterSite = null;
-  let confirmDeleteAllUntil = 0;
-
-  const filterInput = document.getElementById('mgr-filter');
-  const clearFilterBtn = document.getElementById('mgr-clear-filter-btn');
-
-  function setTab(tab) {
-    activeTab = tab;
-    [
-      ['cookies', 'tab-btn-cookies', 'panel-cookies'],
-      ['permissions', 'tab-btn-permissions', 'panel-permissions'],
-      ['visual_search', 'tab-btn-visual-search', 'panel-visual-search'],
-    ].forEach(([key, btnId, panelId]) => {
-      const active = tab === key;
-      const btn = document.getElementById(btnId);
-      const panel = document.getElementById(panelId);
-      if (btn) {
-        btn.classList.toggle('active', active);
-        btn.setAttribute('aria-selected', String(active));
-      }
-      if (panel) {
-        panel.classList.toggle('active', active);
-      }
-    });
-  }
-
-  document.getElementById('tab-btn-cookies').addEventListener('click', () => setTab('cookies'));
-  document.getElementById('tab-btn-permissions').addEventListener('click', () => setTab('permissions'));
-  document.getElementById('tab-btn-visual-search').addEventListener('click', () => setTab('visual_search'));
-
-  document.getElementById('mgr-refresh-btn').addEventListener('click', () => {
-    postIpc({ kind: 'refresh_cookies' });
+  document.getElementById('btn-open-hist-cookies').addEventListener('click', () => {
+    postIpc({ kind: 'open_history_tab', tab: 'cookies', site: null });
   });
-
-  const clearCacheBtn = document.getElementById('mgr-clear-cache-btn');
-  clearCacheBtn.addEventListener('click', () => {
-    postIpc({ kind: 'clear_browsing_data' });
-    clearCacheBtn.textContent = 'Cache & Cookies Cleared!';
-    setTimeout(() => {
-      clearCacheBtn.textContent = 'Clear Cache & Cookies';
-      postIpc({ kind: 'refresh_cookies' });
-    }, 1400);
+  document.getElementById('btn-open-hist-perms').addEventListener('click', () => {
+    postIpc({ kind: 'open_history_tab', tab: 'permissions', site: null });
   });
-
-  clearFilterBtn.addEventListener('click', () => {
-    filterInput.value = '';
-    clearFilterBtn.style.display = 'none';
-    renderAll();
-  });
-
-  filterInput.addEventListener('input', () => {
-    clearFilterBtn.style.display = filterInput.value.trim() ? 'inline-flex' : 'none';
-    renderAll();
+  document.getElementById('btn-open-hist-main').addEventListener('click', () => {
+    postIpc({ kind: 'open_history_tab', tab: 'history', site: null });
   });
 
   document.getElementById('tracking-prevention-select').addEventListener('change', (e) => {
     postIpc({ kind: 'set_tracking_prevention', level: e.target.value });
   });
-
+  document.getElementById('bookmark-bar-select').addEventListener('change', (e) => {
+    postIpc({ kind: 'set_bookmark_bar_visibility', visibility: e.target.value });
+  });
+  document.getElementById('tab-hover-preview-toggle').addEventListener('change', (e) => {
+    postIpc({ kind: 'set_tab_hover_preview_enabled', enabled: Boolean(e.target.checked) });
+  });
+  document.getElementById('search-engine-select').addEventListener('change', (e) => {
+    postIpc({ kind: 'set_search_engine', engine: e.target.value });
+  });
+  document.getElementById('restore-session-toggle').addEventListener('change', (e) => {
+    postIpc({ kind: 'set_restore_session_on_startup', enabled: Boolean(e.target.checked) });
+  });
+  document.getElementById('default-zoom-select').addEventListener('change', (e) => {
+    const pct = Number(e.target.value);
+    if (Number.isFinite(pct)) postIpc({ kind: 'set_default_zoom_percent', percent: pct });
+  });
+  document.getElementById('idle-hibernate-select').addEventListener('change', (e) => {
+    const mins = Number(e.target.value);
+    if (Number.isFinite(mins)) postIpc({ kind: 'set_idle_hibernate_minutes', minutes: mins });
+  });
+  document.getElementById('btn-sleep-background').addEventListener('click', () => {
+    postIpc({ kind: 'sleep_background' });
+  });
+  document.getElementById('strip-tracking-params-toggle').addEventListener('change', (e) => {
+    postIpc({ kind: 'set_strip_tracking_params', enabled: Boolean(e.target.checked) });
+  });
+  document.getElementById('https-only-toggle').addEventListener('change', (e) => {
+    postIpc({ kind: 'set_https_only_mode', enabled: Boolean(e.target.checked) });
+  });
+  document.getElementById('block-local-net-toggle').addEventListener('change', (e) => {
+    postIpc({ kind: 'set_block_local_network', enabled: Boolean(e.target.checked) });
+  });
+  document.getElementById('vpn-sync-tz-toggle').addEventListener('change', (e) => {
+    postIpc({ kind: 'set_vpn_sync_timezone', enabled: Boolean(e.target.checked) });
+  });
+  document.getElementById('toggle-offer-save-passwords').addEventListener('change', (e) => {
+    postIpc({ kind: 'set_offer_save_passwords', enabled: Boolean(e.target.checked) });
+  });
+  document.getElementById('toggle-block-popups').addEventListener('change', (e) => {
+    postIpc({ kind: 'set_block_popups', enabled: Boolean(e.target.checked) });
+  });
+  document.getElementById('show-newtab-recent-tabs-toggle').addEventListener('change', (e) => {
+    postIpc({ kind: 'set_show_newtab_recent_tabs', enabled: Boolean(e.target.checked) });
+  });
+  document.getElementById('toggle-send-dnt').addEventListener('change', (e) => {
+    postIpc({ kind: 'set_send_dnt', enabled: Boolean(e.target.checked) });
+  });
+  document.getElementById('toggle-ask-download-location').addEventListener('change', (e) => {
+    postIpc({ kind: 'set_ask_download_location', enabled: Boolean(e.target.checked) });
+  });
+  document.getElementById('btn-homepage-save').addEventListener('click', () => {
+    const inp = document.getElementById('homepage-url-input');
+    postIpc({ kind: 'set_homepage_url', url: inp ? inp.value.trim() : '' });
+  });
+  document.getElementById('btn-homepage-clear').addEventListener('click', () => {
+    const inp = document.getElementById('homepage-url-input');
+    if (inp) inp.value = '';
+    postIpc({ kind: 'set_homepage_url', url: '' });
+  });
+  document.getElementById('btn-clear-all-site-perms').addEventListener('click', () => {
+    postIpc({ kind: 'clear_site_permissions', origin: null });
+  });
+  let resetArmedTimer = null;
+  document.getElementById('btn-reset-settings').addEventListener('click', (e) => {
+    const btn = e.currentTarget;
+    if (btn.dataset.armed === '1') {
+      clearTimeout(resetArmedTimer);
+      btn.dataset.armed = '0';
+      btn.textContent = 'Reset settings';
+      postIpc({ kind: 'reset_settings_to_defaults' });
+      return;
+    }
+    btn.dataset.armed = '1';
+    btn.textContent = 'Confirm reset';
+    clearTimeout(resetArmedTimer);
+    resetArmedTimer = setTimeout(() => {
+      btn.dataset.armed = '0';
+      btn.textContent = 'Reset settings';
+    }, 4000);
+  });
+  document.getElementById('yt-nonstop-toggle').addEventListener('change', () => {
+    postIpc({ kind: 'toggle_yt_nonstop' });
+  });
+  document.querySelectorAll('#accent-swatches .swatch-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const color = btn.dataset.accent;
+      if (color) postIpc({ kind: 'set_accent_color', color });
+    });
+  });
   document.getElementById('clear-cookies-on-exit').addEventListener('change', (e) => {
     postIpc({ kind: 'set_clear_cookies_on_exit', enabled: Boolean(e.target.checked) });
   });
-
-  document.getElementById('visual-search-provider-select').addEventListener('change', (e) => {
-    postIpc({ kind: 'set_visual_search_provider', provider: e.target.value });
+  document.getElementById('history-autodelete').addEventListener('change', (e) => {
+    postIpc({ kind: 'set_history_auto_delete', policy: e.target.value });
   });
 
-  document.getElementById('visual-search-hover-toggle').addEventListener('change', (e) => {
-    postIpc({ kind: 'set_visual_search_hover', enabled: Boolean(e.target.checked) });
+  const clearBtn = document.getElementById('btn-clear-browsing-data');
+  clearBtn.addEventListener('click', () => {
+    postIpc({ kind: 'clear_browsing_data' });
+    clearBtn.textContent = 'Cleared!';
+    setTimeout(() => { clearBtn.textContent = 'Clear Cache & Cookies'; }, 1600);
   });
 
-  const delAllBtn = document.getElementById('delete-all-cookies-btn');
-  delAllBtn.addEventListener('click', () => {
-    const now = Date.now();
-    if (now > confirmDeleteAllUntil) {
-      confirmDeleteAllUntil = now + 4000;
-      delAllBtn.textContent = 'Click Again to Confirm Delete All';
-      setTimeout(() => {
-        if (Date.now() >= confirmDeleteAllUntil) {
-          delAllBtn.textContent = 'Delete All Cookies';
-        }
-      }, 4100);
+  document.getElementById('btn-pick-dl-dir').addEventListener('click', () => postIpc({ kind: 'pick_downloads_folder' }));
+  document.getElementById('btn-open-dl-dir').addEventListener('click', () => postIpc({ kind: 'open_downloads_folder' }));
+  document.getElementById('btn-reset-dl-dir').addEventListener('click', () => postIpc({ kind: 'reset_downloads_folder' }));
+  document.getElementById('btn-set-default-browser').addEventListener('click', () => postIpc({ kind: 'set_default_browser' }));
+  document.getElementById('btn-ext-unpacked').addEventListener('click', () => postIpc({ kind: 'install_unpacked_extension' }));
+  document.getElementById('btn-ext-packed').addEventListener('click', () => postIpc({ kind: 'install_packed_extension' }));
+  document.getElementById('btn-ext-refresh').addEventListener('click', () => postIpc({ kind: 'refresh_extensions' }));
+  document.getElementById('btn-refresh-filters').addEventListener('click', () => postIpc({ kind: 'refresh_filter_lists' }));
+  document.getElementById('fingerprint-protection-select').addEventListener('change', (e) => {
+    postIpc({ kind: 'set_fingerprint_protection', mode: e.target.value });
+  });
+  document.getElementById('theme-select').addEventListener('change', (e) => {
+    postIpc({ kind: 'set_theme', theme: e.target.value });
+  });
+  document.getElementById('toolbar-layout-select').addEventListener('change', (e) => {
+    postIpc({ kind: 'set_toolbar_layout', layout: e.target.value });
+  });
+  document.getElementById('compact-tabs-toggle').addEventListener('change', (e) => {
+    postIpc({ kind: 'set_compact_tabs', enabled: Boolean(e.target.checked) });
+  });
+  document.getElementById('vertical-tabs-toggle').addEventListener('change', () => {
+    postIpc({ kind: 'toggle_vertical_tabs' });
+  });
+  let cachedCreds = [];
+  let revealedPasswords = {};
+  let editingCredId = null;
+  function renderCredentialsList() {
+    const list = document.getElementById('pw-list');
+    if (!list) return;
+    const q = (document.getElementById('pw-search-input')?.value || '').trim().toLowerCase();
+    const filtered = cachedCreds.filter((c) => !q || c.origin.toLowerCase().includes(q) || c.username.toLowerCase().includes(q));
+    list.innerHTML = '';
+    if (filtered.length === 0) {
+      const row = document.createElement('div');
+      row.className = 'setting-row';
+      row.innerHTML = '<div class="setting-desc">No saved passwords.</div>';
+      list.appendChild(row);
       return;
     }
-    confirmDeleteAllUntil = 0;
-    delAllBtn.textContent = 'Delete All Cookies';
-    postIpc({ kind: 'delete_all_cookies' });
+    for (const c of filtered) {
+      const row = document.createElement('div');
+      row.className = 'setting-row';
+      const info = document.createElement('div');
+      info.className = 'setting-info';
+      const name = document.createElement('div');
+      name.className = 'setting-name';
+      name.textContent = c.origin;
+      const desc = document.createElement('div');
+      desc.className = 'setting-desc';
+      const rev = revealedPasswords[c.id];
+      desc.textContent = rev ? `${c.username || '(no user)'} · ${rev}` : `${c.username || '(no user)'} · ••••••••`;
+      info.appendChild(name);
+      info.appendChild(desc);
+      const acts = document.createElement('div');
+      acts.className = 'setting-actions';
+      const revBtn = document.createElement('button');
+      revBtn.type = 'button';
+      revBtn.className = 'btn btn-subtle';
+      revBtn.textContent = rev ? 'Copy' : 'Reveal';
+      revBtn.addEventListener('click', () => {
+        if (revealedPasswords[c.id]) {
+          postIpc({ kind: 'copy_text', text: revealedPasswords[c.id] });
+          revBtn.textContent = 'Copied';
+          setTimeout(() => { revBtn.textContent = revealedPasswords[c.id] ? 'Copy' : 'Reveal'; }, 1200);
+        } else {
+          postIpc({ kind: 'reveal_credential', id: c.id });
+        }
+      });
+      const editBtn = document.createElement('button');
+      editBtn.type = 'button';
+      editBtn.className = 'btn btn-subtle';
+      editBtn.textContent = 'Edit';
+      editBtn.addEventListener('click', () => {
+        editingCredId = c.id;
+        document.getElementById('pw-add-origin').value = c.origin;
+        document.getElementById('pw-add-user').value = c.username;
+        if (revealedPasswords[c.id]) {
+          document.getElementById('pw-add-pass').value = revealedPasswords[c.id];
+        } else {
+          window.__pendingEditCredId = c.id;
+          postIpc({ kind: 'reveal_credential', id: c.id });
+        }
+      });
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'btn btn-subtle';
+      delBtn.textContent = 'Delete';
+      delBtn.addEventListener('click', () => {
+        delete revealedPasswords[c.id];
+        postIpc({ kind: 'delete_credential', id: c.id });
+      });
+      acts.appendChild(revBtn);
+      acts.appendChild(editBtn);
+      acts.appendChild(delBtn);
+      row.appendChild(info);
+      row.appendChild(acts);
+      list.appendChild(row);
+    }
+  }
+  window.__veloCredentialRevealed = function(id, pw) {
+    revealedPasswords[id] = pw;
+    if (window.__pendingEditCredId === id) {
+      window.__pendingEditCredId = null;
+      const passEl = document.getElementById('pw-add-pass');
+      if (passEl) passEl.value = pw;
+    }
+    renderCredentialsList();
+  };
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden && Object.keys(revealedPasswords).length > 0) {
+      for (const k of Object.keys(revealedPasswords)) delete revealedPasswords[k];
+      renderCredentialsList();
+    }
+  });
+  document.getElementById('pw-search-input').addEventListener('input', renderCredentialsList);
+  document.getElementById('btn-pw-save').addEventListener('click', () => {
+    let origin = document.getElementById('pw-add-origin').value.trim();
+    const username = document.getElementById('pw-add-user').value.trim();
+    const password = document.getElementById('pw-add-pass').value;
+    if (!origin || !password) return;
+    if (!/^https?:\/\//i.test(origin)) {
+      origin = `https://${origin}`;
+      document.getElementById('pw-add-origin').value = origin;
+    }
+    if (editingCredId != null) delete revealedPasswords[editingCredId];
+    postIpc({ kind: 'upsert_credential', id: editingCredId, origin, username, password });
+    editingCredId = null;
+    document.getElementById('pw-add-pass').value = '';
+  });
+  document.getElementById('btn-import-bookmarks').addEventListener('click', () => postIpc({ kind: 'import_bookmarks' }));
+  document.getElementById('btn-export-bookmarks').addEventListener('click', () => postIpc({ kind: 'export_bookmarks' }));
+  document.getElementById('btn-import-passwords').addEventListener('click', () => postIpc({ kind: 'import_passwords_csv' }));
+  document.getElementById('btn-export-passwords').addEventListener('click', () => postIpc({ kind: 'export_passwords_csv' }));
+  document.getElementById('minimal-url-toggle').addEventListener('change', (e) => {
+    postIpc({ kind: 'set_minimal_url', enabled: Boolean(e.target.checked) });
+  });
+  document.getElementById('force-dark-toggle').addEventListener('change', () => {
+    postIpc({ kind: 'toggle_force_dark_mode' });
+  });
+  document.getElementById('btn-reset-shortcuts').addEventListener('click', () => {
+    postIpc({ kind: 'reset_shortcuts' });
+  });
+  document.getElementById('btn-create-profile').addEventListener('click', () => {
+    const inp = document.getElementById('new-profile-name');
+    const name = inp ? inp.value.trim() : '';
+    postIpc({ kind: 'create_profile', name: name || 'New Profile', color_hex: null });
+    if (inp) inp.value = '';
+  });
+  document.getElementById('vpn-enabled-toggle').addEventListener('change', (e) => {
+    postIpc({ kind: 'toggle_vpn', enabled: Boolean(e.target.checked) });
+  });
+  document.getElementById('btn-vpn-quick-connect').addEventListener('click', () => {
+    postIpc({ kind: 'quick_connect_vpn' });
+  });
+  document.getElementById('btn-vpn-ipleak').addEventListener('click', () => {
+    postIpc({ kind: 'navigate', input: 'https://ipleak.net/' });
+  });
+  document.getElementById('vpn-kill-switch-toggle').addEventListener('change', (e) => {
+    postIpc({ kind: 'set_vpn_kill_switch', enabled: Boolean(e.target.checked) });
+  });
+  document.getElementById('vpn-netshield-select').addEventListener('change', (e) => {
+    postIpc({ kind: 'set_net_shield_mode', mode: e.target.value });
+  });
+  document.getElementById('vpn-multihop-toggle').addEventListener('change', (e) => {
+    const entrySel = document.getElementById('vpn-entry-server-select');
+    postIpc({
+      kind: 'set_vpn_multihop',
+      enabled: Boolean(e.target.checked),
+      entry_server_id: (entrySel && entrySel.value) ? entrySel.value : null,
+    });
+  });
+  let syncedVpnPortOverride = null;
+  let dohCustomDraftDirty = false;
+  document.getElementById('vpn-entry-server-select').addEventListener('change', (e) => {
+    const mhToggle = document.getElementById('vpn-multihop-toggle');
+    postIpc({
+      kind: 'set_vpn_multihop',
+      enabled: Boolean(mhToggle && mhToggle.checked),
+      entry_server_id: e.target.value,
+    });
+  });
+  function submitProtocolPort(requireValidPort) {
+    const protoSel = document.getElementById('vpn-protocol-select');
+    const portInp = document.getElementById('vpn-port-override-input');
+    const portErr = document.getElementById('vpn-port-error');
+    const badInput = Boolean(portInp && portInp.validity && portInp.validity.badInput);
+    const rawPort = portInp ? portInp.value.trim() : '';
+    let port = null;
+    let portInvalid = false;
+    if (badInput) {
+      portInvalid = true;
+    } else if (rawPort) {
+      if (/^\d+$/.test(rawPort)) {
+        const parsed = parseInt(rawPort, 10);
+        if (parsed >= 1 && parsed <= 65535) {
+          port = parsed;
+        } else {
+          portInvalid = true;
+        }
+      } else {
+        portInvalid = true;
+      }
+    }
+    if (portInvalid) {
+      if (portErr) {
+        portErr.textContent = 'Port override must be an integer between 1 and 65535.';
+        portErr.classList.add('visible');
+      }
+      if (requireValidPort) return;
+      port = syncedVpnPortOverride;
+    } else if (portErr) {
+      portErr.textContent = '';
+      portErr.classList.remove('visible');
+    }
+    postIpc({ kind: 'set_vpn_protocol_port', protocol: protoSel ? protoSel.value : 'auto', port });
+  }
+  document.getElementById('vpn-protocol-select').addEventListener('change', () => submitProtocolPort(false));
+  document.getElementById('btn-vpn-apply-port').addEventListener('click', () => submitProtocolPort(true));
+  document.getElementById('btn-vpn-optimize').addEventListener('click', () => {
+    postIpc({ kind: 'optimize_vpn_route', auto_optimize: null });
+  });
+  document.getElementById('vpn-auto-optimize-toggle').addEventListener('change', (e) => {
+    postIpc({ kind: 'optimize_vpn_route', auto_optimize: Boolean(e.target.checked) });
+  });
+  function syncCustomDohVisibility(provider) {
+    const customInp = document.getElementById('vpn-doh-custom-url');
+    const saveBtn = document.getElementById('btn-vpn-save-doh');
+    const dohErr = document.getElementById('vpn-doh-error');
+    const isCustom = provider === 'custom';
+    if (customInp) customInp.style.display = isCustom ? '' : 'none';
+    if (saveBtn) saveBtn.style.display = isCustom ? '' : 'none';
+    if (!isCustom && dohErr) {
+      dohErr.textContent = '';
+      dohErr.classList.remove('visible');
+    }
+  }
+  document.getElementById('vpn-doh-select').addEventListener('change', (e) => {
+    const prov = e.target.value;
+    syncCustomDohVisibility(prov);
+    if (prov === 'custom') {
+      const customInp = document.getElementById('vpn-doh-custom-url');
+      const url = customInp ? customInp.value.trim() : '';
+      if (/^https?:\/\//i.test(url)) {
+        dohCustomDraftDirty = false;
+        postIpc({ kind: 'set_doh_provider', provider: 'custom', custom_url: url });
+      } else {
+        dohCustomDraftDirty = true;
+        if (customInp) customInp.focus();
+      }
+    } else {
+      dohCustomDraftDirty = false;
+      postIpc({ kind: 'set_doh_provider', provider: prov, custom_url: null });
+    }
+  });
+  document.getElementById('vpn-doh-custom-url').addEventListener('input', () => {
+    dohCustomDraftDirty = true;
+  });
+  document.getElementById('btn-vpn-save-doh').addEventListener('click', () => {
+    const customInp = document.getElementById('vpn-doh-custom-url');
+    const dohErr = document.getElementById('vpn-doh-error');
+    const url = customInp ? customInp.value.trim() : '';
+    if (!/^https?:\/\//i.test(url)) {
+      if (dohErr) {
+        dohErr.textContent = 'Custom DoH URL must start with https:// or http://.';
+        dohErr.classList.add('visible');
+      }
+      if (customInp) customInp.focus();
+      return;
+    }
+    if (dohErr) {
+      dohErr.textContent = '';
+      dohErr.classList.remove('visible');
+    }
+    dohCustomDraftDirty = false;
+    postIpc({ kind: 'set_doh_provider', provider: 'custom', custom_url: url });
+  });
+  document.getElementById('btn-vpn-test').addEventListener('click', () => {
+    postIpc({ kind: 'test_vpn_connection' });
+  });
+  document.getElementById('btn-vpn-save-bypass').addEventListener('click', () => {
+    const inp = document.getElementById('vpn-bypass-input');
+    const domains = (inp ? inp.value : '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    postIpc({ kind: 'set_vpn_bypass_domains', domains });
+  });
+  document.getElementById('btn-vpn-add-server').addEventListener('click', () => {
+    const nameEl = document.getElementById('vpn-srv-name');
+    const countryEl = document.getElementById('vpn-srv-country');
+    const protoEl = document.getElementById('vpn-srv-proto');
+    const hostEl = document.getElementById('vpn-srv-host');
+    const portEl = document.getElementById('vpn-srv-port');
+    const userEl = document.getElementById('vpn-srv-user');
+    const passEl = document.getElementById('vpn-srv-pass');
+    const errEl = document.getElementById('vpn-srv-error');
+
+    const name = (nameEl.value || '').trim();
+    const country = (countryEl.value || 'VPN').trim() || 'VPN';
+    const protocol = protoEl.value || 'socks5';
+    const host = (hostEl.value || '').trim();
+    const rawPort = (portEl.value || '').trim();
+    const username = (userEl.value || '').trim() || null;
+    const password = passEl.value || null;
+
+    if (!host) {
+      if (errEl) {
+        errEl.textContent = 'Host is required (e.g. 127.0.0.1 or relay.example.com).';
+        errEl.classList.add('visible');
+      }
+      hostEl.focus();
+      return;
+    }
+    if (!/^\d+$/.test(rawPort)) {
+      if (errEl) {
+        errEl.textContent = 'Port must be a valid integer between 1 and 65535.';
+        errEl.classList.add('visible');
+      }
+      portEl.focus();
+      return;
+    }
+    const port = parseInt(rawPort, 10);
+    if (!Number.isFinite(port) || port < 1 || port > 65535) {
+      if (errEl) {
+        errEl.textContent = 'Port must be between 1 and 65535.';
+        errEl.classList.add('visible');
+      }
+      portEl.focus();
+      return;
+    }
+    if (errEl) {
+      errEl.textContent = '';
+      errEl.classList.remove('visible');
+    }
+    postIpc({ kind: 'add_vpn_server', name, country, protocol, host, port, username, password });
+    nameEl.value = '';
+    hostEl.value = '';
+    portEl.value = '';
+    userEl.value = '';
+    passEl.value = '';
+  });
+  let selectedVpnSettingsRegion = '';
+  const syncRegionsSettingsBtn = document.getElementById('btn-vpn-sync-regions');
+  if (syncRegionsSettingsBtn) {
+    syncRegionsSettingsBtn.addEventListener('click', () => {
+      syncRegionsSettingsBtn.textContent = 'Syncing...';
+      postIpc({ kind: 'sync_vpn_regions' });
+    });
+  }
+  document.getElementById('btn-vpn-discover').addEventListener('click', () => {
+    postIpc({ kind: 'discover_vpn_servers' });
+  });
+  document.getElementById('btn-vpn-import').addEventListener('click', () => {
+    const inp = document.getElementById('vpn-import-input');
+    const errEl = document.getElementById('vpn-import-error');
+    const raw = inp ? inp.value.trim() : '';
+    if (!raw) {
+      if (errEl) {
+        errEl.textContent = 'Enter a proxy URI (socks5://host:port) or JSON server config to import.';
+        errEl.classList.add('visible');
+      }
+      if (inp) inp.focus();
+      return;
+    }
+    if (errEl) {
+      errEl.textContent = '';
+      errEl.classList.remove('visible');
+    }
+    postIpc({ kind: 'import_vpn_servers', raw });
+    if (inp) inp.value = '';
   });
 
-  document.getElementById('clear-all-site-perms-btn').addEventListener('click', () => {
-    postIpc({ kind: 'clear_site_permissions', origin: null });
-  });
+  let recordingShortcutAction = null;
+  function keyEventToCombo(e) {
+    if (['Control', 'Shift', 'Alt', 'Meta'].includes(e.key)) return null;
+    const isFn = /^F([1-9]|1[0-2])$/i.test(e.key);
+    if (!e.ctrlKey && !e.altKey && !isFn) return null;
+    let keyName = null;
+    if (/^[a-z0-9]$/i.test(e.key)) keyName = e.key.toUpperCase();
+    else if (isFn) keyName = e.key.toUpperCase();
+    else if (e.key === 'Tab') keyName = 'Tab';
+    else if (e.key === 'Delete') keyName = 'Del';
+    else if (e.key === 'ArrowLeft') keyName = 'Left';
+    else if (e.key === 'ArrowRight') keyName = 'Right';
+    else if (e.key === 'ArrowUp') keyName = 'Up';
+    else if (e.key === 'ArrowDown') keyName = 'Down';
+    else if (e.key === ' ') keyName = 'Space';
+    else if (e.key === '=' || e.key === '+') keyName = 'Plus';
+    else if (e.key === '-') keyName = 'Minus';
+    if (!keyName) return null;
+    const parts = [];
+    if (e.ctrlKey) parts.push('Ctrl');
+    if (e.altKey) parts.push('Alt');
+    if (e.shiftKey) parts.push('Shift');
+    parts.push(keyName);
+    return parts.join('+');
+  }
 
-  document.getElementById('add-site-perm-form').addEventListener('submit', (e) => {
+  window.addEventListener('keydown', (e) => {
+    if (!recordingShortcutAction) return;
     e.preventDefault();
-    const origin = (document.getElementById('add-site-origin').value || '').trim();
-    const kind = document.getElementById('add-site-kind').value;
-    const decision = document.getElementById('add-site-decision').value;
-    if (!origin || !kind) return;
-    postIpc({ kind: 'set_site_permission', origin, permission_kind: kind, decision });
+    e.stopPropagation();
+    const action = recordingShortcutAction;
+    if (e.key === 'Escape') {
+      recordingShortcutAction = null;
+      postIpc({ kind: 'newtab_ready' });
+      return;
+    }
+    if ((e.key === 'Backspace' || e.key === 'Delete') && !e.ctrlKey && !e.altKey && !e.shiftKey) {
+      recordingShortcutAction = null;
+      postIpc({ kind: 'set_shortcut_override', action, combo: 'None' });
+      return;
+    }
+    const combo = keyEventToCombo(e);
+    if (combo) {
+      recordingShortcutAction = null;
+      postIpc({ kind: 'set_shortcut_override', action, combo });
+    }
+  }, true);
+
+  // Sidebar per-section page switching
+  const navLinks = Array.from(document.querySelectorAll('.nav-item[href^="#"]'));
+  const sections = Array.from(document.querySelectorAll('.section-group'));
+  const validSectionIds = new Set(sections.map((s) => s.id));
+  const searchInput = document.getElementById('settings-search');
+  const searchEmpty = document.getElementById('search-empty');
+  let activeSectionId = validSectionIds.has(window.location.hash.slice(1))
+    ? window.location.hash.slice(1)
+    : (sections[0]?.id || 'profiles-section');
+
+  function setActiveNav(id) {
+    for (const link of navLinks) {
+      link.classList.toggle('active', link.getAttribute('href') === `#${id}`);
+    }
+  }
+
+  function clearSearchState() {
+    if (searchInput) searchInput.value = '';
+    document.body.classList.remove('is-searching');
+    if (searchEmpty) searchEmpty.classList.remove('visible');
+    for (const el of document.querySelectorAll('.search-hidden')) {
+      el.classList.remove('search-hidden');
+    }
+  }
+
+  function showSettingsPage(id, updateHash = true) {
+    if (!validSectionIds.has(id)) return;
+    activeSectionId = id;
+    clearSearchState();
+    for (const sec of sections) {
+      sec.classList.toggle('active-page', sec.id === id);
+    }
+    setActiveNav(id);
+    window.scrollTo(0, 0);
+    if (updateHash && window.location.hash !== `#${id}`) {
+      try {
+        history.replaceState(null, '', `#${id}`);
+      } catch (_) {}
+    }
+  }
+
+  for (const link of navLinks) {
+    link.addEventListener('click', (e) => {
+      e.preventDefault();
+      const targetId = link.getAttribute('href').slice(1);
+      showSettingsPage(targetId);
+    });
+  }
+  window.addEventListener('hashchange', () => {
+    const id = window.location.hash.slice(1);
+    if (validSectionIds.has(id)) {
+      showSettingsPage(id, false);
+    }
   });
 
-  function formatExpiry(cookie) {
-    if (cookie.is_session || cookie.expires_unix == null || cookie.expires_unix <= 0) {
-      return 'Session';
-    }
-    try {
-      return 'Expires ' + new Date(cookie.expires_unix * 1000).toLocaleDateString();
-    } catch (_) {
-      return 'Persistent';
-    }
-  }
-
-  function makeDecisionGroup(current, onSelect) {
-    const seg = document.createElement('div');
-    seg.className = 'seg';
-    [['ask', 'Ask'], ['allow', 'Allow'], ['block', 'Block']].forEach(([val, label]) => {
-      const b = document.createElement('button');
-      b.type = 'button';
-      b.textContent = label;
-      if (current === val) {
-        b.className = `active-${val}`;
-      }
-      b.addEventListener('click', () => onSelect(val));
-      seg.appendChild(b);
-    });
-    return seg;
-  }
-
-  function renderCookies() {
-    const list = document.getElementById('cookies-list');
-    const stats = document.getElementById('cookies-stats');
-    const cookies = (latestState && latestState.cookies) || [];
-    const q = (filterInput.value || '').trim().toLowerCase();
-
-    const grouped = new Map();
-    cookies.forEach((c) => {
-      const dom = (c.domain || '').replace(/^\./, '').toLowerCase() || '(unknown)';
-      const matches = !q || dom.includes(q) || (c.domain || '').toLowerCase().includes(q) || (c.name || '').toLowerCase().includes(q);
-      if (!matches) return;
-      if (!grouped.has(dom)) grouped.set(dom, []);
-      grouped.get(dom).push(c);
-    });
-
-    const domains = Array.from(grouped.keys()).sort();
-    const filteredCount = domains.reduce((acc, d) => acc + grouped.get(d).length, 0);
-    stats.textContent = q
-      ? `Showing ${filteredCount} cookie(s) across ${domains.length} domain(s) (filtered from ${cookies.length} total)`
-      : `${cookies.length} stored cookie(s) across ${domains.length} domain(s)`;
-
-    list.innerHTML = '';
-    if (!domains.length) {
-      const empty = document.createElement('div');
-      empty.className = 'empty-state';
-      empty.textContent = cookies.length ? 'No cookies match the current filter.' : 'No cookies stored in this browser profile.';
-      list.appendChild(empty);
+  // Live settings search filter
+  function applySettingsSearchFilter() {
+    const q = (searchInput && searchInput.value ? searchInput.value : '').trim().toLowerCase();
+    document.body.classList.toggle('is-searching', Boolean(q));
+    if (!q) {
+      showSettingsPage(activeSectionId, false);
       return;
     }
-
-    domains.forEach((dom) => {
-      const items = grouped.get(dom);
-      const card = document.createElement('div');
-      card.className = 'domain-card' + (openDomains.has(dom) || (q && domains.length <= 5) ? ' open' : '');
-
-      const hdr = document.createElement('div');
-      hdr.className = 'domain-header';
-      hdr.addEventListener('click', (e) => {
-        if (e.target.closest('button')) return;
-        if (openDomains.has(dom)) openDomains.delete(dom);
-        else openDomains.add(dom);
-        card.classList.toggle('open');
-      });
-
-      const title = document.createElement('div');
-      title.className = 'domain-name';
-      title.textContent = dom;
-
-      const countBadge = document.createElement('span');
-      countBadge.className = 'badge';
-      countBadge.textContent = `${items.length} cookie${items.length === 1 ? '' : 's'}`;
-
-      const clearDomBtn = document.createElement('button');
-      clearDomBtn.type = 'button';
-      clearDomBtn.className = 'btn btn-danger btn-sm';
-      clearDomBtn.textContent = 'Clear Domain';
-      clearDomBtn.addEventListener('click', () => {
-        postIpc({ kind: 'delete_domain_cookies', domain: dom });
-      });
-
-      hdr.appendChild(title);
-      hdr.appendChild(countBadge);
-      hdr.appendChild(clearDomBtn);
-
-      const inner = document.createElement('div');
-      inner.className = 'cookie-list';
-      items.forEach((c) => {
-        const row = document.createElement('div');
-        row.className = 'cookie-row';
-
-        const main = document.createElement('div');
-        main.className = 'cookie-main';
-        const nm = document.createElement('div');
-        nm.className = 'cookie-name';
-        nm.textContent = `${c.name}  (${c.domain}${c.path})`;
-
-        const meta = document.createElement('div');
-        meta.className = 'cookie-meta';
-        const valSpan = document.createElement('span');
-        valSpan.className = 'cookie-val';
-        valSpan.textContent = c.value_preview || '(empty)';
-        meta.appendChild(valSpan);
-
-        [c.is_http_only ? 'HttpOnly' : null, c.is_secure ? 'Secure' : null, `SameSite=${c.same_site}`, formatExpiry(c)]
-          .filter(Boolean)
-          .forEach((flag) => {
-            const b = document.createElement('span');
-            b.className = 'badge badge-muted';
-            b.textContent = flag;
-            meta.appendChild(b);
-          });
-
-        main.appendChild(nm);
-        main.appendChild(meta);
-
-        const delBtn = document.createElement('button');
-        delBtn.type = 'button';
-        delBtn.className = 'btn btn-danger btn-sm';
-        delBtn.textContent = 'Delete';
-        delBtn.addEventListener('click', () => {
-          postIpc({ kind: 'delete_cookie', name: c.name, domain: c.domain, path: c.path });
-        });
-
-        row.appendChild(main);
-        row.appendChild(delBtn);
-        inner.appendChild(row);
-      });
-
-      card.appendChild(hdr);
-      card.appendChild(inner);
-      list.appendChild(card);
-    });
-  }
-
-  function renderPermissions() {
-    const defaultsGrid = document.getElementById('default-permissions-grid');
-    const kindSelect = document.getElementById('add-site-kind');
-    const defaults = (latestState && latestState.default_permissions) || [];
-    const rules = (latestState && latestState.site_permissions) || [];
-    const observed = (latestState && latestState.observed_permissions) || [];
-    const q = (filterInput.value || '').trim().toLowerCase();
-
-    const kindLabelMap = new Map();
-    if (kindSelect.options.length !== defaults.length && defaults.length > 0) {
-      const prev = kindSelect.value;
-      kindSelect.innerHTML = '';
-      defaults.forEach((d) => {
-        const opt = document.createElement('option');
-        opt.value = d.kind;
-        opt.textContent = d.label;
-        kindSelect.appendChild(opt);
-      });
-      if (prev) kindSelect.value = prev;
-    }
-
-    defaultsGrid.innerHTML = '';
-    defaults.forEach((d) => {
-      kindLabelMap.set(d.kind, d.label);
-      if (q && !d.label.toLowerCase().includes(q) && !d.kind.toLowerCase().includes(q) && rules.length === 0 && observed.length === 0) {
-        return;
+    let visibleSections = 0;
+    for (const sec of sections) {
+      const rows = Array.from(sec.querySelectorAll('.setting-row'));
+      const shortcuts = Array.from(sec.querySelectorAll('.shortcut-item'));
+      const vpnItems = sec.id === 'vpn-section' ? Array.from(sec.querySelectorAll('#vpn-servers-list .ext-item')) : [];
+      let anyMatch = false;
+      const sectionLabel = sec.querySelector('.section-label')?.textContent?.toLowerCase() || '';
+      const sectionMatch = sectionLabel.includes(q);
+      for (const row of rows) {
+        const match = sectionMatch || row.textContent.toLowerCase().includes(q);
+        row.classList.toggle('search-hidden', !match);
+        if (match) anyMatch = true;
       }
-      const box = document.createElement('div');
-      box.className = 'perm-box';
-      const lbl = document.createElement('span');
-      lbl.className = 'perm-label';
-      lbl.textContent = d.label;
-      box.appendChild(lbl);
-      box.appendChild(makeDecisionGroup(d.decision, (decision) => {
-        postIpc({ kind: 'set_default_permission', permission_kind: d.kind, decision });
-      }));
-      defaultsGrid.appendChild(box);
-    });
-
-    const siteMap = new Map();
-    observed.forEach((obs) => {
-      if (!siteMap.has(obs.origin)) siteMap.set(obs.origin, new Map());
-      if (!siteMap.get(obs.origin).has(obs.kind)) {
-        siteMap.get(obs.origin).set(obs.kind, 'ask');
+      for (const item of shortcuts) {
+        const match = sectionMatch || item.textContent.toLowerCase().includes(q);
+        item.classList.toggle('search-hidden', !match);
+        if (match) anyMatch = true;
       }
-    });
-    rules.forEach((r) => {
-      if (!siteMap.has(r.origin)) siteMap.set(r.origin, new Map());
-      siteMap.get(r.origin).set(r.kind, r.decision);
-    });
-
-    const list = document.getElementById('site-permissions-list');
-    list.innerHTML = '';
-    const origins = Array.from(siteMap.keys())
-      .filter((origin) => {
-        if (!q) return true;
-        if (origin.toLowerCase().includes(q)) return true;
-        for (const k of siteMap.get(origin).keys()) {
-          const lbl = (kindLabelMap.get(k) || k).toLowerCase();
-          if (lbl.includes(q)) return true;
-        }
-        return false;
-      })
-      .sort();
-
-    if (!origins.length) {
-      const empty = document.createElement('div');
-      empty.className = 'empty-state';
-      empty.textContent = siteMap.size ? 'No sites match the current filter.' : 'No per-site permission overrides or recent requests yet. Use the form above or allow/block a site when prompted.';
-      list.appendChild(empty);
-      return;
+      for (const item of vpnItems) {
+        const match = sectionMatch || item.textContent.toLowerCase().includes(q);
+        item.classList.toggle('search-hidden', !match);
+        if (match) anyMatch = true;
+      }
+      if (!rows.length && !shortcuts.length && !vpnItems.length) anyMatch = sectionMatch;
+      sec.classList.toggle('search-hidden', !anyMatch);
+      if (anyMatch) visibleSections += 1;
     }
-
-    origins.forEach((origin) => {
-      const group = document.createElement('div');
-      group.className = 'site-perm-group';
-
-      const header = document.createElement('div');
-      header.className = 'site-perm-header';
-      const originEl = document.createElement('span');
-      originEl.className = 'site-perm-origin';
-      originEl.textContent = origin;
-
-      const resetBtn = document.createElement('button');
-      resetBtn.type = 'button';
-      resetBtn.className = 'btn btn-danger btn-sm';
-      resetBtn.textContent = 'Reset Site';
-      resetBtn.addEventListener('click', () => {
-        postIpc({ kind: 'clear_site_permissions', origin });
-      });
-      header.appendChild(originEl);
-      header.appendChild(resetBtn);
-
-      const itemsWrap = document.createElement('div');
-      itemsWrap.className = 'site-perm-items';
-      const entries = Array.from(siteMap.get(origin).entries()).sort((a, b) => a[0].localeCompare(b[0]));
-      entries.forEach(([k, dec]) => {
-        const box = document.createElement('div');
-        box.className = 'perm-box';
-        const lbl = document.createElement('span');
-        lbl.className = 'perm-label';
-        lbl.textContent = kindLabelMap.get(k) || k;
-        box.appendChild(lbl);
-        box.appendChild(makeDecisionGroup(dec, (decision) => {
-          postIpc({ kind: 'set_site_permission', origin, permission_kind: k, decision });
-        }));
-        itemsWrap.appendChild(box);
-      });
-
-      group.appendChild(header);
-      group.appendChild(itemsWrap);
-      list.appendChild(group);
-    });
+    searchEmpty.classList.toggle('visible', visibleSections === 0);
   }
+  searchInput.addEventListener('input', applySettingsSearchFilter);
+  showSettingsPage(activeSectionId, false);
 
-  function renderAll() {
-    if (!latestState) return;
-    document.body.classList.toggle('incognito', Boolean(latestState.is_incognito));
-    const tp = document.getElementById('tracking-prevention-select');
-    if (tp && latestState.tracking_prevention) {
-      tp.value = latestState.tracking_prevention;
-    }
-    const coe = document.getElementById('clear-cookies-on-exit');
-    if (coe) {
-      coe.checked = Boolean(latestState.clear_cookies_on_exit);
-      coe.disabled = Boolean(latestState.is_incognito);
-    }
-    const vsProvider = document.getElementById('visual-search-provider-select');
-    if (vsProvider && latestState.visual_search_provider) {
-      vsProvider.value = latestState.visual_search_provider;
-    }
-    const vsHover = document.getElementById('visual-search-hover-toggle');
-    if (vsHover) {
-      vsHover.checked = latestState.visual_search_hover_enabled !== false;
-    }
-    renderCookies();
-    renderPermissions();
-  }
+  let lastSettingsSectionSeq = 0;
+  let lastSettingsFilterSite = null;
+  let lastSettingsState = null;
 
   window.__veloUpdateNewTab = function(state) {
     if (!state) return;
-    latestState = state;
-    if (state.settings_filter_site && state.settings_filter_site !== lastAppliedFilterSite) {
-      lastAppliedFilterSite = state.settings_filter_site;
-      filterInput.value = state.settings_filter_site;
-      clearFilterBtn.style.display = 'inline-flex';
-      const originInput = document.getElementById('add-site-origin');
-      if (originInput && !originInput.value) {
-        originInput.value = state.settings_filter_site;
+    lastSettingsState = state;
+    const isIncog = Boolean(state.is_incognito);
+    document.body.classList.toggle('incognito', isIncog);
+    document.documentElement.dataset.theme = (!isIncog && state.theme) ? state.theme : 'default';
+    if (!isIncog && typeof state.accent_hex === 'string' && /^#[0-9a-fA-F]{6}$/.test(state.accent_hex)) {
+      document.documentElement.style.setProperty('--accent', state.accent_hex);
+    } else if (isIncog) {
+      document.documentElement.style.setProperty('--accent', '#a78bfa');
+    }
+
+    const themeSel = document.getElementById('theme-select');
+    if (themeSel && state.theme) {
+      themeSel.value = state.theme;
+      themeSel.disabled = isIncog;
+    }
+
+    const layoutSel = document.getElementById('toolbar-layout-select');
+    if (layoutSel && state.toolbar_layout) {
+      layoutSel.value = state.toolbar_layout;
+      layoutSel.disabled = isIncog;
+    }
+
+    const compactToggle = document.getElementById('compact-tabs-toggle');
+    if (compactToggle) {
+      compactToggle.checked = Boolean(state.compact_tabs);
+      compactToggle.disabled = isIncog;
+    }
+
+    const vertToggle = document.getElementById('vertical-tabs-toggle');
+    if (vertToggle) {
+      vertToggle.checked = Boolean(state.vertical_tabs);
+      vertToggle.disabled = isIncog;
+    }
+
+    if (isIncog) {
+      revealedPasswords = {};
+      editingCredId = null;
+    }
+    ['pw-add-origin', 'pw-add-user', 'pw-add-pass', 'btn-pw-save'].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) el.disabled = isIncog;
+    });
+    cachedCreds = isIncog ? [] : (Array.isArray(state.credentials) ? state.credentials : []);
+    renderCredentialsList();
+
+    const minimalToggle = document.getElementById('minimal-url-toggle');
+    if (minimalToggle) {
+      minimalToggle.checked = Boolean(state.minimal_url);
+      minimalToggle.disabled = isIncog;
+    }
+    const forceDarkToggle = document.getElementById('force-dark-toggle');
+    if (forceDarkToggle) {
+      forceDarkToggle.checked = Boolean(state.force_dark_mode);
+    }
+
+    const activeAccent = state.accent_color || 'sky';
+    document.querySelectorAll('#accent-swatches .swatch-btn').forEach((btn) => {
+      btn.setAttribute('aria-pressed', String(btn.dataset.accent === activeAccent));
+      btn.disabled = isIncog;
+    });
+
+    const bmSel = document.getElementById('bookmark-bar-select');
+    if (bmSel && state.bookmark_bar_visibility) {
+      bmSel.value = state.bookmark_bar_visibility;
+      bmSel.disabled = isIncog;
+    }
+
+    const hoverToggle = document.getElementById('tab-hover-preview-toggle');
+    if (hoverToggle) {
+      hoverToggle.checked = state.tab_hover_preview_enabled !== false;
+      hoverToggle.disabled = isIncog;
+    }
+
+    const seSel = document.getElementById('search-engine-select');
+    if (seSel && state.search_engine) {
+      seSel.value = state.search_engine;
+      seSel.disabled = isIncog;
+    }
+
+    const restoreToggle = document.getElementById('restore-session-toggle');
+    if (restoreToggle) {
+      restoreToggle.checked = state.restore_session_on_startup !== false;
+      restoreToggle.disabled = isIncog;
+    }
+
+    const zoomSel = document.getElementById('default-zoom-select');
+    if (zoomSel && state.default_zoom_percent) {
+      zoomSel.value = String(state.default_zoom_percent);
+      zoomSel.disabled = isIncog;
+    }
+
+    const hibSel = document.getElementById('idle-hibernate-select');
+    if (hibSel && typeof state.idle_hibernate_minutes === 'number') {
+      hibSel.value = String(state.idle_hibernate_minutes);
+      hibSel.disabled = isIncog;
+    }
+
+    const stripToggle = document.getElementById('strip-tracking-params-toggle');
+    if (stripToggle) {
+      stripToggle.checked = state.strip_tracking_params !== false;
+      stripToggle.disabled = isIncog;
+    }
+    const httpsOnlyToggle = document.getElementById('https-only-toggle');
+    if (httpsOnlyToggle) {
+      httpsOnlyToggle.checked = Boolean(state.https_only_mode);
+      httpsOnlyToggle.disabled = isIncog;
+    }
+    const blockLocalToggle = document.getElementById('block-local-net-toggle');
+    if (blockLocalToggle) {
+      blockLocalToggle.checked = state.block_local_network !== false;
+      blockLocalToggle.disabled = isIncog;
+    }
+    const vpnTzToggle = document.getElementById('vpn-sync-tz-toggle');
+    if (vpnTzToggle) {
+      vpnTzToggle.checked = state.vpn_sync_timezone !== false;
+      vpnTzToggle.disabled = isIncog;
+    }
+    const homeInp = document.getElementById('homepage-url-input');
+    const homeSave = document.getElementById('btn-homepage-save');
+    const homeClear = document.getElementById('btn-homepage-clear');
+    if (homeInp && document.activeElement !== homeInp) {
+      homeInp.value = state.homepage_url || '';
+    }
+    if (homeInp) homeInp.disabled = isIncog;
+    if (homeSave) homeSave.disabled = isIncog;
+    if (homeClear) homeClear.disabled = isIncog;
+
+    const offerPwToggle = document.getElementById('toggle-offer-save-passwords');
+    if (offerPwToggle) {
+      offerPwToggle.checked = state.offer_save_passwords !== false;
+      offerPwToggle.disabled = isIncog;
+    }
+    const blockPopupsToggle = document.getElementById('toggle-block-popups');
+    if (blockPopupsToggle) {
+      blockPopupsToggle.checked = state.block_popups !== false;
+      blockPopupsToggle.disabled = isIncog;
+    }
+    const recentTabsToggle = document.getElementById('show-newtab-recent-tabs-toggle');
+    if (recentTabsToggle) {
+      recentTabsToggle.checked = state.show_newtab_recent_tabs !== false;
+      recentTabsToggle.disabled = isIncog;
+    }
+    const dntToggle = document.getElementById('toggle-send-dnt');
+    if (dntToggle) {
+      dntToggle.checked = Boolean(state.send_dnt);
+      dntToggle.disabled = isIncog;
+    }
+    const askDlToggle = document.getElementById('toggle-ask-download-location');
+    if (askDlToggle) {
+      askDlToggle.checked = Boolean(state.ask_download_location);
+      askDlToggle.disabled = isIncog;
+    }
+    const resetSettingsBtn = document.getElementById('btn-reset-settings');
+    if (resetSettingsBtn) resetSettingsBtn.disabled = isIncog;
+
+    const defPermsEl = document.getElementById('settings-default-perms-list');
+    const defs = Array.isArray(state.default_permissions) ? state.default_permissions : [];
+    const permLabelMap = new Map(defs.map((d) => [d.kind, d.label]));
+    if (defPermsEl) {
+      defPermsEl.textContent = '';
+      for (const d of defs) {
+        const row = document.createElement('div');
+        row.className = 'setting-row';
+        const info = document.createElement('div');
+        info.className = 'setting-info';
+        const nm = document.createElement('div');
+        nm.className = 'setting-name';
+        nm.textContent = d.label;
+        info.appendChild(nm);
+        const act = document.createElement('div');
+        act.className = 'setting-actions';
+        const sel = document.createElement('select');
+        sel.className = 'policy-select';
+        sel.setAttribute('aria-label', `${d.label} default permission`);
+        sel.disabled = isIncog;
+        for (const [val, lbl] of [['ask', 'Ask'], ['allow', 'Allow'], ['block', 'Block']]) {
+          const opt = document.createElement('option');
+          opt.value = val;
+          opt.textContent = lbl;
+          if (d.decision === val) opt.selected = true;
+          sel.appendChild(opt);
+        }
+        sel.addEventListener('change', () => {
+          postIpc({ kind: 'set_default_permission', permission_kind: d.kind, decision: sel.value });
+        });
+        act.appendChild(sel);
+        row.appendChild(info);
+        row.appendChild(act);
+        defPermsEl.appendChild(row);
       }
     }
-    renderAll();
+
+    const sitePermsEl = document.getElementById('settings-site-perms-list');
+    const clearAllPermsBtn = document.getElementById('btn-clear-all-site-perms');
+    const siteRules = Array.isArray(state.site_permissions) ? state.site_permissions : [];
+    if (clearAllPermsBtn) {
+      clearAllPermsBtn.disabled = isIncog || siteRules.length === 0;
+    }
+    if (sitePermsEl) {
+      sitePermsEl.textContent = '';
+      if (!siteRules.length) {
+        const empty = document.createElement('div');
+        empty.className = 'setting-row';
+        const desc = document.createElement('div');
+        desc.className = 'setting-desc';
+        desc.textContent = 'No per-site permission overrides saved yet.';
+        empty.appendChild(desc);
+        sitePermsEl.appendChild(empty);
+      } else {
+        for (const r of siteRules) {
+          const row = document.createElement('div');
+          row.className = 'setting-row';
+          const info = document.createElement('div');
+          info.className = 'setting-info';
+          const nm = document.createElement('div');
+          nm.className = 'setting-name';
+          nm.textContent = r.origin;
+          const desc = document.createElement('div');
+          desc.className = 'setting-desc';
+          desc.textContent = permLabelMap.get(r.kind) || r.kind;
+          info.appendChild(nm);
+          info.appendChild(desc);
+          const act = document.createElement('div');
+          act.className = 'setting-actions';
+          const sel = document.createElement('select');
+          sel.className = 'policy-select';
+          sel.disabled = isIncog;
+          for (const [val, lbl] of [['allow', 'Allow'], ['block', 'Block']]) {
+            const opt = document.createElement('option');
+            opt.value = val;
+            opt.textContent = lbl;
+            if (r.decision === val) opt.selected = true;
+            sel.appendChild(opt);
+          }
+          sel.addEventListener('change', () => {
+            postIpc({ kind: 'set_site_permission', origin: r.origin, permission_kind: r.kind, decision: sel.value });
+          });
+          const rst = document.createElement('button');
+          rst.type = 'button';
+          rst.className = 'btn btn-subtle';
+          rst.textContent = 'Reset';
+          rst.disabled = isIncog;
+          rst.addEventListener('click', () => {
+            postIpc({ kind: 'set_site_permission', origin: r.origin, permission_kind: r.kind, decision: 'ask' });
+          });
+          act.appendChild(sel);
+          act.appendChild(rst);
+          row.appendChild(info);
+          row.appendChild(act);
+          sitePermsEl.appendChild(row);
+        }
+      }
+    }
+
+    const ytToggle = document.getElementById('yt-nonstop-toggle');
+    if (ytToggle) {
+      ytToggle.checked = state.yt_nonstop_enabled !== false;
+    }
+
+    const tp = document.getElementById('tracking-prevention-select');
+    if (tp && state.tracking_prevention) tp.value = state.tracking_prevention;
+
+    const fp = document.getElementById('fingerprint-protection-select');
+    if (fp && state.fingerprint_protection) fp.value = state.fingerprint_protection;
+
+    const filterStatus = document.getElementById('filter-lists-status');
+    const filterBtn = document.getElementById('btn-refresh-filters');
+    if (filterStatus) {
+      const updating = Boolean(state.filter_lists_updating);
+      const loaded = Boolean(state.filter_lists_loaded);
+      filterStatus.textContent = updating ? 'Updating…' : (loaded ? 'Active' : 'Built-in fallback');
+      filterStatus.classList.toggle('ok', !updating && loaded);
+      if (filterBtn) {
+        filterBtn.disabled = updating;
+        filterBtn.textContent = updating ? 'Updating…' : 'Update now';
+      }
+    }
+
+    const coe = document.getElementById('clear-cookies-on-exit');
+    if (coe) {
+      coe.checked = Boolean(state.clear_cookies_on_exit);
+      coe.disabled = isIncog;
+    }
+    const autoDel = document.getElementById('history-autodelete');
+    if (autoDel && state.history_auto_delete) {
+      autoDel.value = state.history_auto_delete;
+      autoDel.disabled = isIncog;
+    }
+
+    const dirEl = document.getElementById('settings-download-dir');
+    const resetDirBtn = document.getElementById('btn-reset-dl-dir');
+    if (dirEl) {
+      dirEl.textContent = state.download_dir || 'Default (Downloads)';
+      dirEl.title = state.download_dir || 'Default Windows Downloads folder';
+    }
+    if (resetDirBtn) {
+      resetDirBtn.style.display = state.download_dir && !isIncog ? 'inline-flex' : 'none';
+    }
+    document.getElementById('btn-pick-dl-dir').disabled = isIncog;
+
+    const statusEl = document.getElementById('default-browser-status');
+    const defBtn = document.getElementById('btn-set-default-browser');
+    if (statusEl) {
+      const isDef = Boolean(state.is_default_browser);
+      statusEl.textContent = isDef ? 'TPT is your default browser' : 'Not default browser';
+      statusEl.classList.toggle('ok', isDef);
+      if (defBtn) defBtn.textContent = isDef ? 'Manage in Windows' : 'Set as Default';
+    }
+
+    document.getElementById('btn-ext-unpacked').disabled = isIncog;
+    document.getElementById('btn-ext-packed').disabled = isIncog;
+    document.getElementById('btn-ext-refresh').disabled = isIncog;
+
+    const extStatusEl = document.getElementById('extensions-status');
+    if (extStatusEl) {
+      const msg = (!isIncog && state.extension_status) ? String(state.extension_status) : '';
+      extStatusEl.textContent = msg;
+      extStatusEl.classList.toggle('visible', Boolean(msg));
+    }
+    const importBmBtn = document.getElementById('btn-import-bookmarks');
+    const importPwBtn = document.getElementById('btn-import-passwords');
+    const exportPwBtn = document.getElementById('btn-export-passwords');
+    if (importBmBtn) importBmBtn.disabled = isIncog;
+    if (importPwBtn) importPwBtn.disabled = isIncog;
+    if (exportPwBtn) exportPwBtn.disabled = isIncog;
+    const xferMsg = state.data_transfer_status ? String(state.data_transfer_status) : '';
+    for (const statusId of ['data-transfer-status', 'pw-transfer-status']) {
+      const el = document.getElementById(statusId);
+      if (el) {
+        el.textContent = xferMsg;
+        el.classList.toggle('visible', Boolean(xferMsg));
+      }
+    }
+
+    const extListEl = document.getElementById('extensions-list');
+    if (extListEl) {
+      extListEl.textContent = '';
+      const exts = (!isIncog && Array.isArray(state.extensions)) ? state.extensions : [];
+      if (exts.length === 0) {
+        const emptyEl = document.createElement('div');
+        emptyEl.className = 'ext-empty';
+        emptyEl.textContent = isIncog
+          ? 'Extensions are disabled in Incognito windows.'
+          : 'No extensions installed yet.';
+        extListEl.appendChild(emptyEl);
+      } else {
+        for (const ext of exts) {
+          const item = document.createElement('div');
+          item.className = 'ext-item';
+
+          const top = document.createElement('div');
+          top.className = 'ext-item-top';
+
+          const info = document.createElement('div');
+          info.className = 'setting-info';
+
+          const titleRow = document.createElement('div');
+          titleRow.className = 'ext-item-title-row';
+
+          const nameEl = document.createElement('span');
+          nameEl.className = 'ext-name';
+          nameEl.textContent = ext.name || ext.id;
+          titleRow.appendChild(nameEl);
+
+          if (ext.version) {
+            const verEl = document.createElement('span');
+            verEl.className = 'ext-version';
+            verEl.textContent = `v${ext.version}`;
+            titleRow.appendChild(verEl);
+          }
+          info.appendChild(titleRow);
+
+          if (ext.description) {
+            const descEl = document.createElement('div');
+            descEl.className = 'ext-desc';
+            descEl.textContent = ext.description;
+            info.appendChild(descEl);
+          }
+
+          const idEl = document.createElement('div');
+          idEl.className = 'ext-id';
+          idEl.textContent = ext.id;
+          info.appendChild(idEl);
+
+          const actions = document.createElement('div');
+          actions.className = 'ext-actions';
+
+          const toggleLabel = document.createElement('label');
+          toggleLabel.className = 'switch';
+          const toggleInput = document.createElement('input');
+          toggleInput.type = 'checkbox';
+          toggleInput.setAttribute('role', 'switch');
+          toggleInput.setAttribute('aria-label', `Toggle ${ext.name || ext.id}`);
+          toggleInput.checked = Boolean(ext.enabled);
+          toggleInput.addEventListener('change', (e) => {
+            postIpc({ kind: 'set_extension_enabled', id: ext.id, enabled: Boolean(e.target.checked) });
+          });
+          const toggleTrack = document.createElement('span');
+          toggleTrack.className = 'switch-track';
+          toggleLabel.appendChild(toggleInput);
+          toggleLabel.appendChild(toggleTrack);
+          actions.appendChild(toggleLabel);
+
+          if (ext.popup_url) {
+            const popupBtn = document.createElement('button');
+            popupBtn.type = 'button';
+            popupBtn.className = 'btn btn-subtle';
+            popupBtn.textContent = 'Popup';
+            popupBtn.addEventListener('click', () => {
+              postIpc({ kind: 'open_extension_page', url: ext.popup_url });
+            });
+            actions.appendChild(popupBtn);
+          }
+
+          if (ext.options_url) {
+            const optBtn = document.createElement('button');
+            optBtn.type = 'button';
+            optBtn.className = 'btn btn-subtle';
+            optBtn.textContent = 'Options';
+            optBtn.addEventListener('click', () => {
+              postIpc({ kind: 'open_extension_page', url: ext.options_url });
+            });
+            actions.appendChild(optBtn);
+          }
+
+          const removeBtn = document.createElement('button');
+          removeBtn.type = 'button';
+          removeBtn.className = 'btn btn-danger';
+          removeBtn.textContent = 'Remove';
+          removeBtn.addEventListener('click', () => {
+            postIpc({ kind: 'remove_extension', id: ext.id });
+          });
+          actions.appendChild(removeBtn);
+
+          top.appendChild(info);
+          top.appendChild(actions);
+          item.appendChild(top);
+          extListEl.appendChild(item);
+        }
+      }
+    }
+
+    if (state.settings_section && state.settings_section_seq && state.settings_section_seq !== lastSettingsSectionSeq) {
+      const targetMap = {
+        profiles: 'profiles-section',
+        appearance: 'appearance-section',
+        search: 'search-section',
+        tabs: 'tabs-section',
+        privacy: 'privacy-section',
+        passwords: 'passwords-section',
+        vpn: 'vpn-section',
+        downloads: 'downloads-section',
+        extensions: 'extensions-section',
+        shortcuts: 'shortcuts-section',
+      };
+      const targetId = targetMap[state.settings_section];
+      if (targetId) {
+        lastSettingsSectionSeq = state.settings_section_seq;
+        showSettingsPage(targetId);
+      }
+    }
+    const nextFilterSite = state.settings_filter_site || null;
+    if (nextFilterSite && nextFilterSite !== lastSettingsFilterSite) {
+      lastSettingsFilterSite = nextFilterSite;
+      showSettingsPage('privacy-section');
+    } else if (!nextFilterSite) {
+      lastSettingsFilterSite = null;
+    }
+
+    const profilesEl = document.getElementById('profiles-list');
+    const newProfInput = document.getElementById('new-profile-name');
+    const createProfBtn = document.getElementById('btn-create-profile');
+    if (newProfInput) newProfInput.disabled = isIncog;
+    if (createProfBtn) createProfBtn.disabled = isIncog;
+    if (profilesEl && Array.isArray(state.profiles)) {
+      profilesEl.textContent = '';
+      const activeId = state.active_profile ? state.active_profile.id : 'default';
+      for (const prof of state.profiles) {
+        const item = document.createElement('div');
+        item.className = 'ext-item';
+        const top = document.createElement('div');
+        top.className = 'ext-item-top';
+
+        const info = document.createElement('div');
+        info.className = 'setting-info';
+        const titleRow = document.createElement('div');
+        titleRow.className = 'ext-item-title-row';
+
+        const dot = document.createElement('span');
+        dot.style.cssText = 'width:12px;height:12px;border-radius:999px;display:inline-block;flex:none;';
+        dot.style.backgroundColor = /^#[0-9a-fA-F]{6}$/.test(prof.color_hex || '') ? prof.color_hex : '#38bdf8';
+        titleRow.appendChild(dot);
+
+        const nameEl = document.createElement('span');
+        nameEl.className = 'ext-name';
+        nameEl.textContent = prof.name;
+        titleRow.appendChild(nameEl);
+
+        if (prof.id === activeId) {
+          const badge = document.createElement('span');
+          badge.className = 'badge-status ok';
+          badge.textContent = 'Current';
+          titleRow.appendChild(badge);
+        }
+        info.appendChild(titleRow);
+
+        const sub = document.createElement('div');
+        sub.className = 'ext-desc';
+        sub.textContent = prof.google_email
+          ? `Google: ${prof.google_email}${prof.google_name ? ' (' + prof.google_name + ')' : ''}`
+          : 'Not signed in to Google';
+        info.appendChild(sub);
+
+        const actions = document.createElement('div');
+        actions.className = 'ext-actions';
+
+        if (!isIncog) {
+          if (prof.id !== activeId) {
+            const openBtn = document.createElement('button');
+            openBtn.type = 'button';
+            openBtn.className = 'btn';
+            openBtn.textContent = 'Switch';
+            openBtn.addEventListener('click', () => postIpc({ kind: 'switch_profile', id: prof.id }));
+            actions.appendChild(openBtn);
+          }
+
+          const gBtn = document.createElement('button');
+          gBtn.type = 'button';
+          gBtn.className = 'btn btn-subtle';
+          gBtn.textContent = prof.google_email ? 'Unlink Google' : 'Sign in with Google';
+          gBtn.addEventListener('click', () => {
+            postIpc({
+              kind: prof.google_email ? 'unlink_profile_google' : 'sign_in_profile_google',
+              id: prof.id,
+            });
+          });
+          actions.appendChild(gBtn);
+
+          const renBtn = document.createElement('button');
+          renBtn.type = 'button';
+          renBtn.className = 'btn btn-subtle';
+          renBtn.textContent = 'Rename';
+          renBtn.addEventListener('click', () => {
+            const next = window.prompt('Profile name:', prof.name);
+            if (next && next.trim()) {
+              postIpc({ kind: 'rename_profile', id: prof.id, name: next.trim() });
+            }
+          });
+          actions.appendChild(renBtn);
+
+          if (prof.id !== 'default') {
+            const delBtn = document.createElement('button');
+            delBtn.type = 'button';
+            delBtn.className = 'btn btn-danger';
+            delBtn.textContent = 'Delete';
+            delBtn.addEventListener('click', () => postIpc({ kind: 'delete_profile', id: prof.id }));
+            actions.appendChild(delBtn);
+          }
+        }
+
+        top.appendChild(info);
+        top.appendChild(actions);
+        item.appendChild(top);
+        profilesEl.appendChild(item);
+      }
+    }
+
+    const vpn = state.vpn || {};
+    const vpnToggle = document.getElementById('vpn-enabled-toggle');
+    const quickBtn = document.getElementById('btn-vpn-quick-connect');
+    const ksToggle = document.getElementById('vpn-kill-switch-toggle');
+    const nsSel = document.getElementById('vpn-netshield-select');
+    const nsCounters = document.getElementById('vpn-netshield-counters');
+    const mhToggle = document.getElementById('vpn-multihop-toggle');
+    const entrySel = document.getElementById('vpn-entry-server-select');
+    const protoSel = document.getElementById('vpn-protocol-select');
+    const portOvInp = document.getElementById('vpn-port-override-input');
+    const portApplyBtn = document.getElementById('btn-vpn-apply-port');
+    const optBtn = document.getElementById('btn-vpn-optimize');
+    const autoOptToggle = document.getElementById('vpn-auto-optimize-toggle');
+    const routeTelEl = document.getElementById('vpn-route-telemetry');
+    const dohSel = document.getElementById('vpn-doh-select');
+    const dohCustomInp = document.getElementById('vpn-doh-custom-url');
+    const dohSaveBtn = document.getElementById('btn-vpn-save-doh');
+    const vpnBadge = document.getElementById('vpn-status-badge');
+    const vpnDesc = document.getElementById('vpn-telemetry-desc');
+    const bypassInp = document.getElementById('vpn-bypass-input');
+    const bypassSaveBtn = document.getElementById('btn-vpn-save-bypass');
+    const discoverBtn = document.getElementById('btn-vpn-discover');
+    const importInp = document.getElementById('vpn-import-input');
+    const importBtn = document.getElementById('btn-vpn-import');
+    const srvListEl = document.getElementById('vpn-servers-list');
+    const servers = Array.isArray(vpn.servers) ? vpn.servers : [];
+    const getMetric = (s, key) => (
+      s && s[key] !== undefined && s[key] !== null
+        ? s[key]
+        : (vpn.server_metrics && vpn.server_metrics[s.id] ? vpn.server_metrics[s.id][key] : undefined)
+    );
+
+    if (vpnToggle) vpnToggle.checked = Boolean(vpn.enabled);
+    if (ksToggle) ksToggle.checked = vpn.kill_switch !== false;
+    if (nsSel && vpn.netshield && Array.from(nsSel.options).some((o) => o.value === vpn.netshield)) {
+      nsSel.value = vpn.netshield;
+    }
+    if (nsCounters) {
+      const adsB = Number.isFinite(Number(vpn.netshield_ads_blocked)) ? Number(vpn.netshield_ads_blocked) : 0;
+      const trkB = Number.isFinite(Number(vpn.netshield_trackers_blocked)) ? Number(vpn.netshield_trackers_blocked) : 0;
+      const malB = Number.isFinite(Number(vpn.netshield_malware_blocked)) ? Number(vpn.netshield_malware_blocked) : 0;
+      nsCounters.textContent = `Block ads, trackers, and malware inside the VPN proxy. Ads: ${adsB} · Trackers: ${trkB} · Malware: ${malB}`;
+    }
+    if (mhToggle) mhToggle.checked = Boolean(vpn.multihop_enabled);
+    if (entrySel && document.activeElement !== entrySel) {
+      const entryCandidates = servers.filter((s) => s && s.id !== vpn.active_server_id && s.protocol !== 'direct_doh');
+      entrySel.textContent = '';
+      const autoOpt = document.createElement('option');
+      autoOpt.value = '';
+      autoOpt.textContent = 'Auto (Best Entry)';
+      entrySel.appendChild(autoOpt);
+      for (const s of entryCandidates) {
+        const o = document.createElement('option');
+        o.value = s.id;
+        const cc = getMetric(s, 'country_code') || s.country || '';
+        o.textContent = cc ? `[${cc}] ${s.name}` : (s.name || s.id);
+        entrySel.appendChild(o);
+      }
+      const targetEntry = vpn.entry_server_id || '';
+      entrySel.value = Array.from(entrySel.options).some((o) => o.value === targetEntry) ? targetEntry : '';
+    }
+    const activeSrv = servers.find((s) => s && s.id === vpn.active_server_id);
+    const activeProto = vpn.protocol_override || (activeSrv && activeSrv.protocol) || 'auto';
+    if (protoSel && document.activeElement !== protoSel && Array.from(protoSel.options).some((o) => o.value === activeProto)) {
+      protoSel.value = activeProto;
+    }
+    syncedVpnPortOverride = typeof vpn.port_override === 'number' && Number.isFinite(vpn.port_override)
+      ? vpn.port_override
+      : null;
+    if (portOvInp && document.activeElement !== portOvInp) {
+      portOvInp.value = syncedVpnPortOverride !== null ? String(syncedVpnPortOverride) : '';
+    }
+    if (autoOptToggle) autoOptToggle.checked = vpn.auto_optimize_route !== false;
+    if (routeTelEl) {
+      const rt = vpn.route_telemetry || {};
+      const routeLbl = rt.active_route_label ? String(rt.active_route_label) : 'Auto';
+      const optLat = typeof rt.optimized_latency_ms === 'number' && Number.isFinite(rt.optimized_latency_ms)
+        ? `${rt.optimized_latency_ms} ms`
+        : '—';
+      const directLat = typeof rt.direct_latency_ms === 'number' && Number.isFinite(rt.direct_latency_ms)
+        ? `${rt.direct_latency_ms} ms`
+        : '—';
+      const jitter = typeof rt.jitter_ms === 'number' && Number.isFinite(rt.jitter_ms)
+        ? `${rt.jitter_ms} ms`
+        : '—';
+      const saved = typeof rt.saved_ms === 'number' && Number.isFinite(rt.saved_ms)
+        ? `${rt.saved_ms} ms`
+        : '—';
+      const probed = Number.isFinite(Number(rt.candidates_probed)) ? Number(rt.candidates_probed) : 0;
+      routeTelEl.textContent = `Route: ${routeLbl} · Ping: ${optLat} · Direct: ${directLat} · Jitter: ${jitter} · Saved: ${saved} · Probed: ${probed}`;
+    }
+    const editingDoh = Boolean(
+      (dohSel && document.activeElement === dohSel)
+      || (dohCustomInp && document.activeElement === dohCustomInp)
+      || (dohSaveBtn && document.activeElement === dohSaveBtn)
+      || (dohSel && dohSel.value === 'custom' && dohCustomDraftDirty)
+    );
+    if (dohSel && vpn.doh_provider && !editingDoh) {
+      const normalizedDoh = vpn.doh_provider === 'ad_guard' ? 'adguard' : String(vpn.doh_provider);
+      if (Array.from(dohSel.options).some((o) => o.value === normalizedDoh)) {
+        dohSel.value = normalizedDoh;
+      }
+      syncCustomDohVisibility(dohSel.value);
+    }
+    if (dohCustomInp && document.activeElement !== dohCustomInp && !dohCustomDraftDirty) {
+      dohCustomInp.value = typeof vpn.doh_custom_url === 'string' ? vpn.doh_custom_url : '';
+    }
+    if (bypassInp && document.activeElement !== bypassInp && Array.isArray(vpn.bypass_domains)) {
+      bypassInp.value = vpn.bypass_domains.join(', ');
+    }
+    if (vpnBadge) {
+      const hasErr = Boolean(vpn.enabled && vpn.last_error);
+      const isDirect = Boolean(vpn.fallback_active || vpn.active_server_id === 'direct-doh');
+      const isFallbackErr = hasErr && Boolean(vpn.fallback_active);
+      const hasLat = typeof vpn.latency_ms === 'number' && Number.isFinite(vpn.latency_ms);
+      vpnBadge.textContent = isFallbackErr
+        ? 'Fallback (DoH)'
+        : (hasErr
+          ? 'Blocked'
+          : (vpn.enabled
+            ? (isDirect
+              ? (hasLat ? `Protected (DoH) · ${vpn.latency_ms} ms` : 'Protected (DoH)')
+              : (hasLat ? `Protected · ${vpn.latency_ms} ms` : 'Protected'))
+            : 'Disconnected'));
+      vpnBadge.classList.toggle('ok', Boolean(vpn.enabled && !hasErr));
+      vpnBadge.classList.toggle('doh', Boolean(vpn.enabled && (isFallbackErr || (!hasErr && isDirect))));
+      vpnBadge.classList.toggle('error', Boolean(hasErr && !isFallbackErr));
+    }
+    if (vpnDesc) {
+      const fmt = (n) => {
+        const b = Number(n) || 0;
+        if (b >= 1048576) return `${(b / 1048576).toFixed(1)} MB`;
+        if (b >= 1024) return `${(b / 1024).toFixed(1)} KB`;
+        return `${b} B`;
+      };
+      if (vpn.enabled && vpn.last_error && vpn.fallback_active) {
+        vpnDesc.textContent = `Fell back to Direct DoH: ${vpn.last_error}`;
+      } else if (vpn.enabled && vpn.last_error) {
+        vpnDesc.textContent = `Kill Switch blocked ${vpn.blocked_conns || 0} connection(s): ${vpn.last_error}`;
+      } else if (vpn.last_error) {
+        vpnDesc.textContent = `Last error: ${vpn.last_error} · Traffic: ↑ ${fmt(vpn.tx_bytes)} / ↓ ${fmt(vpn.rx_bytes)} · WebRTC non-proxied UDP disabled.`;
+      } else {
+        vpnDesc.textContent = `Traffic: ↑ ${fmt(vpn.tx_bytes)} / ↓ ${fmt(vpn.rx_bytes)} · Blocked: ${vpn.blocked_conns || 0} · WebRTC non-proxied UDP disabled.`;
+      }
+    }
+
+    const persistentVpnIds = [
+      'vpn-enabled-toggle',
+      'btn-vpn-quick-connect',
+      'vpn-kill-switch-toggle',
+      'vpn-netshield-select',
+      'vpn-multihop-toggle',
+      'vpn-entry-server-select',
+      'vpn-protocol-select',
+      'vpn-port-override-input',
+      'btn-vpn-apply-port',
+      'btn-vpn-optimize',
+      'vpn-auto-optimize-toggle',
+      'vpn-doh-select',
+      'vpn-doh-custom-url',
+      'btn-vpn-save-doh',
+      'vpn-bypass-input',
+      'btn-vpn-save-bypass',
+      'vpn-srv-name',
+      'vpn-srv-country',
+      'vpn-srv-proto',
+      'vpn-srv-host',
+      'vpn-srv-port',
+      'vpn-srv-user',
+      'vpn-srv-pass',
+      'btn-vpn-add-server',
+      'btn-vpn-sync-regions',
+      'btn-vpn-discover',
+      'vpn-import-input',
+      'btn-vpn-import',
+    ];
+    for (const cid of persistentVpnIds) {
+      const el = document.getElementById(cid);
+      if (el) el.disabled = isIncog;
+    }
+
+    const syncBtn = document.getElementById('btn-vpn-sync-regions');
+    if (syncBtn && syncBtn.textContent === 'Syncing...') {
+      syncBtn.textContent = 'Sync Multi-Region';
+    }
+    const onlineServers = servers.filter((s) => getMetric(s, 'reachable') !== false || s.id === vpn.active_server_id);
+    const filteredServers = onlineServers;
+    if (srvListEl) {
+      srvListEl.textContent = '';
+      for (const s of filteredServers) {
+        const item = document.createElement('div');
+        item.className = s.id === vpn.active_server_id ? 'ext-item vpn-active' : 'ext-item';
+        const top = document.createElement('div');
+        top.className = 'ext-item-top';
+
+        const info = document.createElement('div');
+        info.className = 'setting-info';
+        const titleRow = document.createElement('div');
+        titleRow.className = 'ext-item-title-row';
+
+        const cc = getMetric(s, 'country_code') || s.country || 'VPN';
+        titleRow.appendChild(createCountryFlagSvg(cc));
+        const nameEl = document.createElement('span');
+        nameEl.className = 'ext-name';
+        nameEl.textContent = `[${cc}] ${s.name}`;
+        titleRow.appendChild(nameEl);
+
+        if (s.id === vpn.active_server_id) {
+          const badge = document.createElement('span');
+          badge.className = 'badge-status ok';
+          badge.textContent = 'Selected';
+          titleRow.appendChild(badge);
+        }
+        if (getMetric(s, 'secure_core_entry')) {
+          const scBadge = document.createElement('span');
+          scBadge.className = 'ext-version';
+          scBadge.textContent = 'Secure Core';
+          titleRow.appendChild(scBadge);
+        }
+        if (getMetric(s, 'discovered')) {
+          const discBadge = document.createElement('span');
+          discBadge.className = 'ext-version';
+          discBadge.textContent = 'Discovered';
+          titleRow.appendChild(discBadge);
+        }
+        info.appendChild(titleRow);
+
+        const city = getMetric(s, 'city') || '';
+        const rawLoad = getMetric(s, 'load_pct');
+        const loadStr = typeof rawLoad === 'number' && Number.isFinite(rawLoad) ? `Load ${rawLoad}%` : 'Load 0%';
+        const rawPing = getMetric(s, 'latency_ms');
+        const reachable = getMetric(s, 'reachable');
+        const pingStr = typeof rawPing === 'number' && Number.isFinite(rawPing)
+          ? `${rawPing} ms`
+          : (reachable === false ? 'Offline' : '—');
+        const sub = document.createElement('div');
+        sub.className = 'ext-desc';
+        const metaParts = [
+          city,
+          loadStr,
+          pingStr,
+          String(s.protocol || 'socks5').toUpperCase(),
+          `${s.host}:${s.port}${s.username ? ` · auth (${s.username})` : ''}`,
+        ].filter(Boolean);
+        sub.textContent = metaParts.join(' · ');
+        info.appendChild(sub);
+
+        const actions = document.createElement('div');
+        actions.className = 'ext-actions';
+        if (s.id !== vpn.active_server_id) {
+          const selBtn = document.createElement('button');
+          selBtn.type = 'button';
+          selBtn.className = 'btn';
+          selBtn.textContent = 'Use';
+          selBtn.disabled = isIncog;
+          selBtn.addEventListener('click', () => postIpc({ kind: 'select_vpn_server', id: s.id }));
+          actions.appendChild(selBtn);
+        }
+        if (!s.builtin) {
+          const delBtn = document.createElement('button');
+          delBtn.type = 'button';
+          delBtn.className = 'btn btn-danger';
+          delBtn.textContent = 'Remove';
+          delBtn.disabled = isIncog;
+          delBtn.addEventListener('click', () => postIpc({ kind: 'remove_vpn_server', id: s.id }));
+          actions.appendChild(delBtn);
+        }
+
+        top.appendChild(info);
+        top.appendChild(actions);
+        item.appendChild(top);
+        srvListEl.appendChild(item);
+      }
+    }
+
+    const shortcutsEl = document.getElementById('shortcuts-list');
+    const resetShortcutsBtn = document.getElementById('btn-reset-shortcuts');
+    if (resetShortcutsBtn) resetShortcutsBtn.disabled = isIncog;
+    if (shortcutsEl && Array.isArray(state.shortcuts)) {
+      shortcutsEl.textContent = '';
+      const q = (searchInput && searchInput.value ? searchInput.value : '').trim().toLowerCase();
+      for (const sc of state.shortcuts) {
+        const row = document.createElement('div');
+        row.className = 'shortcut-item';
+        if (q && !`${sc.label} ${sc.combo}`.toLowerCase().includes(q)) {
+          row.classList.add('search-hidden');
+        }
+        const labelSpan = document.createElement('span');
+        labelSpan.textContent = sc.label;
+        const actions = document.createElement('div');
+        actions.className = 'shortcut-item-actions';
+        const keyBtn = document.createElement('button');
+        keyBtn.type = 'button';
+        keyBtn.className = 'shortcut-key-btn' + (recordingShortcutAction === sc.action ? ' recording' : '');
+        keyBtn.textContent = recordingShortcutAction === sc.action ? 'Press keys…' : sc.combo;
+        keyBtn.disabled = isIncog;
+        keyBtn.addEventListener('click', () => {
+          recordingShortcutAction = sc.action;
+          keyBtn.classList.add('recording');
+          keyBtn.textContent = 'Press keys…';
+        });
+        actions.appendChild(keyBtn);
+        if (sc.customized && !isIncog) {
+          const rst = document.createElement('button');
+          rst.type = 'button';
+          rst.className = 'shortcut-reset-btn';
+          rst.title = `Reset to ${sc.default_combo}`;
+          rst.textContent = '↺';
+          rst.addEventListener('click', () => {
+            postIpc({ kind: 'set_shortcut_override', action: sc.action, combo: null });
+          });
+          actions.appendChild(rst);
+        }
+        row.appendChild(labelSpan);
+        row.appendChild(actions);
+        shortcutsEl.appendChild(row);
+      }
+    }
+    if (searchInput && searchInput.value.trim()) {
+      applySettingsSearchFilter();
+    }
   };
 
   window.addEventListener('DOMContentLoaded', () => {

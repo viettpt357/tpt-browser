@@ -15,6 +15,30 @@ pub enum HistoryTraversalDirection {
 }
 
 #[derive(Debug, Clone)]
+struct LastAutoNav {
+    from_url: String,
+    to_url: String,
+    prev_back_len: usize,
+    prev_back_floor: usize,
+    prev_forward_stack: Vec<String>,
+}
+
+use serde::{Deserialize, Serialize};
+
+pub const TAB_GROUP_COLORS: &[&str] = &[
+    "blue", "green", "amber", "red", "purple", "pink", "teal", "gray",
+];
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TabGroup {
+    pub id: u64,
+    pub name: String,
+    pub color: String,
+    #[serde(default)]
+    pub collapsed: bool,
+}
+
+#[derive(Debug, Clone)]
 pub struct TabInfo {
     pub id: u64,
     pub title: String,
@@ -25,6 +49,10 @@ pub struct TabInfo {
     pub zoom_factor: f64,
     pub favicon_data_url: Option<String>,
     pub blocked_count: u64,
+    pub audible: bool,
+    pub muted: bool,
+    pub volume: u8,
+    pub group_id: Option<u64>,
     pub last_active: Instant,
     pub back_stack: Vec<String>,
     pub forward_stack: Vec<String>,
@@ -32,6 +60,7 @@ pub struct TabInfo {
     pub webview_can_go_forward: bool,
     pub webview_back_floor: usize,
     pub history_traversal: Option<(HistoryTraversalDirection, Instant)>,
+    last_auto_nav: Option<LastAutoNav>,
 }
 
 impl TabInfo {
@@ -91,13 +120,23 @@ pub struct CloseOutcome {
     pub woke_active_from_hibernation: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClosedTab {
+    pub title: String,
+    pub url: String,
+    #[serde(default)]
+    pub favicon_data_url: Option<String>,
+}
+
 const MAX_CLOSED_TABS: usize = 25;
 
 pub struct TabStateMachine {
     tabs: Vec<TabInfo>,
-    closed_tabs: Vec<String>,
+    groups: Vec<TabGroup>,
+    closed_tabs: Vec<ClosedTab>,
     active_tab_id: u64,
     next_id: u64,
+    next_group_id: u64,
     total_session_blocked: u64,
 }
 
@@ -111,13 +150,56 @@ impl TabStateMachine {
     pub fn new() -> Self {
         let mut sm = Self {
             tabs: Vec::new(),
+            groups: Vec::new(),
             closed_tabs: Vec::new(),
             active_tab_id: 0,
             next_id: 1,
+            next_group_id: 1,
             total_session_blocked: 0,
         };
         sm.new_tab(NEWTAB_URL);
         sm
+    }
+
+    pub fn from_transferred_tab(mut tab: TabInfo) -> Self {
+        tab.id = 1;
+        tab.hibernated = false;
+        tab.group_id = None;
+        tab.last_active = Instant::now();
+        Self {
+            tabs: vec![tab],
+            groups: Vec::new(),
+            closed_tabs: Vec::new(),
+            active_tab_id: 1,
+            next_id: 2,
+            next_group_id: 1,
+            total_session_blocked: 0,
+        }
+    }
+
+    pub fn insert_transferred_tab(&mut self, mut tab: TabInfo) -> u64 {
+        let now = Instant::now();
+        if let Some(prev) = self.get_tab_mut(self.active_tab_id) {
+            prev.last_active = now;
+        }
+        let id = self.next_id;
+        self.next_id += 1;
+        tab.id = id;
+        tab.hibernated = false;
+        tab.group_id = None;
+        tab.last_active = now;
+        if tab.pinned {
+            let pinned_end = self.pinned_count();
+            self.tabs.insert(pinned_end, tab);
+        } else {
+            self.tabs.push(tab);
+        }
+        self.active_tab_id = id;
+        id
+    }
+
+    pub fn pinned_count(&self) -> usize {
+        self.tabs.iter().take_while(|t| t.pinned).count()
     }
 
     pub fn tabs(&self) -> &[TabInfo] {
@@ -174,7 +256,7 @@ impl TabStateMachine {
             .map(str::to_string)
             .unwrap_or_else(|| TabInfo::default_title_for_url(&clean_url));
 
-        self.tabs.push(TabInfo {
+        let tab = TabInfo {
             id,
             title: resolved_title,
             url: clean_url.clone(),
@@ -184,6 +266,10 @@ impl TabStateMachine {
             zoom_factor: 1.0,
             favicon_data_url: None,
             blocked_count: 0,
+            audible: false,
+            muted: false,
+            volume: 100,
+            group_id: None,
             last_active: now,
             back_stack: Vec::new(),
             forward_stack: Vec::new(),
@@ -191,7 +277,14 @@ impl TabStateMachine {
             webview_can_go_forward: false,
             webview_back_floor: 0,
             history_traversal: None,
-        });
+            last_auto_nav: None,
+        };
+        if pinned {
+            let pinned_end = self.pinned_count();
+            self.tabs.insert(pinned_end, tab);
+        } else {
+            self.tabs.push(tab);
+        }
         if make_active || self.active_tab_id == 0 {
             self.active_tab_id = id;
         }
@@ -214,7 +307,11 @@ impl TabStateMachine {
         make_active: bool,
     ) -> u64 {
         let hibernated = !make_active && !pinned && !is_internal_url(url);
-        self.push_tab(url, Some(title), make_active, hibernated, pinned)
+        let id = self.push_tab(url, Some(title), make_active, hibernated, pinned);
+        if !make_active {
+            self.set_loading(id, false);
+        }
+        id
     }
 
     pub fn activate_tab(&mut self, id: u64) -> Option<ActivateOutcome> {
@@ -286,7 +383,7 @@ impl TabStateMachine {
             .enumerate()
             .filter(|(i, t)| *i != idx && t.pinned)
             .map(|(i, _)| i + if i < idx { 1 } else { 0 })
-            .last()
+            .next_back()
             .unwrap_or(0);
         let tab = self.tabs.remove(idx);
         let insert_idx = if new_pinned {
@@ -366,7 +463,11 @@ impl TabStateMachine {
                     active_closed = true;
                 }
                 if !is_internal_url(&tab.url) {
-                    self.closed_tabs.push(tab.url);
+                    self.closed_tabs.push(ClosedTab {
+                        title: tab.title,
+                        url: tab.url,
+                        favicon_data_url: tab.favicon_data_url,
+                    });
                 }
             } else {
                 retained.push(tab);
@@ -377,6 +478,11 @@ impl TabStateMachine {
             self.closed_tabs.drain(..excess);
         }
         self.tabs = retained;
+        self.prune_empty_groups();
+        if self.tabs.is_empty() {
+            self.active_tab_id = 0;
+            return;
+        }
         if active_closed || !self.tabs.iter().any(|t| t.id == self.active_tab_id) {
             if self.tabs.iter().any(|t| t.id == fallback_active_id) {
                 self.activate_tab(fallback_active_id);
@@ -401,7 +507,7 @@ impl TabStateMachine {
         before != after
     }
 
-    /// Reorders `tab_id` to `to_index` (clamped to `0..self.tabs.len()`).
+    /// Reorders `tab_id` to `to_index` within its pinned/unpinned partition.
     pub fn move_tab(&mut self, tab_id: u64, to_index: usize) -> bool {
         let Some(from_index) = self.tabs.iter().position(|t| t.id == tab_id) else {
             return false;
@@ -409,7 +515,12 @@ impl TabStateMachine {
         if self.tabs.len() <= 1 {
             return false;
         }
-        let target = to_index.min(self.tabs.len() - 1);
+        let pinned_count = self.tabs.iter().filter(|t| t.pinned).count();
+        let target = if self.tabs[from_index].pinned {
+            to_index.min(pinned_count.saturating_sub(1))
+        } else {
+            to_index.clamp(pinned_count, self.tabs.len() - 1)
+        };
         if from_index == target {
             return false;
         }
@@ -430,6 +541,7 @@ impl TabStateMachine {
         }
         tab.hibernated = true;
         tab.loading = false;
+        tab.audible = false;
         true
     }
 
@@ -440,6 +552,7 @@ impl TabStateMachine {
             if tab.id != active_id && !tab.pinned && !tab.hibernated {
                 tab.hibernated = true;
                 tab.loading = false;
+                tab.audible = false;
                 hibernated_ids.push(tab.id);
             }
         }
@@ -472,6 +585,7 @@ impl TabStateMachine {
             {
                 tab.hibernated = true;
                 tab.loading = false;
+                tab.audible = false;
                 hibernated_ids.push(tab.id);
             }
         }
@@ -503,6 +617,7 @@ impl TabStateMachine {
             if to_hibernate.contains(&tab.id) {
                 tab.hibernated = true;
                 tab.loading = false;
+                tab.audible = false;
                 hibernated.push(tab.id);
             }
         }
@@ -512,8 +627,13 @@ impl TabStateMachine {
     pub fn close_tab(&mut self, id: u64) -> Option<CloseOutcome> {
         let idx = self.tabs.iter().position(|t| t.id == id)?;
         let removed = self.tabs.remove(idx);
+        self.prune_empty_groups();
         if !is_internal_url(&removed.url) {
-            self.closed_tabs.push(removed.url);
+            self.closed_tabs.push(ClosedTab {
+                title: removed.title,
+                url: removed.url,
+                favicon_data_url: removed.favicon_data_url,
+            });
             if self.closed_tabs.len() > MAX_CLOSED_TABS {
                 let excess = self.closed_tabs.len() - MAX_CLOSED_TABS;
                 self.closed_tabs.drain(..excess);
@@ -522,6 +642,7 @@ impl TabStateMachine {
 
         if self.tabs.is_empty() {
             self.active_tab_id = 0;
+            self.prune_empty_groups();
             return Some(CloseOutcome {
                 closed_id: id,
                 new_active_id: 0,
@@ -547,8 +668,46 @@ impl TabStateMachine {
         })
     }
 
+    /// Removes a tab to move it to a new window without recording it in `closed_tabs`.
+    /// Returns `None` if it is the last remaining tab.
+    pub fn detach_tab(&mut self, id: u64) -> Option<(TabInfo, CloseOutcome)> {
+        if self.tabs.len() <= 1 {
+            return None;
+        }
+        let idx = self.tabs.iter().position(|t| t.id == id)?;
+        let removed = self.tabs.remove(idx);
+        self.prune_empty_groups();
+
+        let mut woke = false;
+        if self.active_tab_id == id {
+            let fallback_idx = idx.min(self.tabs.len() - 1);
+            let next_id = self.tabs[fallback_idx].id;
+            if let Some(outcome) = self.activate_tab(next_id) {
+                woke = outcome.woke_from_hibernation;
+            }
+        }
+
+        Some((
+            removed,
+            CloseOutcome {
+                closed_id: id,
+                new_active_id: self.active_tab_id,
+                closed_last_tab: false,
+                woke_active_from_hibernation: woke,
+            },
+        ))
+    }
+
     pub fn pop_recently_closed_tab(&mut self) -> Option<String> {
-        self.closed_tabs.pop()
+        self.closed_tabs.pop().map(|c| c.url)
+    }
+
+    pub fn recently_closed_tabs(&self) -> &[ClosedTab] {
+        &self.closed_tabs
+    }
+
+    pub fn has_recently_closed_tabs(&self) -> bool {
+        !self.closed_tabs.is_empty()
     }
 
     pub fn set_loading(&mut self, id: u64, loading: bool) -> bool {
@@ -586,6 +745,169 @@ impl TabStateMachine {
         Some(1.0)
     }
 
+    pub fn set_zoom(&mut self, id: u64, factor: f64) -> Option<f64> {
+        if !factor.is_finite() {
+            return None;
+        }
+        let rounded = (factor.clamp(0.25, 5.0) * 100.0).round() / 100.0;
+        let tab = self.get_tab_mut(id)?;
+        if (tab.zoom_factor - rounded).abs() <= 0.004 {
+            return None;
+        }
+        tab.zoom_factor = rounded;
+        Some(rounded)
+    }
+
+    pub fn set_audio_state(&mut self, id: u64, audible: Option<bool>, muted: Option<bool>) -> bool {
+        let Some(tab) = self.get_tab_mut(id) else {
+            return false;
+        };
+        let mut changed = false;
+        if let Some(a) = audible {
+            if tab.audible != a {
+                tab.audible = a;
+                changed = true;
+            }
+        }
+        if let Some(m) = muted {
+            if tab.muted != m {
+                tab.muted = m;
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    pub fn toggle_mute(&mut self, id: u64) -> Option<bool> {
+        let tab = self.get_tab_mut(id)?;
+        tab.muted = !tab.muted;
+        Some(tab.muted)
+    }
+
+    pub fn set_volume(&mut self, id: u64, volume: u8) -> Option<u8> {
+        let tab = self.get_tab_mut(id)?;
+        let clamped = volume.min(200);
+        tab.volume = clamped;
+        Some(clamped)
+    }
+
+    pub fn groups(&self) -> &[TabGroup] {
+        &self.groups
+    }
+
+    fn normalize_group_color(color: Option<&str>, fallback_idx: u64) -> String {
+        if let Some(c) = color.map(str::trim).filter(|c| !c.is_empty()) {
+            let lower = c.to_ascii_lowercase();
+            if TAB_GROUP_COLORS.contains(&lower.as_str()) {
+                return lower;
+            }
+        }
+        TAB_GROUP_COLORS[(fallback_idx as usize) % TAB_GROUP_COLORS.len()].to_string()
+    }
+
+    pub fn create_group_for_tab(
+        &mut self,
+        tab_id: u64,
+        name: Option<String>,
+        color: Option<String>,
+    ) -> Option<u64> {
+        self.get_tab(tab_id)?;
+        let gid = self.next_group_id;
+        self.next_group_id += 1;
+        let resolved_name = name
+            .map(|s| {
+                s.chars()
+                    .filter(|c| !c.is_control())
+                    .collect::<String>()
+                    .trim()
+                    .chars()
+                    .take(32)
+                    .collect::<String>()
+            })
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| format!("Group {gid}"));
+        let resolved_color = Self::normalize_group_color(color.as_deref(), gid - 1);
+        self.groups.push(TabGroup {
+            id: gid,
+            name: resolved_name,
+            color: resolved_color,
+            collapsed: false,
+        });
+        if let Some(tab) = self.get_tab_mut(tab_id) {
+            tab.group_id = Some(gid);
+        }
+        self.prune_empty_groups();
+        Some(gid)
+    }
+
+    pub fn set_tab_group(&mut self, tab_id: u64, group_id: Option<u64>) -> bool {
+        if let Some(gid) = group_id {
+            if !self.groups.iter().any(|g| g.id == gid) {
+                return false;
+            }
+        }
+        let Some(tab) = self.get_tab_mut(tab_id) else {
+            return false;
+        };
+        if tab.group_id == group_id {
+            return false;
+        }
+        tab.group_id = group_id;
+        self.prune_empty_groups();
+        true
+    }
+
+    pub fn toggle_group_collapsed(&mut self, group_id: u64) -> Option<bool> {
+        let grp = self.groups.iter_mut().find(|g| g.id == group_id)?;
+        grp.collapsed = !grp.collapsed;
+        Some(grp.collapsed)
+    }
+
+    pub fn update_group(&mut self, group_id: u64, name: String, color: String) -> bool {
+        let Some(grp) = self.groups.iter_mut().find(|g| g.id == group_id) else {
+            return false;
+        };
+        let clean_name: String = name
+            .chars()
+            .filter(|c| !c.is_control())
+            .collect::<String>()
+            .trim()
+            .chars()
+            .take(32)
+            .collect();
+        if !clean_name.is_empty() {
+            grp.name = clean_name;
+        }
+        grp.color = Self::normalize_group_color(Some(&color), group_id);
+        true
+    }
+
+    pub fn ungroup(&mut self, group_id: u64) -> bool {
+        let before = self.groups.len();
+        self.groups.retain(|g| g.id != group_id);
+        if self.groups.len() == before {
+            return false;
+        }
+        for tab in &mut self.tabs {
+            if tab.group_id == Some(group_id) {
+                tab.group_id = None;
+            }
+        }
+        true
+    }
+
+    pub fn prune_empty_groups(&mut self) {
+        let used: HashSet<u64> = self.tabs.iter().filter_map(|t| t.group_id).collect();
+        self.groups.retain(|g| used.contains(&g.id));
+    }
+
+    pub fn restore_groups(&mut self, groups: Vec<TabGroup>) {
+        self.groups = groups;
+        let max_id = self.groups.iter().map(|g| g.id).max().unwrap_or(0);
+        self.next_group_id = self.next_group_id.max(max_id.saturating_add(1));
+        self.prune_empty_groups();
+    }
+
     pub fn update_tab_meta(&mut self, id: u64, title: Option<String>, url: Option<String>) {
         let Some(tab) = self.get_tab_mut(id) else {
             return;
@@ -599,6 +921,7 @@ impl TabStateMachine {
                 tab.url = trimmed;
                 if is_internal_url(&tab.url) {
                     tab.loading = false;
+                    tab.audible = false;
                     tab.favicon_data_url = None;
                 }
                 if title.as_ref().map(|t| t.trim().is_empty()).unwrap_or(true) {
@@ -633,7 +956,83 @@ impl TabStateMachine {
             tab.webview_can_go_back = false;
             tab.webview_can_go_forward = false;
             tab.webview_back_floor = tab.back_stack.len();
+            tab.last_auto_nav = None;
         }
+    }
+
+    pub fn reconcile_native_back_forward(
+        &mut self,
+        id: u64,
+        raw_url: &str,
+        cleaned_url: Option<&str>,
+    ) {
+        let Some(tab) = self.get_tab_mut(id) else {
+            return;
+        };
+        if tab
+            .history_traversal
+            .is_some_and(|(_, deadline)| Instant::now() <= deadline)
+        {
+            return;
+        }
+        let raw_trimmed: String = raw_url.trim().chars().take(4096).collect();
+        let clean_trimmed: Option<String> =
+            cleaned_url.map(|u| u.trim().chars().take(4096).collect());
+        let matches_target = |candidate: &str| {
+            candidate == raw_trimmed
+                || clean_trimmed.as_deref().is_some_and(|c| candidate == c)
+        };
+
+        let infer_dir = |tab: &TabInfo| {
+            let top_is_back = tab.back_stack.last().is_some_and(|u| matches_target(u));
+            let top_is_fwd = tab.forward_stack.last().is_some_and(|u| matches_target(u));
+            if (top_is_fwd && !top_is_back)
+                || (!top_is_back
+                    && ((tab.forward_stack.iter().any(|u| matches_target(u))
+                        && !tab.back_stack.iter().any(|u| matches_target(u)))
+                        || (tab.webview_can_go_forward && !tab.webview_can_go_back)))
+            {
+                HistoryTraversalDirection::Forward
+            } else {
+                HistoryTraversalDirection::Back
+            }
+        };
+
+        if let Some(last) = tab.last_auto_nav.as_ref().filter(|last| {
+            matches_target(&last.to_url) && matches_target(&tab.url)
+        }) {
+            let last = last.clone();
+            tab.last_auto_nav = None;
+            tab.back_stack.truncate(last.prev_back_len);
+            tab.webview_back_floor = last.prev_back_floor;
+            tab.forward_stack = last.prev_forward_stack;
+
+            let dir = infer_dir(tab);
+            match dir {
+                HistoryTraversalDirection::Back => {
+                    push_bounded_history_url(&mut tab.forward_stack, last.from_url);
+                    if tab.back_stack.last().is_some_and(|u| matches_target(u))
+                        || tab.back_stack.len() > tab.webview_back_floor
+                    {
+                        tab.back_stack.pop();
+                        if tab.webview_back_floor > tab.back_stack.len() {
+                            tab.webview_back_floor = tab.back_stack.len();
+                        }
+                    }
+                }
+                HistoryTraversalDirection::Forward => {
+                    push_tab_back_entry(tab, last.from_url);
+                    if tab.forward_stack.last().is_some_and(|u| matches_target(u)) {
+                        tab.forward_stack.pop();
+                    }
+                }
+            }
+            tab.history_traversal = Some((dir, Instant::now() + HISTORY_TRAVERSAL_WINDOW));
+            return;
+        }
+
+        let dir = infer_dir(tab);
+        tab.history_traversal = Some((dir, Instant::now() + HISTORY_TRAVERSAL_WINDOW));
     }
 
     pub fn set_webview_history_state(
@@ -674,11 +1073,19 @@ impl TabStateMachine {
 
         match active_dir {
             None => {
+                tab.last_auto_nav = Some(LastAutoNav {
+                    from_url: old_url.clone(),
+                    to_url: trimmed.clone(),
+                    prev_back_len: tab.back_stack.len(),
+                    prev_back_floor: tab.webview_back_floor,
+                    prev_forward_stack: tab.forward_stack.clone(),
+                });
                 push_tab_back_entry(tab, old_url);
                 tab.forward_stack.clear();
                 tab.history_traversal = None;
             }
             Some(HistoryTraversalDirection::Back) => {
+                tab.last_auto_nav = None;
                 push_bounded_history_url(&mut tab.forward_stack, old_url);
                 if tab.back_stack.last().is_some_and(|top| top == &trimmed)
                     || tab.back_stack.len() > tab.webview_back_floor
@@ -690,6 +1097,7 @@ impl TabStateMachine {
                 }
             }
             Some(HistoryTraversalDirection::Forward) => {
+                tab.last_auto_nav = None;
                 push_tab_back_entry(tab, old_url);
                 if tab.forward_stack.last().is_some_and(|top| top == &trimmed) {
                     tab.forward_stack.pop();
@@ -704,6 +1112,7 @@ impl TabStateMachine {
     pub fn pop_back_fallback(&mut self, id: u64) -> Option<String> {
         let tab = self.get_tab_mut(id)?;
         let target = tab.back_stack.pop()?;
+        tab.last_auto_nav = None;
         let current = tab.url.clone();
         push_bounded_history_url(&mut tab.forward_stack, current);
         tab.history_traversal = Some((
@@ -720,6 +1129,7 @@ impl TabStateMachine {
     pub fn pop_forward_fallback(&mut self, id: u64) -> Option<String> {
         let tab = self.get_tab_mut(id)?;
         let target = tab.forward_stack.pop()?;
+        tab.last_auto_nav = None;
         let current = tab.url.clone();
         push_tab_back_entry(tab, current);
         tab.history_traversal = Some((
@@ -880,6 +1290,51 @@ mod tests {
     }
 
     #[test]
+    fn test_move_tab_clamps_to_pinned_partition_and_duplicate_pinned() {
+        let mut sm = TabStateMachine::new();
+        let p1 = sm.active_tab_id();
+        assert_eq!(sm.toggle_pin(p1), Some(true));
+        let u1 = sm.new_tab("https://one.example/");
+
+        // Single pinned tab cannot move into unpinned partition.
+        assert!(!sm.move_tab(p1, 1));
+        assert_eq!(
+            sm.tabs().iter().map(|t| t.id).collect::<Vec<_>>(),
+            vec![p1, u1]
+        );
+
+        let p2 = sm.new_tab("https://two.example/");
+        assert_eq!(sm.toggle_pin(p2), Some(true));
+        let u2 = sm.new_tab("https://three.example/");
+        assert_eq!(
+            sm.tabs().iter().map(|t| t.id).collect::<Vec<_>>(),
+            vec![p1, p2, u1, u2]
+        );
+
+        // Moving pinned tab beyond pinned range clamps to index 1.
+        assert!(sm.move_tab(p1, 3));
+        assert_eq!(
+            sm.tabs().iter().map(|t| t.id).collect::<Vec<_>>(),
+            vec![p2, p1, u1, u2]
+        );
+
+        // Moving unpinned tab to 0 clamps to pinned_count (2).
+        assert!(sm.move_tab(u2, 0));
+        assert_eq!(
+            sm.tabs().iter().map(|t| t.id).collect::<Vec<_>>(),
+            vec![p2, p1, u2, u1]
+        );
+
+        // Duplicating a pinned tab places the unpinned duplicate at pinned_count (2).
+        let dup = sm.duplicate_tab(p2).unwrap();
+        assert!(!sm.get_tab(dup).unwrap().pinned);
+        assert_eq!(
+            sm.tabs().iter().map(|t| t.id).collect::<Vec<_>>(),
+            vec![p2, p1, dup, u2, u1]
+        );
+    }
+
+    #[test]
     fn test_closed_tab_recovery_zoom_and_loading_state() {
         let mut sm = TabStateMachine::new();
         let t1 = sm.active_tab_id();
@@ -924,6 +1379,7 @@ mod tests {
         assert!(tab.pinned);
         assert_eq!(tab.title, "Rust");
         assert!(!tab.hibernated); // pinned tabs stay non-hibernated
+        assert!(!tab.loading);
 
         let r2 = sm.new_restored_tab("https://docs.rs/", "", false, false);
         assert!(sm.get_tab(r2).unwrap().hibernated);
@@ -1060,5 +1516,251 @@ mod tests {
         let closed_other = sm.close_other_tabs(dup);
         assert_eq!(closed_other, vec![t2]);
         assert_eq!(sm.tabs().len(), 1);
+    }
+
+    #[test]
+    fn test_tab_audio_and_mute_state_transitions() {
+        let mut sm = TabStateMachine::new();
+        let t1 = sm.active_tab_id();
+        let t2 = sm.new_background_tab("https://music.example/");
+        assert!(!sm.get_tab(t2).unwrap().audible);
+        assert!(!sm.get_tab(t2).unwrap().muted);
+
+        assert!(sm.set_audio_state(t2, Some(true), None));
+        assert!(!sm.set_audio_state(t2, Some(true), None));
+        assert!(sm.get_tab(t2).unwrap().audible);
+
+        assert_eq!(sm.toggle_mute(t2), Some(true));
+        assert!(sm.get_tab(t2).unwrap().muted);
+
+        assert!(sm.hibernate_tab(t2));
+        let hib_tab = sm.get_tab(t2).unwrap();
+        assert!(!hib_tab.audible);
+        assert!(hib_tab.muted);
+
+        sm.update_tab_meta(t1, None, Some("https://video.example/".to_string()));
+        assert!(sm.set_audio_state(t1, Some(true), Some(true)));
+        sm.update_tab_meta(t1, None, Some(NEWTAB_URL.to_string()));
+        let nav_tab = sm.get_tab(t1).unwrap();
+        assert!(!nav_tab.audible);
+        assert!(nav_tab.muted);
+    }
+
+    #[test]
+    fn test_tab_volume_defaults_clamps_and_persists() {
+        let mut sm = TabStateMachine::new();
+        let t1 = sm.active_tab_id();
+        let t2 = sm.new_background_tab("https://video.example/");
+        assert_eq!(sm.get_tab(t1).unwrap().volume, 100);
+        assert_eq!(sm.get_tab(t2).unwrap().volume, 100);
+
+        assert_eq!(sm.set_volume(t2, 250), Some(200));
+        assert_eq!(sm.set_volume(t2, 150), Some(150));
+        assert_eq!(sm.get_tab(t2).unwrap().volume, 150);
+        assert_eq!(sm.set_volume(t2, 42), Some(42));
+        assert_eq!(sm.get_tab(t2).unwrap().volume, 42);
+        assert_eq!(sm.set_volume(999_999, 50), None);
+
+        sm.navigate_to_url(t2, "https://other.example/");
+        assert_eq!(sm.get_tab(t2).unwrap().volume, 42);
+
+        let (detached_tab, _) = sm.detach_tab(t2).expect("detach");
+        assert_eq!(detached_tab.volume, 42);
+    }
+
+    #[test]
+    fn test_tab_groups_crud_collapse_and_prune() {
+        let mut sm = TabStateMachine::new();
+        let t1 = sm.active_tab_id();
+        let t2 = sm.new_tab("https://example.org/");
+        let gid = sm
+            .create_group_for_tab(t1, Some("Work".to_string()), Some("teal".to_string()))
+            .expect("create group");
+        assert_eq!(sm.groups().len(), 1);
+        assert_eq!(sm.groups()[0].name, "Work");
+        assert_eq!(sm.groups()[0].color, "teal");
+        assert_eq!(sm.get_tab(t1).unwrap().group_id, Some(gid));
+
+        assert!(sm.set_tab_group(t2, Some(gid)));
+        assert_eq!(sm.get_tab(t2).unwrap().group_id, Some(gid));
+        assert_eq!(sm.toggle_group_collapsed(gid), Some(true));
+        assert!(sm.update_group(gid, "Docs".to_string(), "purple".to_string()));
+        assert_eq!(sm.groups()[0].name, "Docs");
+        assert_eq!(sm.groups()[0].color, "purple");
+
+        assert!(sm.set_tab_group(t1, None));
+        assert_eq!(sm.groups().len(), 1);
+        assert!(sm.close_tab(t2).is_some());
+        assert!(sm.groups().is_empty(), "empty group must be pruned");
+    }
+
+    #[test]
+    fn test_set_zoom_clamps_rounds_and_dedups() {
+        let mut sm = TabStateMachine::new();
+        let tab_id = sm.active_tab_id();
+
+        assert_eq!(sm.set_zoom(tab_id, f64::NAN), None);
+        assert_eq!(sm.set_zoom(tab_id, f64::INFINITY), None);
+        assert_eq!(sm.set_zoom(tab_id, 1.001), None);
+        assert_eq!(sm.set_zoom(tab_id, 1.254), Some(1.25));
+        assert_eq!(sm.set_zoom(tab_id, 1.252), None);
+        assert_eq!(sm.set_zoom(tab_id, 0.1), Some(0.25));
+        assert_eq!(sm.set_zoom(tab_id, 9.0), Some(5.0));
+    }
+
+    #[test]
+    fn test_reconcile_native_back_forward_handles_before_and_after_navigate() {
+        // Case A: wry's TabUrlChanged triggers navigate_to_url before NativeBackForwardStarting
+        let mut sm = TabStateMachine::new();
+        let tab_id = sm.active_tab_id();
+        sm.navigate_to_url(tab_id, "https://one.example/");
+        sm.navigate_to_url(tab_id, "https://two.example/");
+        sm.set_webview_history_state(tab_id, true, false);
+
+        sm.navigate_to_url(tab_id, "https://one.example/");
+        sm.reconcile_native_back_forward(tab_id, "https://one.example/", None);
+        let tab = sm.get_tab(tab_id).unwrap();
+        assert_eq!(tab.url, "https://one.example/");
+        assert_eq!(tab.forward_stack, vec!["https://two.example/"]);
+        assert_eq!(tab.back_stack, vec!["velo://newtab"]);
+
+        // Now swipe forward after navigate_to_url already fired
+        sm.clear_history_traversal(tab_id);
+        sm.set_webview_history_state(tab_id, true, true);
+        sm.navigate_to_url(tab_id, "https://two.example/");
+        sm.reconcile_native_back_forward(tab_id, "https://two.example/", None);
+        let tab = sm.get_tab(tab_id).unwrap();
+        assert_eq!(tab.url, "https://two.example/");
+        assert!(tab.forward_stack.is_empty());
+        assert_eq!(tab.back_stack, vec!["velo://newtab", "https://one.example/"]);
+
+        // Case B: NativeBackForwardStarting arrives before TabUrlChanged
+        let mut sm_b = TabStateMachine::new();
+        let tab_b = sm_b.active_tab_id();
+        sm_b.navigate_to_url(tab_b, "https://a.example/");
+        sm_b.navigate_to_url(tab_b, "https://b.example/");
+        sm_b.set_webview_history_state(tab_b, true, false);
+
+        sm_b.reconcile_native_back_forward(
+            tab_b,
+            "https://a.example/?utm_source=test",
+            Some("https://a.example/"),
+        );
+        sm_b.navigate_to_url(tab_b, "https://a.example/");
+        let tab = sm_b.get_tab(tab_b).unwrap();
+        assert_eq!(tab.forward_stack, vec!["https://b.example/"]);
+        assert_eq!(tab.back_stack, vec!["velo://newtab"]);
+    }
+
+    #[test]
+    fn test_detach_tab_removes_without_closed_history_and_guards_last_tab() {
+        let mut sm = TabStateMachine::new();
+        let t1 = sm.active_tab_id();
+        let t2 = sm.new_tab("https://example.com/two");
+        let (detached, outcome) = sm.detach_tab(t2).expect("detaching 2nd tab should succeed");
+        assert_eq!(detached.url, "https://example.com/two");
+        assert_eq!(outcome.new_active_id, t1);
+        assert!(!outcome.closed_last_tab);
+        assert!(sm.pop_recently_closed_tab().is_none());
+        assert!(sm.detach_tab(t1).is_none());
+    }
+
+    #[test]
+    fn test_transfer_tab_preserves_metadata_and_assigns_fresh_id() {
+        let mut src = TabStateMachine::new();
+        let t2 = src.new_tab("https://example.com/live");
+        src.navigate_to_url(t2, "https://example.com/live/sub");
+        src.update_tab_meta(t2, Some("Live Page".to_string()), None);
+        src.set_favicon(t2, Some("data:image/png;base64,AAA".to_string()));
+        src.set_audio_state(t2, Some(true), Some(true));
+        src.set_zoom(t2, 1.25);
+        src.record_blocked(t2, 7);
+
+        let (detached, _) = src.detach_tab(t2).expect("detach should succeed");
+
+        let detached_sm = TabStateMachine::from_transferred_tab(detached.clone());
+        assert_eq!(detached_sm.tabs().len(), 1);
+        let dtab = detached_sm.active_tab().unwrap();
+        assert_eq!(dtab.id, 1);
+        assert_eq!(dtab.title, "Live Page");
+        assert_eq!(dtab.url, "https://example.com/live/sub");
+        assert_eq!(
+            dtab.favicon_data_url.as_deref(),
+            Some("data:image/png;base64,AAA")
+        );
+        assert!(dtab.audible);
+        assert!(dtab.muted);
+        assert!((dtab.zoom_factor - 1.25).abs() < f64::EPSILON);
+        assert_eq!(dtab.blocked_count, 7);
+        assert_eq!(dtab.back_stack, vec!["https://example.com/live"]);
+
+        let mut target = TabStateMachine::new();
+        let p = target.new_tab("https://pinned.example/");
+        target.toggle_pin(p);
+        let merged_id = target.insert_transferred_tab(detached);
+        assert_eq!(target.active_tab_id(), merged_id);
+        let mtab = target.get_tab(merged_id).unwrap();
+        assert_eq!(mtab.url, "https://example.com/live/sub");
+        assert_eq!(mtab.blocked_count, 7);
+    }
+
+    #[test]
+    fn test_close_batch_tabs_preserves_surviving_groups_and_prunes_empty_groups() {
+        let mut sm = TabStateMachine::new();
+        let t1 = sm.active_tab_id();
+        let t2 = sm.new_tab("https://two.example/");
+        let t3 = sm.new_tab("https://three.example/");
+
+        let g_keep = sm
+            .create_group_for_tab(t1, Some("Keep\r\n".to_string()), Some("blue".to_string()))
+            .unwrap();
+        let g_drop = sm
+            .create_group_for_tab(t3, Some("Drop".to_string()), Some("red".to_string()))
+            .unwrap();
+        assert_eq!(sm.groups().len(), 2);
+        assert_eq!(sm.groups()[0].name, "Keep");
+
+        // Closing tabs to right of t2 removes t3 (and its now-empty group), while keeping g_keep on t1.
+        let closed_right = sm.close_tabs_to_right(t2);
+        assert_eq!(closed_right, vec![t3]);
+        assert_eq!(sm.groups().len(), 1);
+        assert_eq!(sm.groups()[0].id, g_keep);
+        assert!(!sm.groups().iter().any(|g| g.id == g_drop));
+
+        // Closing other tabs while keeping t1 must preserve g_keep.
+        let closed_other = sm.close_other_tabs(t1);
+        assert_eq!(closed_other, vec![t2]);
+        assert_eq!(sm.groups().len(), 1);
+        assert_eq!(sm.groups()[0].id, g_keep);
+        assert_eq!(sm.get_tab(t1).unwrap().group_id, Some(g_keep));
+    }
+
+    #[test]
+    fn test_push_tab_restored_pinned_maintains_pinned_left_partition() {
+        let mut sm = TabStateMachine::new();
+        let unpinned_first = sm.active_tab_id();
+        let unpinned_second = sm.new_tab("https://unpinned.example/");
+        let pinned_a = sm.new_restored_tab("https://pinned-a.example/", "Pinned A", true, false);
+        let pinned_b = sm.new_restored_tab("https://pinned-b.example/", "Pinned B", true, true);
+
+        let ordered: Vec<(u64, bool)> = sm.tabs().iter().map(|t| (t.id, t.pinned)).collect();
+        assert_eq!(
+            ordered,
+            vec![
+                (pinned_a, true),
+                (pinned_b, true),
+                (unpinned_first, false),
+                (unpinned_second, false),
+            ]
+        );
+        assert_eq!(sm.pinned_count(), 2);
+
+        // Moving an unpinned tab to index 0 must clamp to pinned_count (2).
+        assert!(sm.move_tab(unpinned_second, 0));
+        let after_move: Vec<u64> = sm.tabs().iter().map(|t| t.id).collect();
+        assert_eq!(
+            after_move,
+            vec![pinned_a, pinned_b, unpinned_second, unpinned_first]
+        );
     }
 }

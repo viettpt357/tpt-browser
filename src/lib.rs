@@ -1,9 +1,11 @@
 pub mod adblock;
+pub mod extensions;
 pub mod ipc;
+pub mod omnibox;
 pub mod privacy;
 pub mod shortcuts;
 pub mod storage;
 pub mod tab_manager;
 pub mod ui;
 pub mod url_cleaner;
-pub mod visual_search;
+pub mod vpn;

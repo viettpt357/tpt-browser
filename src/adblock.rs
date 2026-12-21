@@ -1,6 +1,25 @@
 use std::collections::HashSet;
+use std::net::IpAddr;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, AtomicU8, Ordering};
+use std::sync::{Arc, RwLock};
+use std::time::{Duration, SystemTime};
 
 use crate::url_cleaner::extract_host;
+use crate::vpn::{NetShieldCategory, NetShieldChecker, NetShieldMode};
+
+pub const FILTER_LIST_URLS: &[&str] = &[
+    "https://easylist.to/easylist/easylist.txt",
+    "https://easylist.to/easylist/easyprivacy.txt",
+    "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/filters.txt",
+    "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/quick-fixes.txt",
+    "https://raw.githubusercontent.com/abpvn/abpvn/master/filter/abpvn_ublock.txt",
+];
+const FILTER_CACHE_FILENAME: &str = "engine_v2.dat";
+const FILTER_REFRESH_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
+const MAX_FILTER_CACHE_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_FILTER_DOWNLOAD_BYTES: usize = 32 * 1024 * 1024;
+static CACHE_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 pub const BLOCKED_DOMAINS: &[&str] = &[
     // Ad networks & exchanges
@@ -517,6 +536,8 @@ pub const BLOCKED_DOMAINS: &[&str] = &[
     "threatmetrix.com",
     "bluecava.com",
     "iovation.com",
+    "probe.1ms.dog",
+    "probe.dog.1msapp.com",
     // Social trackers & notifications
     "ads.linkedin.com",
     "tr.snapchat.com",
@@ -555,13 +576,10 @@ pub const BLOCKED_SUBDOMAIN_LABELS: &[&str] = &[
 pub const BLOCKED_URL_PATTERNS: &[&str] = &[
     "/pagead/",
     "/api/stats/ads",
-    "/api/stats/atr",
     "/api/stats/qoe?adformat=",
-    "/ptracking",
     "/get_midroll_info",
     "/youtubei/v1/player/ad_break",
     "/youtubei/v1/ads/",
-    "/youtubei/v1/log_event",
     "/ads/ga-audiences",
     "/fbevents.js",
     "/gtm.js",
@@ -727,9 +745,377 @@ pub const BLOCKED_THIRD_PARTY_PATTERNS: &[&str] = &[
     "/popup?",
 ];
 
+pub const MALWARE_DOMAINS: &[&str] = &[
+    // Cryptojacking & browser-mining scripts
+    "coinhive.com",
+    "coin-hive.com",
+    "authedmine.com",
+    "crypto-loot.com",
+    "cryptoloot.pro",
+    "jsecoin.com",
+    "minero.cc",
+    "webminepool.com",
+    "ppoi.org",
+    "coinimp.com",
+    "monerominer.rocks",
+    "coinerra.com",
+    "browsermine.com",
+    "mineralt.io",
+    "coinblind.com",
+    "webmine.cz",
+    "crypto-webminer.com",
+    "minemytraffic.com",
+    "cryptonoter.com",
+    "gridcash.net",
+    "ad-miner.com",
+    "minecrunch.co",
+    "cloudcoins.co",
+    "inwemo.com",
+    "ledhenone.com",
+    "sparechange.io",
+    "veritrol.com",
+    "wmcdp.io",
+    // Known malware, ransomware, dropper & exploit domains
+    "reasedoper.pw",
+    "mataharirama.xyz",
+    "listat.biz",
+    "lmodr.biz",
+    "jyhfuqoh.info",
+    "mutuza.win",
+    "nafdev.com",
+    "cookiescript.info",
+    "cookiescriptcdn.com",
+    "dridex.net",
+    "emotet.org",
+    "magecart.io",
+    "malware.wicar.org",
+];
+
+pub const TRACKER_DOMAINS: &[&str] = &[
+    "bat.bing.com",
+    "analytics.yahoo.com",
+    "histats.com",
+    "voluum.com",
+    "voluumtrk.com",
+    "google-analytics.com",
+    "googletagmanager.com",
+    "googletagservices.com",
+    "hotjar.com",
+    "hotjar.io",
+    "mixpanel.com",
+    "mxpnl.com",
+    "segment.io",
+    "segment.com",
+    "clarity.ms",
+    "fullstory.com",
+    "amplitude.com",
+    "connect.facebook.net",
+    "pixel.facebook.com",
+    "analytics.tiktok.com",
+    "scorecardresearch.com",
+    "quantserve.com",
+    "quantcount.com",
+    "nr-data.net",
+    "newrelic.com",
+    "mouseflow.com",
+    "luckyorange.com",
+    "crazyegg.com",
+    "heapanalytics.com",
+    "chartbeat.com",
+    "chartbeat.net",
+    "kissmetrics.com",
+    "matomo.cloud",
+    "hs-analytics.net",
+    "hs-scripts.com",
+    "hsforms.com",
+    "bugsnag.com",
+    "browser.sentry-cdn.com",
+    "omtrdc.net",
+    "2o7.net",
+    "demdex.net",
+    "pardot.com",
+    "bluekai.com",
+    "krxd.net",
+    "rlcdn.com",
+    "agkn.com",
+    "exelator.com",
+    "eyeota.net",
+    "mathtag.com",
+    "turn.com",
+    "bidr.io",
+    "adsymptotic.com",
+    "crwdcntrl.net",
+    "lotame.com",
+    "tapad.com",
+    "skimlinks.com",
+    "skimresources.com",
+    "viglink.com",
+    "datadoghq-browser-agent.com",
+    "logrocket.com",
+    "lr-ingest.io",
+    "pendo.io",
+    "optimizely.com",
+    "vwo.com",
+    "visualwebsiteoptimizer.com",
+    "abtasty.com",
+    "adjust.com",
+    "appsflyer.com",
+    "kochava.com",
+    "singular.net",
+    "tenjin.io",
+    "mc.yandex.ru",
+    "hm.baidu.com",
+    "6sense.com",
+    "ab180.co",
+    "airbridge.io",
+    "albacross.com",
+    "analytics.google.com",
+    "app-measurement.com",
+    "firebaselogging.googleapis.com",
+    "firebaselogging-pa.googleapis.com",
+    "attributionapp.com",
+    "bkrtx.com",
+    "braze.com",
+    "api.branch.io",
+    "api2.branch.io",
+    "cdn.branch.io",
+    "browsee.io",
+    "c3tag.com",
+    "cquotient.com",
+    "clearbit.com",
+    "clearbitjs.com",
+    "clickagy.com",
+    "clickcease.com",
+    "clicktale.net",
+    "clicky.com",
+    "getclicky.com",
+    "cnzz.com",
+    "comscore.com",
+    "voicefive.com",
+    "connexity.net",
+    "contentsquare.net",
+    "contentsquare.com",
+    "conviva.com",
+    "count.ly",
+    "cxense.com",
+    "browser-intake-datadoghq.com",
+    "browser-intake-datadoghq.eu",
+    "browser-intake-us3-datadoghq.com",
+    "browser-intake-us5-datadoghq.com",
+    "decibelinsight.net",
+    "demandbase.com",
+    "dyntrk.com",
+    "ensighten.com",
+    "eulerian.net",
+    "evergage.com",
+    "extreme-dm.com",
+    "usefathom.com",
+    "flurry.com",
+    "freshmarketer.com",
+    "gemius.pl",
+    "getrockerbox.com",
+    "rockerbox.com",
+    "glassboxdigital.io",
+    "gostats.com",
+    "heap.io",
+    "track.hubspot.com",
+    "id5-sync.com",
+    "indicative.com",
+    "infinity-tracking.com",
+    "inspectlet.com",
+    "instana.io",
+    "iteratively.com",
+    "jitsu.com",
+    "keen.io",
+    "static-tracking.klaviyo.com",
+    "a.klaviyo.com",
+    "leadforensics.com",
+    "leadfeeder.com",
+    "liadm.com",
+    "tr.line.me",
+    "linksynergy.com",
+    "localytics.com",
+    "loggly.com",
+    "logentries.com",
+    "logrocket.io",
+    "lytics.io",
+    "marketo.net",
+    "marketo.com",
+    "matheranalytics.com",
+    "matomo.org",
+    "medallia.com",
+    "ml314.com",
+    "moengage.com",
+    "monsido.com",
+    "mparticle.com",
+    "rudderlabs.com",
+    "rudderstack.com",
+    "mxptint.net",
+    "narrative.io",
+    "navegg.com",
+    "netmng.com",
+    "netratings.com",
+    "nexac.com",
+    "omappapi.com",
+    "optinmonster.com",
+    "oribi.io",
+    "parsely.com",
+    "piwik.pro",
+    "posthog.com",
+    "pippio.com",
+    "prfct.co",
+    "ptengine.com",
+    "siteintercept.qualtrics.com",
+    "q.quora.com",
+    "raygun.io",
+    "alb.reddit.com",
+    "events.reddit.com",
+    "events.redditmedia.com",
+    "mousestats.com",
+    "richrelevance.com",
+    "rollbar.com",
+    "sail-horizon.com",
+    "sail-personalize.com",
+    "scarabresearch.com",
+    "sc-analytics.appspot.com",
+    "semasio.net",
+    "sift.com",
+    "siftscience.com",
+    "siteimproveanalytics.com",
+    "siteimproveanalytics.io",
+    "smartlook.com",
+    "snowplowanalytics.com",
+    "socdm.com",
+    "events.split.io",
+    "statcounter.com",
+    "stats.wp.com",
+    "pixel.wp.com",
+    "sumo.com",
+    "sumome.com",
+    "survicate.com",
+    "tealiumiq.com",
+    "tiqcdn.com",
+    "analytics-sg.tiktok.com",
+    "business-api.tiktok.com",
+    "mon.tiktokv.com",
+    "log.byteoversea.com",
+    "mon-va.byteoversea.com",
+    "trackcmp.net",
+    "trackjs.com",
+    "treasuredata.com",
+    "truconversion.com",
+    "tvsquared.com",
+    "tynt.com",
+    "userleap.com",
+    "usermaven.com",
+    "userpilot.io",
+    "userreplay.net",
+    "userzoom.com",
+    "usabilla.com",
+    "webtrends.com",
+    "webtrekk.net",
+    "woopra.com",
+    "wt-safetag.com",
+    "xiti.com",
+    "an.yandex.ru",
+    "bs.yandex.ru",
+    "metrika.yandex.ru",
+    "yottaa.net",
+    "ws.zoominfo.com",
+    "ct.pinterest.com",
+    "trk.pinterest.com",
+    "log.pinterest.com",
+    "analytics.pinterest.com",
+    "snap.licdn.com",
+    "an.facebook.com",
+    "udc.yahoo.com",
+    "log.fc.yahoo.com",
+    "comet.yahoo.com",
+    "fpjs.io",
+    "fpjscdn.net",
+    "fingerprintjs.com",
+    "openfpcdn.io",
+    "online-metrix.net",
+    "threatmetrix.com",
+    "bluecava.com",
+    "iovation.com",
+    "probe.1ms.dog",
+    "probe.dog.1msapp.com",
+    "tr.snapchat.com",
+    "analytics.twitter.com",
+    "onesignal.com",
+];
+
 pub struct ShieldEngine {
     domain_set: HashSet<&'static str>,
+    malware_domain_set: HashSet<&'static str>,
+    tracker_domain_set: HashSet<&'static str>,
     patterns: Vec<&'static str>,
+    engine: RwLock<Option<Arc<adblock::Engine>>>,
+    refreshing: AtomicBool,
+    netshield_mode: AtomicU8,
+    proxy_port: AtomicU16,
+    netshield_ads_blocked: AtomicU64,
+    netshield_trackers_blocked: AtomicU64,
+    netshield_malware_blocked: AtomicU64,
+}
+
+fn netshield_mode_to_u8(mode: NetShieldMode) -> u8 {
+    match mode {
+        NetShieldMode::Off => 0,
+        NetShieldMode::MalwareOnly => 1,
+        NetShieldMode::AdsTrackersMalware => 2,
+    }
+}
+
+fn netshield_mode_from_u8(val: u8) -> NetShieldMode {
+    match val {
+        1 => NetShieldMode::MalwareOnly,
+        2 => NetShieldMode::AdsTrackersMalware,
+        _ => NetShieldMode::Off,
+    }
+}
+
+fn normalize_netshield_host(host: &str) -> String {
+    let trimmed = host.trim().trim_end_matches('.');
+    let without_port = if let Some(rest) = trimmed.strip_prefix('[') {
+        if let Some((inner, after)) = rest.split_once(']') {
+            if after.is_empty()
+                || after
+                    .strip_prefix(':')
+                    .is_some_and(|p| p.bytes().all(|b| b.is_ascii_digit()))
+            {
+                inner
+            } else {
+                trimmed
+            }
+        } else {
+            trimmed
+        }
+    } else if let Some((h, port)) = trimmed.split_once(':') {
+        if !h.contains(':') && !port.contains(':') && port.bytes().all(|b| b.is_ascii_digit()) {
+            h
+        } else {
+            trimmed
+        }
+    } else {
+        trimmed
+    };
+    without_port
+        .trim_matches(['[', ']'])
+        .trim_end_matches('.')
+        .to_ascii_lowercase()
+}
+
+fn is_loopback_netshield_host(clean_lower: &str) -> bool {
+    clean_lower == "localhost"
+        || clean_lower.ends_with(".localhost")
+        || clean_lower.parse::<IpAddr>().is_ok_and(|ip| match ip {
+            IpAddr::V4(v4) => v4.is_loopback(),
+            IpAddr::V6(v6) => {
+                v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
+            }
+        })
 }
 
 fn contains_ascii_ignore_case(haystack: &str, needle: &str) -> bool {
@@ -753,17 +1139,291 @@ fn extract_path_and_query(raw_url: &str) -> &str {
     }
 }
 
+struct RefreshResetGuard<'a> {
+    refreshing: &'a AtomicBool,
+    on_updated: Option<Box<dyn Fn() + Send + 'static>>,
+}
+
+impl Drop for RefreshResetGuard<'_> {
+    fn drop(&mut self) {
+        self.refreshing.store(false, Ordering::SeqCst);
+        if let Some(cb) = self.on_updated.take() {
+            cb();
+        }
+    }
+}
+
 impl ShieldEngine {
     pub fn new() -> Self {
         Self {
             domain_set: BLOCKED_DOMAINS.iter().copied().collect(),
+            malware_domain_set: MALWARE_DOMAINS.iter().copied().collect(),
+            tracker_domain_set: TRACKER_DOMAINS.iter().copied().collect(),
             patterns: BLOCKED_URL_PATTERNS.to_vec(),
+            engine: RwLock::new(None),
+            refreshing: AtomicBool::new(false),
+            netshield_mode: AtomicU8::new(netshield_mode_to_u8(NetShieldMode::Off)),
+            proxy_port: AtomicU16::new(0),
+            netshield_ads_blocked: AtomicU64::new(0),
+            netshield_trackers_blocked: AtomicU64::new(0),
+            netshield_malware_blocked: AtomicU64::new(0),
         }
+    }
+
+    pub fn set_netshield_mode(&self, mode: NetShieldMode) {
+        self.netshield_mode
+            .store(netshield_mode_to_u8(mode), Ordering::Relaxed);
+    }
+
+    pub fn netshield_mode(&self) -> NetShieldMode {
+        netshield_mode_from_u8(self.netshield_mode.load(Ordering::Relaxed))
+    }
+
+    pub fn set_proxy_port(&self, port: Option<u16>) {
+        self.proxy_port.store(port.unwrap_or(0), Ordering::Relaxed);
+    }
+
+    pub fn proxy_port(&self) -> Option<u16> {
+        let port = self.proxy_port.load(Ordering::Relaxed);
+        (port != 0).then_some(port)
+    }
+
+    pub fn record_netshield_block(&self, category: NetShieldCategory) {
+        match category {
+            NetShieldCategory::Ad => {
+                self.netshield_ads_blocked.fetch_add(1, Ordering::Relaxed);
+            }
+            NetShieldCategory::Tracker => {
+                self.netshield_trackers_blocked
+                    .fetch_add(1, Ordering::Relaxed);
+            }
+            NetShieldCategory::Malware => {
+                self.netshield_malware_blocked
+                    .fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+
+    pub fn netshield_counts(&self) -> (u64, u64, u64) {
+        (
+            self.netshield_ads_blocked.load(Ordering::Relaxed),
+            self.netshield_trackers_blocked.load(Ordering::Relaxed),
+            self.netshield_malware_blocked.load(Ordering::Relaxed),
+        )
+    }
+
+    pub fn netshield_checker(self: &Arc<Self>) -> NetShieldChecker {
+        let shield = Arc::clone(self);
+        Arc::new(move |host| shield.classify_netshield_host(host, NetShieldMode::AdsTrackersMalware))
+    }
+
+    pub fn status_flags(&self) -> (bool, bool) {
+        let loaded = self.engine.read().ok().is_some_and(|g| g.is_some());
+        let updating = self.refreshing.load(Ordering::Relaxed);
+        (loaded, updating)
+    }
+
+    fn compile_filter_lists(lists: &[String]) -> Option<adblock::Engine> {
+        let mut filter_set = adblock::FilterSet::new(false);
+        let mut added_any = false;
+        for text in lists {
+            if !text.trim().is_empty() {
+                filter_set.add_filter_list(text.clone(), adblock::lists::ParseOptions::default());
+                added_any = true;
+            }
+        }
+        added_any.then(|| adblock::Engine::new_with_filter_set(filter_set))
+    }
+
+    pub fn load_from_filter_lists_text(&self, lists: &[&str]) -> bool {
+        let owned: Vec<String> = lists.iter().map(|s| (*s).to_string()).collect();
+        let Some(eng) = Self::compile_filter_lists(&owned) else {
+            return false;
+        };
+        if let Ok(mut guard) = self.engine.write() {
+            *guard = Some(Arc::new(eng));
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn load_cached_engine(&self, filters_dir: &Path) -> bool {
+        let path = filters_dir.join(FILTER_CACHE_FILENAME);
+        let Ok(meta) = std::fs::metadata(&path) else {
+            return false;
+        };
+        if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_FILTER_CACHE_BYTES {
+            return false;
+        }
+        let Ok(bytes) = std::fs::read(&path) else {
+            return false;
+        };
+        let mut eng = adblock::Engine::default();
+        if eng.deserialize(&bytes).is_err() {
+            return false;
+        }
+        if let Ok(mut guard) = self.engine.write() {
+            *guard = Some(Arc::new(eng));
+            true
+        } else {
+            false
+        }
+    }
+
+    fn cache_is_fresh(filters_dir: &Path) -> bool {
+        let path = filters_dir.join(FILTER_CACHE_FILENAME);
+        std::fs::metadata(path)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|mtime| SystemTime::now().duration_since(mtime).ok())
+            .is_some_and(|age| age < FILTER_REFRESH_INTERVAL)
+    }
+
+    fn build_curl_args(url: &str, proxy_port: Option<u16>) -> Vec<String> {
+        let mut args = vec![
+            "--compressed".to_string(),
+            "-fsSL".to_string(),
+            "--proto".to_string(),
+            "=http,https".to_string(),
+            "--proto-redir".to_string(),
+            "=http,https".to_string(),
+            "--max-time".to_string(),
+            "25".to_string(),
+            "--max-filesize".to_string(),
+            "15728640".to_string(),
+        ];
+        if let Some(port) = proxy_port.filter(|&p| p != 0) {
+            args.push("--proxy".to_string());
+            args.push(format!("http://127.0.0.1:{port}"));
+            args.push("--noproxy".to_string());
+            args.push(String::new());
+        }
+        args.push("--".to_string());
+        args.push(url.to_string());
+        args
+    }
+
+    fn build_curl_command(url: &str, proxy_port: Option<u16>) -> std::process::Command {
+        let mut curl_path = std::env::var_os("SystemRoot")
+            .or_else(|| std::env::var_os("WINDIR"))
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
+            .join("System32")
+            .join("curl.exe");
+        if !curl_path.is_file() {
+            curl_path = PathBuf::from("curl.exe");
+        }
+        let mut cmd = std::process::Command::new(curl_path);
+        cmd.args(Self::build_curl_args(url, proxy_port));
+        if proxy_port.is_some_and(|p| p != 0) {
+            cmd.env_remove("NO_PROXY");
+            cmd.env_remove("no_proxy");
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        cmd
+    }
+
+    fn fetch_url_via_system_curl(url: &str, proxy_port: Option<u16>) -> Option<String> {
+        let trimmed = url.trim();
+        let is_http = trimmed
+            .get(..7)
+            .is_some_and(|s| s.eq_ignore_ascii_case("http://"))
+            || trimmed
+                .get(..8)
+                .is_some_and(|s| s.eq_ignore_ascii_case("https://"));
+        if !is_http || trimmed.chars().any(char::is_control) {
+            return None;
+        }
+        let out = Self::build_curl_command(trimmed, proxy_port).output().ok()?;
+        if !out.status.success()
+            || out.stdout.is_empty()
+            || out.stdout.len() > MAX_FILTER_DOWNLOAD_BYTES
+        {
+            return None;
+        }
+        Some(String::from_utf8_lossy(&out.stdout).into_owned())
+    }
+
+    fn apply_downloaded_filter_lists(
+        &self,
+        filters_dir: &Path,
+        downloaded: &[String],
+        expected_count: usize,
+    ) -> bool {
+        if self.status_flags().0 && downloaded.len() < expected_count {
+            return false;
+        }
+        let Some(eng) = Self::compile_filter_lists(downloaded) else {
+            return false;
+        };
+        let serialized = eng.serialize();
+        {
+            let Ok(mut guard) = self.engine.write() else {
+                return false;
+            };
+            if guard.is_some() && downloaded.len() < expected_count {
+                return false;
+            }
+            *guard = Some(Arc::new(eng));
+        }
+        if std::fs::create_dir_all(filters_dir).is_ok() {
+            let target = filters_dir.join(FILTER_CACHE_FILENAME);
+            let tmp = Self::next_cache_tmp_path(filters_dir);
+            if std::fs::write(&tmp, serialized).is_err() || std::fs::rename(&tmp, &target).is_err()
+            {
+                let _ = std::fs::remove_file(&tmp);
+            }
+        }
+        true
+    }
+
+    pub fn spawn_background_refresh(
+        self: &Arc<Self>,
+        filters_dir: PathBuf,
+        force: bool,
+        on_updated: Option<Box<dyn Fn() + Send + 'static>>,
+    ) {
+        if !force && self.status_flags().0 && Self::cache_is_fresh(&filters_dir) {
+            return;
+        }
+        if self
+            .refreshing
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return;
+        }
+        let shield = Arc::clone(self);
+        std::thread::spawn(move || {
+            let _guard = RefreshResetGuard {
+                refreshing: &shield.refreshing,
+                on_updated,
+            };
+            let proxy_port = shield.proxy_port();
+            let downloaded: Vec<String> = FILTER_LIST_URLS
+                .iter()
+                .filter_map(|url| Self::fetch_url_via_system_curl(url, proxy_port))
+                .collect();
+            let _ = shield.apply_downloaded_filter_lists(
+                &filters_dir,
+                &downloaded,
+                FILTER_LIST_URLS.len(),
+            );
+        });
     }
 
     pub fn host_matches_rule(host: &str, rule_domain: &str) -> bool {
         let host = host.trim_end_matches('.');
         let rule = rule_domain.trim_end_matches('.');
+        if host.is_empty() || rule.is_empty() {
+            return false;
+        }
         if host.eq_ignore_ascii_case(rule) {
             return true;
         }
@@ -781,8 +1441,8 @@ impl ShieldEngine {
             .any(|disabled| Self::host_matches_rule(host, disabled))
     }
 
-    fn host_in_domain_set(&self, target_host: &str) -> bool {
-        let trimmed = target_host.trim_end_matches('.');
+    fn set_matches_host(set: &HashSet<&'static str>, target_host: &str) -> bool {
+        let trimmed = target_host.trim().trim_end_matches('.');
         let mut stack_buf = [0u8; 256];
         let owned: String;
         let lower: &str = if !trimmed.bytes().any(|b| b.is_ascii_uppercase()) {
@@ -800,7 +1460,7 @@ impl ShieldEngine {
 
         let mut suffix = lower;
         loop {
-            if self.domain_set.contains(suffix) {
+            if set.contains(suffix) {
                 return true;
             }
             let Some(dot) = suffix.find('.') else {
@@ -810,8 +1470,15 @@ impl ShieldEngine {
         }
     }
 
+    fn host_in_domain_set(&self, target_host: &str) -> bool {
+        Self::set_matches_host(&self.domain_set, target_host)
+    }
+
     pub fn registrable_domain(host: &str) -> &str {
         let host = host.trim().trim_end_matches('.');
+        if host.parse::<IpAddr>().is_ok() {
+            return host;
+        }
         let mut dots = [0usize; 3];
         let mut dot_count = 0usize;
         for (i, b) in host.bytes().enumerate() {
@@ -872,21 +1539,60 @@ impl ShieldEngine {
             .any(|&(t, s)| tld.eq_ignore_ascii_case(t) && sld.eq_ignore_ascii_case(s))
     }
 
-    pub fn has_blocked_subdomain_label(target_host: &str) -> bool {
+    fn classify_subdomain_label(target_host: &str) -> Option<NetShieldCategory> {
         let trimmed = target_host.trim().trim_end_matches('.');
         if trimmed.eq_ignore_ascii_case("pixel.google.com") {
-            return false;
+            return None;
         }
         let reg = Self::registrable_domain(trimmed);
         if trimmed.len() <= reg.len() {
-            return false;
+            return None;
         }
         let prefix = trimmed[..trimmed.len() - reg.len()].trim_end_matches('.');
-        prefix.split('.').any(|label| {
-            BLOCKED_SUBDOMAIN_LABELS
-                .iter()
-                .any(|&blocked| label.eq_ignore_ascii_case(blocked))
-        })
+        for label in prefix.split('.') {
+            if [
+                "analytics",
+                "beacon",
+                "beacons",
+                "clicktrack",
+                "clicktracker",
+                "metrics",
+                "pixel",
+                "pixels",
+                "telemetry",
+                "tracker",
+                "trackers",
+                "tracking",
+            ]
+            .iter()
+            .any(|&t| label.eq_ignore_ascii_case(t))
+            {
+                return Some(NetShieldCategory::Tracker);
+            }
+            if [
+                "ad",
+                "ads",
+                "adserver",
+                "adservice",
+                "adsystem",
+                "adverts",
+                "advertising",
+                "banner",
+                "banners",
+                "popads",
+                "popunder",
+            ]
+            .iter()
+            .any(|&a| label.eq_ignore_ascii_case(a))
+            {
+                return Some(NetShieldCategory::Ad);
+            }
+        }
+        None
+    }
+
+    pub fn has_blocked_subdomain_label(target_host: &str) -> bool {
+        Self::classify_subdomain_label(target_host).is_some()
     }
 
     pub fn is_third_party(target_host: &str, page_host: &str) -> bool {
@@ -903,7 +1609,15 @@ impl ShieldEngine {
             || lower.ends_with(".bat.bing.com")
             || matches!(
                 lower.as_str(),
-                "ad.twitter.com" | "analytics.twitter.com" | "ads-api.twitter.com"
+                "ad.twitter.com"
+                    | "analytics.twitter.com"
+                    | "ads-api.twitter.com"
+                    | "adservice.google.com"
+                    | "analytics.google.com"
+                    | "fundingchoicesmessages.google.com"
+                    | "imasdk.googleapis.com"
+                    | "firebaselogging.googleapis.com"
+                    | "firebaselogging-pa.googleapis.com"
             )
         {
             return false;
@@ -916,6 +1630,23 @@ impl ShieldEngine {
                 | "accounts.youtube.com"
                 | "appleid.apple.com"
                 | "idmsa.apple.com"
+                | "drive.google.com"
+                | "docs.google.com"
+                | "mail.google.com"
+                | "classroom.google.com"
+                | "calendar.google.com"
+                | "meet.google.com"
+                | "sites.google.com"
+                | "keep.google.com"
+                | "contacts.google.com"
+                | "photos.google.com"
+                | "play.google.com"
+                | "clients1.google.com"
+                | "clients2.google.com"
+                | "clients3.google.com"
+                | "clients4.google.com"
+                | "clients5.google.com"
+                | "clients6.google.com"
         ) || lower.ends_with(".accounts.google.com")
             || [
                 "x.com",
@@ -924,6 +1655,10 @@ impl ShieldEngine {
                 "arkoselabs.com",
                 "funcaptcha.com",
                 "challenges.cloudflare.com",
+                "googleusercontent.com",
+                "usercontent.google.com",
+                "gstatic.com",
+                "googleapis.com",
                 "microsoft.com",
                 "live.com",
                 "microsoftonline.com",
@@ -954,7 +1689,6 @@ impl ShieldEngine {
         matches!(
             lower.as_str(),
             "accounts.google.com"
-                | "myaccount.google.com"
                 | "accounts.youtube.com"
                 | "appleid.apple.com"
                 | "idmsa.apple.com"
@@ -968,6 +1702,30 @@ impl ShieldEngine {
         ) || lower.ends_with(".accounts.google.com")
     }
 
+    fn is_oauth_or_login_path(url: &str) -> bool {
+        let lower = url.trim().to_ascii_lowercase();
+        let path_and_query = lower
+            .split_once("://")
+            .and_then(|(_, rest)| rest.find('/').map(|idx| &rest[idx..]))
+            .unwrap_or("");
+        [
+            "/o/oauth",
+            "/oauth",
+            "/auth/",
+            "/authorize",
+            "/dialog/oauth",
+            "/account/login",
+            "/signin",
+            "/servicelogin",
+            "/login",
+            "/sso",
+            "/federated",
+            "/v3/signin",
+        ]
+        .iter()
+        .any(|marker| path_and_query.contains(marker))
+    }
+
     pub fn should_allow_native_popup(
         popup_url: &str,
         opener_host: Option<&str>,
@@ -976,42 +1734,255 @@ impl ShieldEngine {
         let trimmed = popup_url.trim();
         let is_blank = trimmed.is_empty() || trimmed.eq_ignore_ascii_case("about:blank");
         if is_blank {
-            return has_explicit_size || Self::is_auth_exempt_host(opener_host);
+            return has_explicit_size && Self::is_auth_exempt_host(opener_host);
         }
-        let popup_host = extract_host(trimmed);
-        if Self::is_auth_popup_host(popup_host.as_deref()) {
-            return true;
+        let Some(popup_host) = extract_host(trimmed) else {
+            return false;
+        };
+        if matches!(
+            popup_host.to_ascii_lowercase().as_str(),
+            "www.facebook.com" | "m.facebook.com"
+        ) {
+            return Self::is_oauth_or_login_path(trimmed);
         }
-        has_explicit_size
-            && (Self::is_auth_exempt_host(popup_host.as_deref())
-                || Self::is_auth_exempt_host(opener_host))
+        if Self::is_auth_popup_host(Some(popup_host.as_str())) {
+            return has_explicit_size || Self::is_oauth_or_login_path(trimmed);
+        }
+        has_explicit_size && Self::is_oauth_or_login_path(trimmed)
     }
 
-    fn should_block_request(
+    fn is_core_auth_or_challenge_host(host: Option<&str>) -> bool {
+        Self::is_auth_popup_host(host)
+            || host.is_some_and(|h| {
+                let lower = h.trim().trim_end_matches('.').to_ascii_lowercase();
+                ["challenges.cloudflare.com", "arkoselabs.com", "funcaptcha.com"]
+                    .iter()
+                    .any(|d| Self::host_matches_rule(&lower, d))
+            })
+    }
+
+    fn next_cache_tmp_path(filters_dir: &Path) -> PathBuf {
+        let seq = CACHE_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        filters_dir.join(format!(
+            "{FILTER_CACHE_FILENAME}.{}.{seq}.tmp",
+            std::process::id()
+        ))
+    }
+
+    /// Prevents EasyPrivacy/ABPVN rules from blocking YouTube playback heartbeats and
+    /// BotGuard attestation endpoints (which triggers YouTube error `282054944`),
+    /// while still allowing ad endpoints to be blocked.
+    fn is_youtube_playback_exempt(&self, target_host: &str, path_query: &str) -> bool {
+        if self.host_in_domain_set(target_host) {
+            return false;
+        }
+        let lower = path_query.to_ascii_lowercase();
+        if Self::host_matches_rule(target_host, "jnn-pa.googleapis.com")
+            || (target_host.eq_ignore_ascii_case("www.google.com") && lower.starts_with("/js/th/"))
+        {
+            return true;
+        }
+        let is_youtube = Self::host_matches_rule(target_host, "youtube.com")
+            || Self::host_matches_rule(target_host, "youtube-nocookie.com")
+            || Self::host_matches_rule(target_host, "youtubekids.com");
+        if !is_youtube {
+            return false;
+        }
+        if lower.contains("/youtubei/v1/player/ad_break")
+            || lower.contains("/youtubei/v1/ads/")
+            || lower.contains("/api/stats/ads")
+            || lower.contains("adformat=")
+            || lower.contains("/get_midroll_info")
+            || lower.contains("/pagead/")
+        {
+            return false;
+        }
+        [
+            "/api/jnn/",
+            "/api/stats/atr",
+            "/api/stats/delayplay",
+            "/api/stats/playback",
+            "/api/stats/watchtime",
+            "/api/stats/qoe",
+            "/ad_companion",
+            "/ptracking",
+            "/youtubei/v1/log_event",
+            "/youtubei/v1/att/",
+            "/youtubei/v1/player",
+            "/youtubei/v1/next",
+            "/youtubei/v1/get_watch",
+            "/generate_204",
+        ]
+        .iter()
+        .any(|prefix| lower.starts_with(prefix))
+    }
+
+    pub fn classify_netshield_host(
+        &self,
+        host: &str,
+        mode: NetShieldMode,
+    ) -> Option<NetShieldCategory> {
+        if mode == NetShieldMode::Off {
+            return None;
+        }
+        let clean = normalize_netshield_host(host);
+        if clean.is_empty() || is_loopback_netshield_host(&clean) {
+            return None;
+        }
+
+        if Self::set_matches_host(&self.malware_domain_set, &clean) {
+            return Some(NetShieldCategory::Malware);
+        }
+        if mode == NetShieldMode::MalwareOnly {
+            return None;
+        }
+
+        if Self::is_core_auth_or_challenge_host(Some(&clean))
+            || Self::is_auth_exempt_host(Some(&clean))
+        {
+            return None;
+        }
+        if Self::set_matches_host(&self.tracker_domain_set, &clean) {
+            return Some(NetShieldCategory::Tracker);
+        }
+        if Self::set_matches_host(&self.domain_set, &clean) {
+            return Some(NetShieldCategory::Ad);
+        }
+        if let Some(cat) = Self::classify_subdomain_label(&clean) {
+            return Some(cat);
+        }
+        if let Some(engine) = self.engine.read().ok().and_then(|g| g.clone()) {
+            let url = format!("https://{clean}/");
+            if let Ok(req) = adblock::request::Request::new(&url, &url, "other", "get") {
+                let res = engine.check_network_request(&req);
+                if res.should_block() {
+                    return Some(NetShieldCategory::Ad);
+                }
+            }
+        }
+        None
+    }
+
+    fn classify_blocked_url_category(
+        &self,
+        target_host: &str,
+        path_query: &str,
+    ) -> NetShieldCategory {
+        if Self::set_matches_host(&self.tracker_domain_set, target_host) {
+            return NetShieldCategory::Tracker;
+        }
+        if Self::set_matches_host(&self.domain_set, target_host) {
+            return NetShieldCategory::Ad;
+        }
+        if let Some(cat) = Self::classify_subdomain_label(target_host) {
+            return cat;
+        }
+        if [
+            "track",
+            "pixel",
+            "beacon",
+            "telemetry",
+            "collect",
+            "analytics",
+            "metric",
+            "fingerprint",
+            "sync",
+            "gtm",
+            "fbevents",
+        ]
+        .iter()
+        .any(|kw| contains_ascii_ignore_case(path_query, kw))
+        {
+            NetShieldCategory::Tracker
+        } else {
+            NetShieldCategory::Ad
+        }
+    }
+
+    fn evaluate_request(
         &self,
         raw_url: &str,
         page_host: Option<&str>,
         disabled_hosts: &HashSet<String>,
         apply_third_party_patterns: bool,
-    ) -> bool {
+        request_type: &str,
+        method: &str,
+    ) -> (bool, Option<NetShieldCategory>) {
+        let Some(target_host) = extract_host(raw_url) else {
+            return (false, None);
+        };
+        if is_loopback_netshield_host(&normalize_netshield_host(&target_host)) {
+            return (false, None);
+        }
+
+        let mode = self.netshield_mode();
+        if mode != NetShieldMode::Off
+            && self.classify_netshield_host(&target_host, NetShieldMode::MalwareOnly)
+                == Some(NetShieldCategory::Malware)
+        {
+            return (true, Some(NetShieldCategory::Malware));
+        }
+
         if Self::is_host_disabled(page_host, disabled_hosts)
             || Self::is_auth_exempt_host(page_host)
         {
-            return false;
+            if mode == NetShieldMode::AdsTrackersMalware {
+                if let Some(cat) =
+                    self.classify_netshield_host(&target_host, NetShieldMode::AdsTrackersMalware)
+                {
+                    return (true, Some(cat));
+                }
+            }
+            return (false, None);
         }
 
-        let Some(target_host) = extract_host(raw_url) else {
-            return false;
-        };
+        if Self::is_core_auth_or_challenge_host(Some(&target_host))
+            || self.is_youtube_playback_exempt(&target_host, extract_path_and_query(raw_url))
+        {
+            return (false, None);
+        }
+
+        let tag_netshield = mode == NetShieldMode::AdsTrackersMalware;
+
+        if let Some(engine) = self.engine.read().ok().and_then(|g| g.clone()) {
+            let source_url = page_host
+                .map(|h| format!("https://{h}/"))
+                .unwrap_or_default();
+            if let Ok(req) = adblock::request::Request::new(raw_url, &source_url, request_type, method)
+            {
+                let res = engine.check_network_request(&req);
+                if res.should_block() {
+                    let cat = tag_netshield.then(|| {
+                        self.classify_blocked_url_category(
+                            &target_host,
+                            extract_path_and_query(raw_url),
+                        )
+                    });
+                    return (true, cat);
+                }
+                if res.exception.is_some() {
+                    return (false, None);
+                }
+            }
+        }
 
         if Self::is_auth_exempt_host(Some(&target_host)) {
-            return false;
+            return (false, None);
         }
 
-        if self.host_in_domain_set(&target_host)
-            || Self::has_blocked_subdomain_label(&target_host)
-        {
-            return true;
+        if Self::set_matches_host(&self.tracker_domain_set, &target_host) {
+            return (
+                true,
+                tag_netshield.then_some(NetShieldCategory::Tracker),
+            );
+        }
+
+        if self.host_in_domain_set(&target_host) {
+            return (true, tag_netshield.then_some(NetShieldCategory::Ad));
+        }
+
+        if let Some(sub_cat) = Self::classify_subdomain_label(&target_host) {
+            return (true, tag_netshield.then_some(sub_cat));
         }
 
         let path_query = extract_path_and_query(raw_url);
@@ -1020,18 +1991,65 @@ impl ShieldEngine {
             .iter()
             .any(|&pat| contains_ascii_ignore_case(path_query, pat))
         {
-            return true;
+            let cat = tag_netshield
+                .then(|| self.classify_blocked_url_category(&target_host, path_query));
+            return (true, cat);
         }
 
         if apply_third_party_patterns
             && page_host.is_some_and(|ph| Self::is_third_party(&target_host, ph))
-        {
-            return BLOCKED_THIRD_PARTY_PATTERNS
+            && BLOCKED_THIRD_PARTY_PATTERNS
                 .iter()
-                .any(|&pat| contains_ascii_ignore_case(path_query, pat));
+                .any(|&pat| contains_ascii_ignore_case(path_query, pat))
+        {
+            let cat = tag_netshield
+                .then(|| self.classify_blocked_url_category(&target_host, path_query));
+            return (true, cat);
         }
 
-        false
+        (false, None)
+    }
+
+    pub fn evaluate_url_with_context(
+        &self,
+        raw_url: &str,
+        page_host: Option<&str>,
+        disabled_hosts: &HashSet<String>,
+        request_type: &str,
+        method: &str,
+    ) -> (bool, Option<NetShieldCategory>) {
+        self.evaluate_request(raw_url, page_host, disabled_hosts, true, request_type, method)
+    }
+
+    fn should_block_request(
+        &self,
+        raw_url: &str,
+        page_host: Option<&str>,
+        disabled_hosts: &HashSet<String>,
+        apply_third_party_patterns: bool,
+        request_type: &str,
+        method: &str,
+    ) -> bool {
+        self.evaluate_request(
+            raw_url,
+            page_host,
+            disabled_hosts,
+            apply_third_party_patterns,
+            request_type,
+            method,
+        )
+        .0
+    }
+
+    pub fn should_block_url_with_context(
+        &self,
+        raw_url: &str,
+        page_host: Option<&str>,
+        disabled_hosts: &HashSet<String>,
+        request_type: &str,
+        method: &str,
+    ) -> bool {
+        self.should_block_request(raw_url, page_host, disabled_hosts, true, request_type, method)
     }
 
     pub fn should_block_url(
@@ -1040,7 +2058,7 @@ impl ShieldEngine {
         page_host: Option<&str>,
         disabled_hosts: &HashSet<String>,
     ) -> bool {
-        self.should_block_request(raw_url, page_host, disabled_hosts, true)
+        self.should_block_request(raw_url, page_host, disabled_hosts, true, "other", "get")
     }
 
     pub fn should_block_navigation(
@@ -1050,12 +2068,876 @@ impl ShieldEngine {
         disabled_hosts: &HashSet<String>,
     ) -> bool {
         let target_host = extract_host(nav_url);
+        let mode = self.netshield_mode();
+        if mode != NetShieldMode::Off
+            && target_host.as_deref().is_some_and(|th| {
+                self.classify_netshield_host(th, NetShieldMode::MalwareOnly)
+                    == Some(NetShieldCategory::Malware)
+            })
+        {
+            return true;
+        }
         if Self::is_host_disabled(tab_host, disabled_hosts)
             || Self::is_host_disabled(target_host.as_deref(), disabled_hosts)
         {
+            if mode == NetShieldMode::AdsTrackersMalware {
+                if let Some(th) = target_host.as_deref() {
+                    if self
+                        .classify_netshield_host(th, NetShieldMode::AdsTrackersMalware)
+                        .is_some()
+                    {
+                        return true;
+                    }
+                }
+            }
             return false;
         }
-        self.should_block_request(nav_url, tab_host, disabled_hosts, false)
+        self.should_block_request(nav_url, tab_host, disabled_hosts, false, "document", "get")
+    }
+
+    pub fn cosmetic_css_for_url(
+        &self,
+        page_url: &str,
+        disabled_hosts: &HashSet<String>,
+    ) -> Option<String> {
+        let trimmed = page_url.trim();
+        let is_http = trimmed.get(..7).is_some_and(|s| s.eq_ignore_ascii_case("http://"))
+            || trimmed.get(..8).is_some_and(|s| s.eq_ignore_ascii_case("https://"));
+        if !is_http {
+            return None;
+        }
+        let host = extract_host(trimmed)?;
+        let is_youtube = Self::host_matches_rule(&host, "youtube.com")
+            || Self::host_matches_rule(&host, "youtube-nocookie.com")
+            || Self::host_matches_rule(&host, "youtubekids.com");
+        if is_youtube
+            || Self::is_host_disabled(Some(&host), disabled_hosts)
+            || Self::is_auth_exempt_host(Some(&host))
+        {
+            return None;
+        }
+
+        let engine = self.engine.read().ok().and_then(|g| g.clone())?;
+        let resources = engine.url_cosmetic_resources(trimmed);
+
+        let mut selectors: Vec<String> = resources
+            .hide_selectors
+            .into_iter()
+            .filter_map(|s| {
+                let t = s.trim();
+                if t.is_empty() || t.contains(['{', '}', '\0', '\r', '\n']) {
+                    None
+                } else {
+                    Some(t.to_string())
+                }
+            })
+            .collect();
+        selectors.sort();
+
+        let mut css = String::new();
+        for chunk in selectors.chunks(64) {
+            css.push_str(&chunk.join(", "));
+            css.push_str(" { display: none !important; visibility: hidden !important; height: 0 !important; min-height: 0 !important; pointer-events: none !important; }\n");
+        }
+
+        let mut action_rules: Vec<String> = resources
+            .procedural_actions
+            .into_iter()
+            .filter_map(|raw| {
+                let parsed: adblock::cosmetic_filter_cache::ProceduralOrActionFilter =
+                    serde_json::from_str(&raw).ok()?;
+                let (sel, style) = parsed.as_css()?;
+                let sel_t = sel.trim();
+                let style_t = style.trim();
+                let style_lower = style_t.to_ascii_lowercase();
+                if sel_t.is_empty()
+                    || style_t.is_empty()
+                    || sel_t.contains(['{', '}', '\0', '\r', '\n'])
+                    || style_t.contains(['{', '}', '\0', '\r', '\n'])
+                    || style_lower.contains("url(")
+                    || style_lower.contains("@import")
+                    || style_lower.contains("expression(")
+                    || style_lower.contains("javascript:")
+                {
+                    None
+                } else {
+                    Some(format!("{sel_t} {{ {style_t} }}\n"))
+                }
+            })
+            .collect();
+        action_rules.sort();
+        for rule in action_rules {
+            css.push_str(&rule);
+        }
+
+        (!css.is_empty()).then_some(css)
+    }
+
+    pub fn build_cosmetic_injection_script(
+        &self,
+        page_url: &str,
+        disabled_hosts: &HashSet<String>,
+    ) -> Option<String> {
+        let css = self.cosmetic_css_for_url(page_url, disabled_hosts)?;
+        let css_json = serde_json::to_string(&css).ok()?;
+        Some(format!(
+            "(function(){{try{{var r=document.head||document.documentElement;if(!r)return;var s=document.getElementById('__velo_adblock_cosmetic');if(!s){{s=document.createElement('style');s.id='__velo_adblock_cosmetic';r.appendChild(s);}}if(s.textContent!=={css_json}){{s.textContent={css_json};}}}}catch(_){{}}}})();"
+        ))
+    }
+
+    /// Built-in YouTube-only ad-payload pruning and anti-adblock neutralization scriptlet.
+    /// Scoped strictly to YouTube hosts (excluding auth hosts) before touching any JS APIs so
+    /// all other websites retain 100% native browser prototypes.
+    pub fn build_youtube_adblock_script(&self, shield_enabled: bool) -> &'static str {
+        if !shield_enabled {
+            return "/* TPT YouTube Adblock scriptlet paused */";
+        }
+
+        r##"(function() {
+    let host = ((window.location && window.location.hostname) || '').toLowerCase();
+    if (!host) {
+        try {
+            let win = window;
+            for (let i = 0; i < 4 && !host && win && win.parent && win.parent !== win; i++) {
+                win = win.parent;
+                host = ((win.location && win.location.hostname) || '').toLowerCase();
+            }
+        } catch (_) {}
+    }
+    const isAuthHost = /^(accounts|myaccount|ogs)\.(google|youtube)\.com$/i.test(host) || host.endsWith('.accounts.google.com');
+    const isYouTube = /(^|\.)(youtube\.com|youtube-nocookie\.com|youtubekids\.com)$/i.test(host);
+    if (!isYouTube || isAuthHost) return;
+
+    const hasOwn = Object.prototype.hasOwnProperty;
+    const fnToString = Function.prototype.toString;
+    const origJsonParse = JSON.parse;
+    const origJsonStringify = JSON.stringify;
+    const origThen = (window.Promise && Promise.prototype && typeof Promise.prototype.then === 'function')
+        ? Promise.prototype.then
+        : null;
+    const noop = function() {};
+    const prunedObjects = typeof WeakSet === 'function' ? new WeakSet() : null;
+
+    try {
+        if (window.google_ad_status === undefined) {
+            window.google_ad_status = 1;
+        }
+    } catch (_) {}
+
+    function prunePlayerObj(obj, includePlayerAds) {
+        try {
+            if (!obj || typeof obj !== 'object') return;
+            if (hasOwn.call(obj, 'adPlacements')) {
+                try { delete obj.adPlacements; } catch (_) {}
+            }
+            if (includePlayerAds && hasOwn.call(obj, 'playerAds')) {
+                try { delete obj.playerAds; } catch (_) {}
+            }
+            if (hasOwn.call(obj, 'adSlots')) {
+                try { delete obj.adSlots; } catch (_) {}
+            }
+        } catch (_) {}
+    }
+
+    function pruneReelEntries(entries) {
+        try {
+            if (!Array.isArray(entries)) return;
+            for (let i = entries.length - 1; i >= 0; i--) {
+                const entry = entries[i];
+                if (entry && entry.command && entry.command.reelWatchEndpoint && entry.command.reelWatchEndpoint.adClientParams && entry.command.reelWatchEndpoint.adClientParams.isAd) {
+                    entries.splice(i, 1);
+                }
+            }
+        } catch (_) {}
+    }
+
+    function pruneContainer(obj, includePlayerAds) {
+        if (!obj || typeof obj !== 'object') return;
+        prunePlayerObj(obj, includePlayerAds);
+        if (obj.playerResponse && typeof obj.playerResponse === 'object') {
+            prunePlayerObj(obj.playerResponse, includePlayerAds);
+        }
+        const prefetched = obj.endpoint && obj.endpoint.watchEndpoint
+            && obj.endpoint.watchEndpoint.unserializedPrefetchData
+            && obj.endpoint.watchEndpoint.unserializedPrefetchData.playerResponse;
+        if (prefetched && typeof prefetched === 'object') {
+            prunePlayerObj(prefetched, true);
+        }
+        if (Array.isArray(obj.entries)) {
+            pruneReelEntries(obj.entries);
+        }
+        if (obj.reelWatchSequenceResponse && Array.isArray(obj.reelWatchSequenceResponse.entries)) {
+            pruneReelEntries(obj.reelWatchSequenceResponse.entries);
+        }
+    }
+
+    function pruneYouTubeAds(data, includePlayerAds) {
+        try {
+            if (!data || typeof data !== 'object') return data;
+            if (prunedObjects && prunedObjects.has(data)) return data;
+            if (Array.isArray(data)) {
+                const limit = Math.min(data.length, 16);
+                for (let i = 0; i < limit; i++) {
+                    pruneContainer(data[i], includePlayerAds);
+                }
+            } else {
+                pruneContainer(data, includePlayerAds);
+            }
+            if (prunedObjects) prunedObjects.add(data);
+        } catch (_) {}
+        return data;
+    }
+
+    function replaceAdKeysInText(text) {
+        if (typeof text !== 'string') return text;
+        if (!text.includes('"adPlacements"') && !text.includes('"adSlots"')) return text;
+        return text.replace(/"adPlacements"/g, '"no_ads"').replace(/"adSlots"/g, '"no_ads"');
+    }
+
+    function interceptGlobal(name, includePlayerAds) {
+        try {
+            let current = hasOwn.call(window, name) ? pruneYouTubeAds(window[name], includePlayerAds) : undefined;
+            const desc = Object.getOwnPropertyDescriptor(window, name);
+            if (desc && desc.configurable === false) return;
+            Object.defineProperty(window, name, {
+                configurable: true,
+                enumerable: true,
+                get: function() {
+                    return current;
+                },
+                set: function(val) {
+                    current = pruneYouTubeAds(val, includePlayerAds);
+                }
+            });
+        } catch (_) {}
+    }
+
+    interceptGlobal('ytInitialPlayerResponse', true);
+    interceptGlobal('playerResponse', false);
+
+    function isPlayerOrWatchUrl(u) {
+        return typeof u === 'string' && /(?:\/youtubei\/v1\/(?:player|get_watch)(?:\?|$)|\/(?:watch|playlist)\?)/i.test(u);
+    }
+
+    function isResolveUrl(u) {
+        return typeof u === 'string' && /\/youtubei\/v1\/navigation\/resolve_url(?:\?|$)/i.test(u);
+    }
+
+    function isReelSeqUrl(u) {
+        return typeof u === 'string' && /\/youtubei\/v1\/reel\/reel_watch_sequence(?:\?|$)/i.test(u);
+    }
+
+    const origReqUrlGet = (typeof Request === 'function' && Request.prototype)
+        ? (Object.getOwnPropertyDescriptor(Request.prototype, 'url') || {}).get
+        : null;
+    function getRealRequestUrl(input) {
+        try {
+            if (typeof input === 'string') return input;
+            if (input && typeof input === 'object') {
+                if (typeof origReqUrlGet === 'function') {
+                    try {
+                        const realUrl = origReqUrlGet.call(input);
+                        if (typeof realUrl === 'string') return realUrl;
+                    } catch (_) {}
+                }
+                if (typeof input.url === 'string') return input.url;
+            }
+            return String(input || '');
+        } catch (_) {
+            return '';
+        }
+    }
+
+    let hookedFetch = null;
+    try {
+        if (typeof window.fetch === 'function' && origThen) {
+            hookedFetch = new Proxy(window.fetch, {
+                apply: function(target, thisArg, argArray) {
+                    let reqUrl = '';
+                    try {
+                        const input = argArray && argArray[0];
+                        reqUrl = getRealRequestUrl(input);
+                    } catch (_) {}
+                    const isHttpOrRel = /^(?:https?:\/\/|\/)/i.test(reqUrl);
+                    const isPlayer = isHttpOrRel && isPlayerOrWatchUrl(reqUrl);
+                    const isResolve = isHttpOrRel && !isPlayer && isResolveUrl(reqUrl);
+                    const isReel = isHttpOrRel && !isPlayer && !isResolve && isReelSeqUrl(reqUrl);
+                    const promise = Reflect.apply(target, thisArg, argArray);
+                    if ((!isPlayer && !isResolve && !isReel) || !promise || typeof promise !== 'object') {
+                        return promise;
+                    }
+                    return origThen.call(promise, function(resp) {
+                        try {
+                            if (!resp || !resp.ok || typeof resp.clone !== 'function') return resp;
+                            const respUrl = typeof resp.url === 'string' ? resp.url : '';
+                            if (!respUrl || !/^https?:\/\//i.test(respUrl)) return resp;
+                            const ct = (resp.headers && typeof resp.headers.get === 'function')
+                                ? (resp.headers.get('content-type') || '')
+                                : '';
+                            if (/(?:octet-stream|protobuf|video\/|audio\/|image\/)/i.test(ct)) return resp;
+                            const cloned = resp.clone();
+                            if (!cloned || typeof cloned.text !== 'function') return resp;
+                            return origThen.call(cloned.text(), function(text) {
+                                try {
+                                    if (typeof text !== 'string' || !text) return resp;
+                                    let modified = text;
+                                    if (isPlayer) {
+                                        modified = replaceAdKeysInText(text);
+                                    } else if (isResolve) {
+                                        if (text.includes('adPlacements') || text.includes('playerAds') || text.includes('adSlots')) {
+                                            const parsed = origJsonParse(text);
+                                            modified = origJsonStringify(pruneYouTubeAds(parsed, true));
+                                        }
+                                    } else if (isReel) {
+                                        if (text.includes('adClientParams')) {
+                                            const parsed = origJsonParse(text);
+                                            modified = origJsonStringify(pruneYouTubeAds(parsed, false));
+                                        }
+                                    }
+                                    if (modified === text) return resp;
+                                    const hdrs = new Headers(resp.headers);
+                                    hdrs.delete('content-length');
+                                    hdrs.delete('content-encoding');
+                                    const out = new Response(modified, {
+                                        status: resp.status,
+                                        statusText: resp.statusText,
+                                        headers: hdrs
+                                    });
+                                    try {
+                                        if (resp.url) Object.defineProperty(out, 'url', { value: resp.url });
+                                        if (resp.type) Object.defineProperty(out, 'type', { value: resp.type });
+                                        if (typeof resp.redirected === 'boolean') Object.defineProperty(out, 'redirected', { value: resp.redirected });
+                                    } catch (_) {}
+                                    return out;
+                                } catch (_) {
+                                    return resp;
+                                }
+                            }, function() {
+                                return resp;
+                            });
+                        } catch (_) {
+                            return resp;
+                        }
+                    });
+                }
+            });
+            window.fetch = hookedFetch;
+        }
+    } catch (_) {}
+
+    try {
+        if (typeof XMLHttpRequest === 'function' && XMLHttpRequest.prototype) {
+            if (typeof XMLHttpRequest.prototype.open === 'function') {
+                XMLHttpRequest.prototype.open = new Proxy(XMLHttpRequest.prototype.open, {
+                    apply: function(target, thisArg, argArray) {
+                        try {
+                            if (thisArg && argArray && argArray.length >= 2) {
+                                thisArg.__tptUrl = String(argArray[1] || '');
+                            }
+                        } catch (_) {}
+                        return Reflect.apply(target, thisArg, argArray);
+                    }
+                });
+            }
+            const rtDesc = Object.getOwnPropertyDescriptor(XMLHttpRequest.prototype, 'responseText');
+            if (rtDesc && typeof rtDesc.get === 'function' && rtDesc.configurable) {
+                Object.defineProperty(XMLHttpRequest.prototype, 'responseText', {
+                    configurable: true,
+                    enumerable: rtDesc.enumerable,
+                    get: new Proxy(rtDesc.get, {
+                        apply: function(target, thisArg, argArray) {
+                            const val = Reflect.apply(target, thisArg, argArray);
+                            try {
+                                const openUrl = (thisArg && thisArg.__tptUrl) || '';
+                                const respUrl = (thisArg && typeof thisArg.responseURL === 'string') ? thisArg.responseURL : '';
+                                if (thisArg && !/^(?:data|blob):/i.test(openUrl) && !/^(?:data|blob):/i.test(respUrl) && isPlayerOrWatchUrl(openUrl) && typeof val === 'string') {
+                                    return replaceAdKeysInText(val);
+                                }
+                            } catch (_) {}
+                            return val;
+                        }
+                    })
+                });
+            }
+            const rDesc = Object.getOwnPropertyDescriptor(XMLHttpRequest.prototype, 'response');
+            if (rDesc && typeof rDesc.get === 'function' && rDesc.configurable) {
+                Object.defineProperty(XMLHttpRequest.prototype, 'response', {
+                    configurable: true,
+                    enumerable: rDesc.enumerable,
+                    get: new Proxy(rDesc.get, {
+                        apply: function(target, thisArg, argArray) {
+                            const val = Reflect.apply(target, thisArg, argArray);
+                            try {
+                                const openUrl = (thisArg && thisArg.__tptUrl) || '';
+                                const respUrl = (thisArg && typeof thisArg.responseURL === 'string') ? thisArg.responseURL : '';
+                                if (thisArg && !/^(?:data|blob):/i.test(openUrl) && !/^(?:data|blob):/i.test(respUrl) && isPlayerOrWatchUrl(openUrl)) {
+                                    if (typeof val === 'string') {
+                                        return replaceAdKeysInText(val);
+                                    }
+                                    if (val && typeof val === 'object') {
+                                        return pruneYouTubeAds(val, false);
+                                    }
+                                }
+                            } catch (_) {}
+                            return val;
+                        }
+                    })
+                });
+            }
+        }
+    } catch (_) {}
+
+    try {
+        if (typeof Node === 'function' && Node.prototype && typeof Node.prototype.appendChild === 'function') {
+            Node.prototype.appendChild = new Proxy(Node.prototype.appendChild, {
+                apply: function(target, thisArg, argArray) {
+                    const ret = Reflect.apply(target, thisArg, argArray);
+                    try {
+                        const child = argArray && argArray[0];
+                        if (hookedFetch && child && child.tagName === 'IFRAME' && child.contentWindow) {
+                            child.contentWindow.fetch = hookedFetch;
+                            if (typeof window.Request === 'function') {
+                                child.contentWindow.Request = window.Request;
+                            }
+                        }
+                    } catch (_) {}
+                    return ret;
+                }
+            });
+        }
+    } catch (_) {}
+
+    try {
+        if (typeof window.setTimeout === 'function') {
+            window.setTimeout = new Proxy(window.setTimeout, {
+                apply: function(target, thisArg, argArray) {
+                    try {
+                        if (argArray && argArray.length >= 2 && Number(argArray[1]) === 17000 && typeof argArray[0] === 'function' && fnToString.call(argArray[0]).includes('[native code]')) {
+                            argArray[1] = 1;
+                        }
+                    } catch (_) {}
+                    return Reflect.apply(target, thisArg, argArray);
+                }
+            });
+        }
+    } catch (_) {}
+
+    try {
+        if (origThen) {
+            Promise.prototype.then = new Proxy(origThen, {
+                apply: function(target, thisArg, argArray) {
+                    try {
+                        if (argArray) {
+                            if (typeof argArray[0] === 'function' && fnToString.call(argArray[0]).includes('onAbnormalityDetected')) {
+                                argArray[0] = noop;
+                            }
+                            if (typeof argArray[1] === 'function' && fnToString.call(argArray[1]).includes('onAbnormalityDetected')) {
+                                argArray[1] = noop;
+                            }
+                        }
+                    } catch (_) {}
+                    return Reflect.apply(target, thisArg, argArray);
+                }
+            });
+        }
+    } catch (_) {}
+
+    function isPremiumOrTv() {
+        try {
+            const topbar = window.ytInitialData && window.ytInitialData.topbar && window.ytInitialData.topbar.desktopTopbarRenderer;
+            const iconType = topbar && topbar.logo && topbar.logo.topbarLogoRenderer && topbar.logo.topbarLogoRenderer.iconImage && topbar.logo.topbarLogoRenderer.iconImage.iconType;
+            if (iconType === 'YOUTUBE_PREMIUM_LOGO') return true;
+            const masthead = document.getElementById('masthead');
+            const logoType = masthead && masthead.getAttribute && masthead.getAttribute('logo-type');
+            if (logoType === 'YOUTUBE_PREMIUM_LOGO') return true;
+            if (window.location && window.location.href && window.location.href.startsWith('https://www.youtube.com/tv#/')) return true;
+        } catch (_) {}
+        return false;
+    }
+
+    const tagRe = /(?:adunit|channel|oaeb|eafg|yaf4)/;
+    const stripTagRe = /; (?:adunit|channel|oaeb|eafg|yaf4)\b/g;
+    let cachedBaseUa = null;
+
+    function getBaseUa() {
+        try {
+            const ua = window.ytcfg && window.ytcfg.data_ && window.ytcfg.data_.INNERTUBE_CONTEXT
+                && window.ytcfg.data_.INNERTUBE_CONTEXT.client
+                && window.ytcfg.data_.INNERTUBE_CONTEXT.client.userAgent;
+            if (typeof ua === 'string' && ua) {
+                const clean = ua.replace(stripTagRe, '');
+                cachedBaseUa = clean;
+                return clean;
+            }
+        } catch (_) {}
+        return cachedBaseUa;
+    }
+
+    function applyUaTag(tag) {
+        try {
+            const client = window.ytcfg && window.ytcfg.data_ && window.ytcfg.data_.INNERTUBE_CONTEXT
+                && window.ytcfg.data_.INNERTUBE_CONTEXT.client;
+            const base = getBaseUa();
+            if (!client || typeof base !== 'string') return;
+            if (tag) {
+                const m = base.match(/Mozilla\/5\.0 \([^)]+/);
+                client.userAgent = m ? base.replace(m[0], m[0] + '; ' + tag) : base;
+            } else {
+                client.userAgent = base;
+            }
+        } catch (_) {}
+    }
+
+    try {
+        if (typeof JSON !== 'undefined' && typeof origJsonStringify === 'function') {
+            JSON.stringify = new Proxy(origJsonStringify, {
+                apply: function(target, thisArg, argArray) {
+                    try {
+                        const obj = argArray && argArray[0];
+                        if (obj && typeof obj === 'object' && !isPremiumOrTv()) {
+                            const ctx = obj.context;
+                            const client = ctx && ctx.client;
+                            const ua = client && typeof client.userAgent === 'string' ? client.userAgent : '';
+                            if (obj.attestationRequest && ua) {
+                                if (ua.includes('channel') && client.clientName === 'WEB') {
+                                    client.clientScreen = 'CHANNEL';
+                                }
+                                if (ua.includes('oaeb')) {
+                                    obj.params = 'oAEBogYBLg';
+                                }
+                                if (ua.includes('eafg')) {
+                                    obj.params = 'eAFgAQ';
+                                }
+                                const cpc = obj.playbackContext && obj.playbackContext.contentPlaybackContext;
+                                if (tagRe.test(ua) && cpc && typeof cpc.referer === 'string') {
+                                    cpc.referer = cpc.referer.replace(/(?:#reloadxhr)?$/, '#reloadxhr');
+                                }
+                            }
+                            if (obj.createCommentParams && ua) {
+                                client.userAgent = ua.replace(stripTagRe, '');
+                            }
+                            if (obj.serializedThirdPartyEmbedConfig && ua) {
+                                if (ua.includes('channel') && client.clientName === 'WEB_EMBEDDED_PLAYER') {
+                                    client.clientScreen = 'CHANNEL';
+                                }
+                                if (ua.includes('eafg')) {
+                                    obj.params = 'eAFgAQ';
+                                }
+                            }
+                            if (ctx && ctx.thirdParty && ctx.thirdParty.embeddedPlayerContext && /(?:channel|eafg|yaf4)/.test(ua)) {
+                                const cpc = obj.playbackContext && obj.playbackContext.contentPlaybackContext;
+                                if (cpc && typeof cpc.referer === 'string') {
+                                    cpc.referer = cpc.referer.replace(/(?:#reloadxhr)?$/, '#reloadxhr');
+                                }
+                            }
+                        }
+                    } catch (_) {}
+                    return Reflect.apply(target, thisArg, argArray);
+                }
+            });
+        }
+    } catch (_) {}
+
+    function defaultQueue() {
+        const href = (window.location && window.location.href) || '';
+        return href.startsWith('https://www.youtube.com/embed/')
+            ? ['eafg', 'channel']
+            : ['eafg', 'oaeb', 'channel'];
+    }
+
+    let queue = defaultQueue();
+    let activeTag = '';
+    let currentVideoId = '';
+    let exhaustedVideoId = '';
+    let cleanFallbackDoneFor = '';
+    let reloadPending = false;
+    let lastRecoveryAt = 0;
+    let deferredEvalTimer = null;
+    const handledResponses = typeof WeakSet === 'function' ? new WeakSet() : null;
+
+    function resetRecoveryState() {
+        queue = defaultQueue();
+        activeTag = '';
+        currentVideoId = '';
+        exhaustedVideoId = '';
+        cleanFallbackDoneFor = '';
+        reloadPending = false;
+        if (deferredEvalTimer) {
+            clearTimeout(deferredEvalTimer);
+            deferredEvalTimer = null;
+        }
+        applyUaTag('');
+    }
+
+    function advanceTag(videoId) {
+        if (!activeTag) {
+            activeTag = queue.shift() || '';
+        } else {
+            queue = queue.filter(function(item) { return item !== activeTag; });
+            activeTag = queue.shift() || '';
+        }
+        applyUaTag(activeTag);
+        if (!activeTag) {
+            if (cleanFallbackDoneFor !== videoId) {
+                cleanFallbackDoneFor = videoId;
+                return true;
+            }
+            exhaustedVideoId = videoId;
+            return false;
+        }
+        return true;
+    }
+
+    function getPlayerSnapshot() {
+        const player = document.getElementById('movie_player');
+        if (!player) return null;
+        return {
+            player: player,
+            response: typeof player.getPlayerResponse === 'function' ? player.getPlayerResponse() : null,
+            stats: typeof player.getStatsForNerds === 'function' ? player.getStatsForNerds() : null,
+            progress: typeof player.getProgressState === 'function' ? player.getProgressState() : null,
+            buffer: typeof player.getPlayerStateObject === 'function' && player.getPlayerStateObject()
+                ? Boolean(player.getPlayerStateObject().isBuffering)
+                : false
+        };
+    }
+
+    function isStalled(buffering, stats, remaining) {
+        return Boolean(
+            buffering
+            && stats
+            && stats.buffer_health_seconds === '0.00 s'
+            && stats.resolution === '0x0'
+            && remaining.length > 0
+        );
+    }
+
+    function markStallPending() {
+        try {
+            if (isPremiumOrTv() || reloadPending) return;
+            const snap = getPlayerSnapshot();
+            if (!snap) return;
+            if (isStalled(snap.buffer, snap.stats, queue)) {
+                const playbackUrl = snap.response
+                    && snap.response.playbackTracking
+                    && snap.response.playbackTracking.videostatsPlaybackUrl
+                    && snap.response.playbackTracking.videostatsPlaybackUrl.baseUrl;
+                if (typeof playbackUrl === 'string' && playbackUrl.includes('reloadxhr') && queue.length > 0 && activeTag) {
+                    queue = queue.filter(function(item) { return item !== activeTag; });
+                }
+                reloadPending = true;
+            }
+        } catch (_) {}
+    }
+
+    try {
+        if (typeof Map === 'function' && Map.prototype && typeof Map.prototype.has === 'function') {
+            Map.prototype.has = new Proxy(Map.prototype.has, {
+                apply: function(target, thisArg, argArray) {
+                    if (argArray && argArray[0] === 'onSnackbarMessage' && !reloadPending) {
+                        markStallPending();
+                    }
+                    return Reflect.apply(target, thisArg, argArray);
+                }
+            });
+        }
+    } catch (_) {}
+
+    try {
+        if (typeof Array === 'function' && Array.prototype && typeof Array.prototype.push === 'function') {
+            Array.prototype.push = new Proxy(Array.prototype.push, {
+                apply: function(target, thisArg, argArray) {
+                    const first = argArray && argArray[0];
+                    if (first && typeof first === 'object' && first.constructor === Uint8Array && (first.length === 104 || first.length === 105) && first.buffer && first.buffer.byteLength === first.length) {
+                        markStallPending();
+                    }
+                    return Reflect.apply(target, thisArg, argArray);
+                }
+            });
+        }
+    } catch (_) {}
+
+    function hasErrorText(str) {
+        return typeof str === 'string' && (
+            str.includes('https://support.google.com/youtube/answer/3037019')
+            || str.includes('Something went wrong')
+            || str.includes("This content isn't available")
+            || str.includes('282054944')
+        );
+    }
+
+    function checkDomErrorScreen() {
+        try {
+            const nodes = document.querySelectorAll('#error-screen, .ytp-error-content-wrap, .ytp-error-content-wrap-reason, .ytp-error-content-wrap-subreason, yt-player-error-message-renderer');
+            for (let i = 0; i < nodes.length; i++) {
+                const el = nodes[i];
+                if (el.hasAttribute && el.hasAttribute('hidden')) continue;
+                const rect = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+                if (!rect || rect.height <= 0 || rect.width <= 0) continue;
+                const txt = el.innerText || el.textContent;
+                if (hasErrorText(txt)) {
+                    return true;
+                }
+            }
+        } catch (_) {}
+        return false;
+    }
+
+    function evaluatePlayer() {
+        try {
+            if (isPremiumOrTv()) return;
+            const href = (window.location && window.location.href) || '';
+            if (!href.includes('/watch?') && !href.includes('/embed/')) {
+                if (currentVideoId || activeTag) {
+                    resetRecoveryState();
+                }
+                return;
+            }
+            const snap = getPlayerSnapshot();
+            if (!snap) return;
+            const player = snap.player;
+            const response = snap.response;
+            const stats = snap.stats;
+            const progress = snap.progress;
+            const buffer = snap.buffer;
+
+            const searchParams = new URLSearchParams(window.location.search || '');
+            const urlVideoId = searchParams.get('v') || '';
+            const respVideoId = (response && response.videoDetails && response.videoDetails.videoId) || '';
+            if (urlVideoId && respVideoId && urlVideoId !== respVideoId) {
+                return;
+            }
+            const videoId = respVideoId || urlVideoId;
+            if (!videoId) return;
+
+            if (currentVideoId && currentVideoId !== videoId) {
+                resetRecoveryState();
+            }
+            currentVideoId = videoId;
+
+            if (stats && typeof stats.debug_info === 'string' && stats.debug_info.startsWith('SSAP, AD')) {
+                if (progress && progress.duration > 0 && typeof player.seekTo === 'function') {
+                    player.seekTo(progress.duration);
+                }
+                return;
+            }
+
+            const startSeconds = (response && response.playerConfig && response.playerConfig.playbackStartConfig && response.playerConfig.playbackStartConfig.startSeconds)
+                || parseInt(searchParams.get('t') || '', 10)
+                || 0;
+
+            const status = response && response.playabilityStatus && response.playabilityStatus.status;
+            const errScreen = response && response.playabilityStatus && response.playabilityStatus.errorScreen;
+            const hasCaptcha = Boolean(errScreen && errScreen.playerErrorMessageRenderer && errScreen.playerErrorMessageRenderer.playerCaptchaViewModel);
+            let reasonStr = '';
+            try {
+                if (errScreen) reasonStr = origJsonStringify(errScreen) || '';
+            } catch (_) {}
+
+            const domErr = !hasCaptcha && checkDomErrorScreen();
+            const isUnplayableErr = !hasCaptcha && (
+                ((status === 'UNPLAYABLE' || status === 'ERROR') && hasErrorText(reasonStr))
+                || domErr
+            );
+
+            const now = Date.now();
+            if (isUnplayableErr) {
+                if (exhaustedVideoId !== videoId && typeof player.loadVideoById === 'function') {
+                    const elapsed = now - lastRecoveryAt;
+                    if (elapsed < 1500) {
+                        if (!deferredEvalTimer) {
+                            deferredEvalTimer = setTimeout(function() {
+                                deferredEvalTimer = null;
+                                evaluatePlayer();
+                            }, 1550 - elapsed);
+                        }
+                        return;
+                    }
+                    if (domErr || !(response && handledResponses && handledResponses.has(response))) {
+                        if (response && handledResponses) handledResponses.add(response);
+                        lastRecoveryAt = now;
+                        reloadPending = false;
+                        if (advanceTag(videoId)) {
+                            player.loadVideoById(videoId, startSeconds);
+                        }
+                    }
+                }
+                return;
+            }
+
+            const isActivePlayback = Boolean(
+                (progress && progress.duration > 0 && (progress.loaded < progress.duration || progress.duration - progress.current > 1))
+                || (response && response.videoDetails && response.videoDetails.isLive)
+            );
+            if (!isActivePlayback) return;
+
+            if (queue.length === 0 && !activeTag) {
+                reloadPending = false;
+                applyUaTag('');
+                return;
+            }
+
+            if (isStalled(buffer, stats, queue) && reloadPending) {
+                if (
+                    exhaustedVideoId !== videoId
+                    && now - lastRecoveryAt >= 1500
+                    && typeof player.loadVideoById === 'function'
+                ) {
+                    lastRecoveryAt = now;
+                    reloadPending = false;
+                    if (advanceTag(videoId)) {
+                        player.loadVideoById(videoId, startSeconds);
+                    }
+                }
+                return;
+            }
+
+            if (
+                !reloadPending
+                && progress
+                && progress.current - startSeconds > 0.1
+                && progress.current - startSeconds < 5
+                && href.includes('&list=')
+                && typeof player.getPlaylistId === 'function'
+                && player.getPlaylistId() === null
+            ) {
+                const mgr = document.querySelector('yt-playlist-manager');
+                const plist = mgr && typeof mgr.getPlaylistData === 'function' ? mgr.getPlaylistData() : null;
+                if (plist) {
+                    if (typeof mgr.setPlaylistData === 'function') mgr.setPlaylistData(plist);
+                    if (typeof mgr.setPlayerPlaybackControlData === 'function') {
+                        mgr.setPlayerPlaybackControlData({ playlistPanelRenderer: plist });
+                    }
+                }
+            }
+        } catch (_) {}
+    }
+
+    function startObserver() {
+        evaluatePlayer();
+        try {
+            if (typeof MutationObserver === 'function' && document) {
+                let evalScheduled = false;
+                new MutationObserver(function() {
+                    if (evalScheduled) return;
+                    evalScheduled = true;
+                    setTimeout(function() {
+                        evalScheduled = false;
+                        evaluatePlayer();
+                    }, 100);
+                }).observe(document, { childList: true, subtree: true });
+            }
+        } catch (_) {}
+    }
+
+    try {
+        if (document.readyState === 'loading') {
+            document.addEventListener('DOMContentLoaded', startObserver);
+        } else {
+            startObserver();
+        }
+    } catch (_) {}
+})();"##
     }
 
     pub fn build_shield_script(&self, shield_enabled: bool) -> String {
@@ -1063,7 +2945,7 @@ impl ShieldEngine {
             return "/* TPT Shield paused for this site */".to_string();
         }
 
-        const COSMETIC_CSS: &str = concat!(
+        const GENERIC_COSMETIC_CSS: &str = concat!(
             ".adsbygoogle, ",
             "ins.adsbygoogle, ",
             "[id^=\"div-gpt-ad\"], ",
@@ -1104,7 +2986,14 @@ impl ShieldEngine {
             "amp-ad, ",
             "amp-embed, ",
             "amp-sticky-ad, ",
-            "amp-auto-ads, ",
+            "amp-auto-ads",
+            " { display: none !important; visibility: hidden !important; height: 0 !important; min-height: 0 !important; pointer-events: none !important; }"
+        );
+
+        // Only hide YouTube-specific ad UI renderers/overlays. Generic bait selectors (.adsbygoogle,
+        // .ad-banner, etc.) and #player-ads are intentionally excluded on YouTube to match
+        // EasyList $generichide / uAssets #@##player-ads and avoid tripping DOM adblock detection.
+        const YOUTUBE_COSMETIC_CSS: &str = concat!(
             ".ytp-ad-overlay-container, ",
             ".ytp-ad-message-container, ",
             ".ytp-ad-player-overlay, ",
@@ -1126,9 +3015,7 @@ impl ShieldEngine {
             "ytd-banner-promo-renderer, ",
             "ytd-statement-banner-renderer, ",
             "ytd-enforcement-message-view-model, ",
-            "ytd-engagement-panel-section-list-renderer[target-id=\"engagement-panel-ads\"], ",
-            "#player-ads, ",
-            "#masthead-ad",
+            "ytd-engagement-panel-section-list-renderer[target-id=\"engagement-panel-ads\"]",
             " { display: none !important; visibility: hidden !important; height: 0 !important; min-height: 0 !important; pointer-events: none !important; }"
         );
 
@@ -1136,9 +3023,20 @@ impl ShieldEngine {
         // navigation/new-window handlers. Avoid overriding any native JS browser APIs so page
         // prototypes remain 100% genuine and fingerprint-integrity checks pass.
         r#"(function() {
-    const host = ((window.location && window.location.hostname) || '').toLowerCase();
-    const isAuthHost = /^(accounts|myaccount|ogs)\.(google|youtube)\.com$/i.test(host) || host.endsWith('.accounts.google.com') || /^(appleid|idmsa)\.apple\.com$/i.test(host) || /(^|\.)(x\.com|twitter\.com|twimg\.com|arkoselabs\.com|funcaptcha\.com|challenges\.cloudflare\.com|microsoft\.com|live\.com|microsoftonline\.com|office\.com|office365\.com|outlook\.com|sharepoint\.com|onenote\.com|msauth\.net|msftauth\.net|msidentity\.com|sfx\.ms|windows\.net|azure\.com|xbox\.com|bing\.com|msn\.com)$/i.test(host);
+    let host = ((window.location && window.location.hostname) || '').toLowerCase();
+    if (!host) {
+        try {
+            let win = window;
+            for (let i = 0; i < 4 && !host && win && win.parent && win.parent !== win; i++) {
+                win = win.parent;
+                host = ((win.location && win.location.hostname) || '').toLowerCase();
+            }
+        } catch (_) {}
+    }
+    const isAuthHost = /^(accounts|myaccount|ogs|drive|docs|mail|classroom|calendar|meet|sites|keep|contacts|photos|play|clients[1-6])\.(google|youtube)\.com$/i.test(host) || host.endsWith('.accounts.google.com') || /^(appleid|idmsa)\.apple\.com$/i.test(host) || /(^|\.)(googleusercontent\.com|usercontent\.google\.com|gstatic\.com|x\.com|twitter\.com|twimg\.com|arkoselabs\.com|funcaptcha\.com|challenges\.cloudflare\.com|microsoft\.com|live\.com|microsoftonline\.com|office\.com|office365\.com|outlook\.com|sharepoint\.com|onenote\.com|msauth\.net|msftauth\.net|msidentity\.com|sfx\.ms|windows\.net|azure\.com|xbox\.com|bing\.com|msn\.com)$/i.test(host);
     if (isAuthHost) return;
+
+    const isYouTube = /(^|\.)(youtube\.com|youtube-nocookie\.com|youtubekids\.com)$/i.test(host);
 
     function injectCosmeticCss() {
         try {
@@ -1146,12 +3044,10 @@ impl ShieldEngine {
             if (!root || document.getElementById('__velo_cosmetic_style')) return;
             const style = document.createElement('style');
             style.id = '__velo_cosmetic_style';
-            style.textContent = '__COSMETIC_CSS__';
+            style.textContent = isYouTube ? '__YOUTUBE_COSMETIC_CSS__' : '__GENERIC_COSMETIC_CSS__';
             root.appendChild(style);
         } catch (_) {}
     }
-
-    const isYouTube = /(^|\.)youtube\.com$/i.test(host);
 
     function stripAnchorPings() {
         try {
@@ -1162,25 +3058,106 @@ impl ShieldEngine {
         } catch (_) {}
     }
 
+    function cleanupYouTubeBackdrops() {
+        try {
+            let removedEnforcement = false;
+            const enforcements = document.getElementsByTagName('ytd-enforcement-message-view-model');
+            for (let i = enforcements.length - 1; i >= 0; i--) {
+                const node = enforcements[i];
+                const dismissBtn = node.querySelector
+                    ? node.querySelector('#dismiss-button button, #dismiss-button, button[aria-label="Close"], button[aria-label="Dismiss"]')
+                    : null;
+                if (dismissBtn && typeof dismissBtn.click === 'function') {
+                    dismissBtn.click();
+                }
+                const dlg = node.closest ? node.closest('tp-yt-paper-dialog') : null;
+                (dlg || node).remove();
+                removedEnforcement = true;
+            }
+
+            const backdrops = document.getElementsByTagName('tp-yt-iron-overlay-backdrop');
+            if (backdrops.length > 0) {
+                let hasLegitOpenDialog = false;
+                const dialogs = document.getElementsByTagName('tp-yt-paper-dialog');
+                for (let i = 0; i < dialogs.length; i++) {
+                    const dlg = dialogs[i];
+                    if (dlg.getAttribute('aria-hidden') === 'true') continue;
+                    const style = window.getComputedStyle ? window.getComputedStyle(dlg) : null;
+                    if (style && (style.display === 'none' || style.visibility === 'hidden')) continue;
+                    const rect = dlg.getBoundingClientRect ? dlg.getBoundingClientRect() : null;
+                    if (rect && rect.width > 0 && rect.height > 0) {
+                        hasLegitOpenDialog = true;
+                        break;
+                    }
+                }
+                if (removedEnforcement || !hasLegitOpenDialog) {
+                    for (let i = backdrops.length - 1; i >= 0; i--) {
+                        backdrops[i].remove();
+                    }
+                    if (document.body && document.body.style && document.body.style.overflow === 'hidden') {
+                        document.body.style.overflow = '';
+                    }
+                    if (document.documentElement && document.documentElement.style && document.documentElement.style.overflow === 'hidden') {
+                        document.documentElement.style.overflow = '';
+                    }
+                }
+            }
+        } catch (_) {}
+    }
+
+    let savedAdStateRef = { state: null };
+
+    function restorePostAdVideoState() {
+        try {
+            if (!savedAdStateRef.state) return;
+            const prev = savedAdStateRef.state;
+            savedAdStateRef.state = null;
+            const video = document.querySelector('.html5-video-player video');
+            if (video) {
+                video.muted = prev.muted;
+            }
+        } catch (_) {}
+    }
+
+    function getActiveYouTubePlayer() {
+        try {
+            return document.getElementById('movie_player');
+        } catch (_) {
+            return null;
+        }
+    }
+
+    function isPlayerShowingAd(mp) {
+        return Boolean(mp && mp.classList && (mp.classList.contains('ad-showing') || mp.classList.contains('ad-interrupting')));
+    }
+
     function sweepAdNodes() {
         try {
             injectCosmeticCss();
             if (!isYouTube) return;
-            // Fast live HTMLCollection check avoids expensive full-DOM selector scans on every mutation
-            const adContainers = document.getElementsByClassName('ad-showing');
-            const interrupting = document.getElementsByClassName('ad-interrupting');
-            if ((!adContainers || adContainers.length === 0) && (!interrupting || interrupting.length === 0)) return;
-            const adPlayer = document.querySelector('.html5-video-player.ad-showing video, .html5-video-player.ad-interrupting video');
-            if (adPlayer && Number.isFinite(adPlayer.duration) && adPlayer.duration > 0) {
-                adPlayer.muted = true;
-                adPlayer.playbackRate = 16;
-                if (adPlayer.currentTime < adPlayer.duration - 0.1) {
-                    adPlayer.currentTime = adPlayer.duration;
+            cleanupYouTubeBackdrops();
+            const mp = getActiveYouTubePlayer();
+            if (!isPlayerShowingAd(mp)) {
+                restorePostAdVideoState();
+                return;
+            }
+            const skipBtn = mp.querySelector('.ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-skip-ad-button, .yt-spec-button-shape-next--ad-skip, .ytp-ad-overlay-close-button');
+            if (skipBtn && skipBtn.offsetParent !== null && typeof skipBtn.click === 'function') {
+                const rect = skipBtn.getBoundingClientRect ? skipBtn.getBoundingClientRect() : null;
+                const style = window.getComputedStyle ? window.getComputedStyle(skipBtn) : null;
+                if (rect && rect.width > 0 && rect.height > 0 && (!style || (style.opacity !== '0' && style.visibility !== 'hidden' && style.display !== 'none'))) {
+                    skipBtn.click();
+                    return;
                 }
             }
-            const skipBtn = document.querySelector('.ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-skip-ad-button, .yt-spec-button-shape-next--ad-skip, .ytp-ad-overlay-close-button');
-            if (skipBtn && typeof skipBtn.click === 'function') {
-                skipBtn.click();
+            const adPlayer = mp.querySelector('video');
+            if (adPlayer) {
+                if (!savedAdStateRef.state) {
+                    savedAdStateRef.state = {
+                        muted: Boolean(adPlayer.muted)
+                    };
+                }
+                adPlayer.muted = true;
             }
         } catch (_) {}
     }
@@ -1199,13 +3176,42 @@ impl ShieldEngine {
     window.addEventListener('load', () => {
         injectCosmeticCss();
         stripAnchorPings();
+        if (isYouTube) cleanupYouTubeBackdrops();
     }, { once: true });
 
     if (isYouTube) {
         let sweepScheduled = false;
+        let backdropScheduled = false;
+        let hadAd = false;
+        let postAdTimer = null;
         const observer = new MutationObserver(() => {
-            if (sweepScheduled) return;
-            if (!document.getElementsByClassName('ad-showing').length) return;
+            const hasAd = isPlayerShowingAd(getActiveYouTubePlayer());
+            const adJustEnded = !hasAd && hadAd;
+            if (hasAd) {
+                hadAd = true;
+                if (postAdTimer) {
+                    clearTimeout(postAdTimer);
+                    postAdTimer = null;
+                }
+            } else if (adJustEnded) {
+                hadAd = false;
+                restorePostAdVideoState();
+                if (postAdTimer) clearTimeout(postAdTimer);
+                postAdTimer = setTimeout(() => {
+                    postAdTimer = null;
+                    cleanupYouTubeBackdrops();
+                }, 1200);
+            }
+            const hasBackdropOrEnforcement = document.getElementsByTagName('tp-yt-iron-overlay-backdrop').length > 0
+                || document.getElementsByTagName('ytd-enforcement-message-view-model').length > 0;
+            if (hasBackdropOrEnforcement && !backdropScheduled) {
+                backdropScheduled = true;
+                setTimeout(() => {
+                    backdropScheduled = false;
+                    cleanupYouTubeBackdrops();
+                }, 50);
+            }
+            if (sweepScheduled || (!hasAd && !adJustEnded)) return;
             sweepScheduled = true;
             setTimeout(() => {
                 sweepScheduled = false;
@@ -1215,7 +3221,12 @@ impl ShieldEngine {
         const startObserver = () => {
             if (document.documentElement) {
                 injectCosmeticCss();
-                observer.observe(document.documentElement, { childList: true, subtree: true });
+                observer.observe(document.documentElement, {
+                    childList: true,
+                    subtree: true,
+                    attributes: true,
+                    attributeFilter: ['opened']
+                });
             } else {
                 setTimeout(startObserver, 50);
             }
@@ -1223,7 +3234,8 @@ impl ShieldEngine {
         startObserver();
     }
 })();"#
-        .replacen("__COSMETIC_CSS__", COSMETIC_CSS, 1)
+        .replacen("__YOUTUBE_COSMETIC_CSS__", YOUTUBE_COSMETIC_CSS, 1)
+        .replacen("__GENERIC_COSMETIC_CSS__", GENERIC_COSMETIC_CSS, 1)
     }
 
     /// Built-in YouTube NonStop extension script: keeps visibility active, heartbeats `_lact`,
@@ -1234,8 +3246,17 @@ impl ShieldEngine {
         }
 
         r#"(function() {
-    const host = ((window.location && window.location.hostname) || '').toLowerCase();
-    const isAuthHost = /^(accounts|myaccount|ogs)\.(google|youtube)\.com$/i.test(host) || host.endsWith('.accounts.google.com') || /^(appleid|idmsa)\.apple\.com$/i.test(host) || /(^|\.)(x\.com|twitter\.com|twimg\.com|arkoselabs\.com|funcaptcha\.com|challenges\.cloudflare\.com|microsoft\.com|live\.com|microsoftonline\.com|office\.com|office365\.com|outlook\.com|sharepoint\.com|onenote\.com|msauth\.net|msftauth\.net|msidentity\.com|sfx\.ms|windows\.net|azure\.com|xbox\.com|bing\.com|msn\.com)$/i.test(host);
+    let host = ((window.location && window.location.hostname) || '').toLowerCase();
+    if (!host) {
+        try {
+            let win = window;
+            for (let i = 0; i < 4 && !host && win && win.parent && win.parent !== win; i++) {
+                win = win.parent;
+                host = ((win.location && win.location.hostname) || '').toLowerCase();
+            }
+        } catch (_) {}
+    }
+    const isAuthHost = /^(accounts|myaccount|ogs|drive|docs|mail|classroom|calendar|meet|sites|keep|contacts|photos|play|clients[1-6])\.(google|youtube)\.com$/i.test(host) || host.endsWith('.accounts.google.com') || /^(appleid|idmsa)\.apple\.com$/i.test(host) || /(^|\.)(googleusercontent\.com|usercontent\.google\.com|gstatic\.com|x\.com|twitter\.com|twimg\.com|arkoselabs\.com|funcaptcha\.com|challenges\.cloudflare\.com|microsoft\.com|live\.com|microsoftonline\.com|office\.com|office365\.com|outlook\.com|sharepoint\.com|onenote\.com|msauth\.net|msftauth\.net|msidentity\.com|sfx\.ms|windows\.net|azure\.com|xbox\.com|bing\.com|msn\.com)$/i.test(host);
     if (isAuthHost || !/(^|\.)(youtube\.com|youtu\.be)$/i.test(host)) return;
 
     try { Object.defineProperty(document, 'hidden', { get: () => false, configurable: true }); } catch (_) {}
@@ -1261,38 +3282,6 @@ impl ShieldEngine {
         }
     }, 5000);
 
-    let lastUserInputAt = 0;
-    const markUserInput = (e) => {
-        if (e && e.isTrusted === false) return;
-        lastUserInputAt = Date.now();
-    };
-    document.addEventListener('pointerdown', markUserInput, true);
-    document.addEventListener('mousedown', markUserInput, true);
-    document.addEventListener('click', (e) => {
-        if (e && e.isTrusted && e.target && e.target.closest && e.target.closest('.ytp-play-button')) {
-            lastUserInputAt = Date.now();
-        }
-    }, true);
-    document.addEventListener('keydown', (e) => {
-        if (!e || e.isTrusted === false) return;
-        if (e.key === ' ' || e.code === 'Space' || e.key === 'k' || e.key === 'K' || e.key === 'MediaPlayPause') {
-            lastUserInputAt = Date.now();
-        }
-    }, true);
-
-    function resumeVideos() {
-        const videos = document.getElementsByTagName('video');
-        for (let i = 0; i < videos.length; i++) {
-            const v = videos[i];
-            if (v && v.paused && !v.ended) {
-                try {
-                    const p = v.play();
-                    if (p && typeof p.catch === 'function') p.catch(() => {});
-                } catch (_) {}
-            }
-        }
-    }
-
     function dismissYouThere() {
         try {
             const candidates = document.querySelectorAll(
@@ -1312,27 +3301,12 @@ impl ShieldEngine {
             }
             if (dismissed) {
                 refreshLact();
-                resumeVideos();
             }
             return dismissed;
         } catch (_) {
             return false;
         }
     }
-
-    document.addEventListener('pause', (e) => {
-        const video = e.target;
-        if (!video || video.tagName !== 'VIDEO' || video.ended) return;
-        if (Date.now() - lastUserInputAt <= 1200) return;
-        setTimeout(() => {
-            if (dismissYouThere() && video.paused && !video.ended) {
-                try {
-                    const p = video.play();
-                    if (p && typeof p.catch === 'function') p.catch(() => {});
-                } catch (_) {}
-            }
-        }, 80);
-    }, true);
 })();"#
     }
 }
@@ -1431,6 +3405,35 @@ mod tests {
     }
 
     #[test]
+    fn test_blocks_1ms_dog_connection_fingerprint_probes() {
+        let engine = ShieldEngine::new();
+        engine.set_netshield_mode(NetShieldMode::AdsTrackersMalware);
+        let disabled = HashSet::new();
+
+        for probe_url in [
+            "https://probe.1ms.dog/fp",
+            "https://probe.dog.1msapp.com:9443/fp",
+        ] {
+            assert_eq!(
+                engine.evaluate_url_with_context(
+                    probe_url,
+                    Some("who.1ms.dog"),
+                    &disabled,
+                    "fetch",
+                    "GET"
+                ),
+                (true, Some(NetShieldCategory::Tracker)),
+                "expected {probe_url} to be blocked as tracker"
+            );
+        }
+
+        assert!(
+            !engine.should_block_url("https://who.1ms.dog/api/me", Some("who.1ms.dog"), &disabled),
+            "main who.1ms.dog API must not be blocked"
+        );
+    }
+
+    #[test]
     fn test_does_not_false_positive_on_legitimate_domains_or_substring_hosts() {
         let engine = ShieldEngine::new();
         let disabled = HashSet::new();
@@ -1514,7 +3517,8 @@ mod tests {
         let script = engine.build_shield_script(true);
         assert!(script.contains(".yt-spec-button-shape-next--ad-skip"));
         assert!(!script.contains(". yt-spec-button-shape-next--ad-skip"));
-        assert!(script.contains("getElementsByClassName('ad-showing')"));
+        assert!(script.contains("mp.classList.contains('ad-showing')"));
+        assert!(script.contains("mp.classList.contains('ad-interrupting')"));
         assert!(!script.contains("document.hidden"));
     }
 
@@ -1707,6 +3711,36 @@ mod tests {
             Some("x.com"),
             false
         ));
+        assert!(!ShieldEngine::should_allow_native_popup(
+            "https://myaccount.google.com/?utm_source=OGB",
+            Some("gemini.google.com"),
+            false
+        ));
+        assert!(!ShieldEngine::should_allow_native_popup(
+            "https://myaccount.google.com/?utm_source=OGB",
+            Some("gemini.google.com"),
+            true
+        ));
+        assert!(!ShieldEngine::should_allow_native_popup(
+            "https://www.facebook.com/somepage",
+            Some("google.com"),
+            false
+        ));
+        assert!(!ShieldEngine::should_allow_native_popup(
+            "https://www.facebook.com/somepage",
+            Some("google.com"),
+            true
+        ));
+        assert!(!ShieldEngine::should_allow_native_popup(
+            "https://accounts.google.com/SignOutOptions",
+            Some("gemini.google.com"),
+            false
+        ));
+        assert!(ShieldEngine::should_allow_native_popup(
+            "https://github.com/login/oauth/authorize?client_id=1",
+            Some("example.com"),
+            true
+        ));
     }
 
     #[test]
@@ -1804,9 +3838,1090 @@ mod tests {
         assert!(enabled.contains("_lact"));
         assert!(enabled.contains("yt-confirm-dialog-renderer"));
         assert!(enabled.contains("ytmusic-you-there-renderer"));
+        for forbidden in [".play()", ".pause()", "playVideo", "pauseVideo", "addEventListener('pause'"] {
+            assert!(
+                !enabled.contains(forbidden),
+                "yt nonstop script must not auto-play/pause video ({forbidden})"
+            );
+        }
 
         let disabled = engine.build_yt_nonstop_script(false);
         assert!(disabled.contains("disabled"));
         assert!(!disabled.contains("_lact"));
+    }
+
+    #[test]
+    fn test_youtube_playback_endpoints_not_blocked_while_ad_endpoints_are() {
+        let engine = ShieldEngine::new();
+        let disabled = HashSet::new();
+        assert!(!engine.should_block_url(
+            "https://www.youtube.com/api/stats/atr?ns=yt",
+            Some("www.youtube.com"),
+            &disabled
+        ));
+        assert!(!engine.should_block_url(
+            "https://www.youtube.com/ptracking?pltype=content",
+            Some("www.youtube.com"),
+            &disabled
+        ));
+        assert!(!engine.should_block_url(
+            "https://www.youtube.com/youtubei/v1/log_event?alt=json",
+            Some("www.youtube.com"),
+            &disabled
+        ));
+        // Even when EasyPrivacy-style engine rules explicitly block YouTube playback/attestation
+        // endpoints, they must stay allowed so YouTube does not throw error 282054944.
+        let ep_engine = adblock::Engine::new_with_list_text(
+            "||youtube.com/api/stats/atr\n\
+             ||youtube.com/ptracking\n\
+             ||youtube.com/youtubei/v1/log_event\n\
+             ||youtube.com/api/stats/playback\n\
+             ||jnn-pa.googleapis.com^\n",
+        );
+        if let Ok(mut guard) = engine.engine.write() {
+            *guard = Some(Arc::new(ep_engine));
+        }
+        assert!(!engine.should_block_url(
+            "https://www.youtube.com/api/stats/atr?ns=yt&ver=2",
+            Some("www.youtube.com"),
+            &disabled
+        ));
+        assert!(!engine.should_block_url(
+            "https://www.youtube.com/ptracking?pltype=content",
+            Some("www.youtube.com"),
+            &disabled
+        ));
+        assert!(!engine.should_block_url(
+            "https://www.youtube.com/youtubei/v1/log_event?alt=json",
+            Some("www.youtube.com"),
+            &disabled
+        ));
+        assert!(!engine.should_block_url(
+            "https://www.youtube.com/api/stats/playback?ns=yt",
+            Some("www.youtube.com"),
+            &disabled
+        ));
+        assert!(!engine.should_block_url(
+            "https://www.youtube.com/api/stats/qoe?docid=abc",
+            Some("www.youtube.com"),
+            &disabled
+        ));
+        assert!(!engine.should_block_url(
+            "https://jnn-pa.googleapis.com/$rpc/google.internal.waa.v1.Waa/Create",
+            Some("www.youtube.com"),
+            &disabled
+        ));
+        assert!(!engine.should_block_url(
+            "https://www.youtube.com/api/jnn/v1/GenerateIT",
+            Some("www.youtube.com"),
+            &disabled
+        ));
+        assert!(!engine.should_block_url(
+            "https://www.youtube.com/api/stats/delayplay?ns=yt",
+            Some("www.youtube.com"),
+            &disabled
+        ));
+        assert!(!engine.should_block_url(
+            "https://www.youtube.com/ad_companion",
+            Some("www.youtube.com"),
+            &disabled
+        ));
+        assert!(!engine.should_block_url(
+            "https://www.google.com/js/th/abc123.js",
+            Some("www.youtube.com"),
+            &disabled
+        ));
+        assert!(engine.should_block_url(
+            "https://www.youtube.com/api/stats/qoe?adformat=1",
+            Some("www.youtube.com"),
+            &disabled
+        ));
+        assert!(engine.should_block_url(
+            "https://www.youtube.com/api/stats/ads?adformat=1",
+            Some("www.youtube.com"),
+            &disabled
+        ));
+        assert!(engine.should_block_url(
+            "https://www.youtube.com/youtubei/v1/player/ad_break",
+            Some("www.youtube.com"),
+            &disabled
+        ));
+        assert!(engine.should_block_url(
+            "https://www.youtube.com/pagead/viewthroughconversion",
+            Some("www.youtube.com"),
+            &disabled
+        ));
+    }
+
+    #[test]
+    fn test_youtube_shield_script_removes_iron_overlay_backdrop_after_ads() {
+        let engine = ShieldEngine::new();
+        let enabled = engine.build_shield_script(true);
+        assert!(enabled.contains("tp-yt-iron-overlay-backdrop"));
+        assert!(enabled.contains("ytd-enforcement-message-view-model"));
+        assert!(enabled.contains("cleanupYouTubeBackdrops"));
+        assert!(enabled.contains("attributeFilter: ['opened']"));
+        assert!(enabled.contains("#dismiss-button"));
+        for forbidden in [".play()", ".pause()", "playVideo", "pauseVideo", "addEventListener('pause'"] {
+            assert!(
+                !enabled.contains(forbidden),
+                "shield script must not auto-play/pause video ({forbidden})"
+            );
+        }
+
+        let disabled = engine.build_shield_script(false);
+        assert!(!disabled.contains("tp-yt-iron-overlay-backdrop"));
+    }
+
+    #[test]
+    fn test_youtube_cosmetic_css_excludes_generic_bait_and_player_ads() {
+        let engine = ShieldEngine::new();
+        let script = engine.build_shield_script(true);
+
+        // Locate the YouTube CSS string inside `isYouTube ? '...' : '...'`.
+        let ternary = script
+            .split("style.textContent = isYouTube ? '")
+            .nth(1)
+            .expect("missing isYouTube ternary in shield script");
+        let yt_css = ternary
+            .split("' : '")
+            .next()
+            .expect("missing generic branch separator in shield script");
+
+        assert!(yt_css.contains("ytd-ad-slot-renderer"));
+        assert!(yt_css.contains("ytd-enforcement-message-view-model"));
+        for bait in [
+            "#player-ads",
+            "#masthead-ad",
+            ".adsbygoogle",
+            ".ad-banner",
+            ".ad-slot",
+            ".ad-container",
+            ".advertisement",
+        ] {
+            assert!(
+                !yt_css.contains(bait),
+                "YouTube cosmetic CSS must not hide bait selector {bait}"
+            );
+        }
+        for forbidden in [".play()", ".pause()", "playVideo", "pauseVideo", "addEventListener('pause'"] {
+            assert!(
+                !script.contains(forbidden),
+                "shield script must not auto-play/pause video ({forbidden})"
+            );
+        }
+    }
+
+    #[test]
+    fn test_youtube_ad_fallback_clicks_skip_and_mutes_without_speed_or_seek_hacks() {
+        let engine = ShieldEngine::new();
+        let script = engine.build_shield_script(true);
+
+        assert!(script.contains("restorePostAdVideoState"));
+        assert!(script.contains("skipBtn.offsetParent !== null"));
+        assert!(script.contains("getActiveYouTubePlayer"));
+        assert!(script.contains("mp.querySelector"));
+        assert!(script.contains("rect.width > 0"));
+        assert!(script.contains("style.opacity !== '0'"));
+        assert!(!script.contains("playbackRate = 16"));
+        assert!(!script.contains("adPlayer.currentTime ="));
+        for forbidden in [".play()", ".pause()", "playVideo", "pauseVideo", "addEventListener('pause'"] {
+            assert!(
+                !script.contains(forbidden),
+                "shield script must not auto-play/pause video ({forbidden})"
+            );
+        }
+    }
+
+    #[test]
+    fn test_youtube_adblock_script_is_strictly_scoped_and_has_no_video_play_pause() {
+        let engine = ShieldEngine::new();
+        let enabled = engine.build_youtube_adblock_script(true);
+
+        let gate_end = enabled
+            .find("if (!isYouTube || isAuthHost) return;")
+            .expect("missing YouTube-only early return gate");
+        let gate_prefix = &enabled[..gate_end];
+        assert!(gate_prefix.contains(r"youtube\.com"));
+        assert!(gate_prefix.contains(r"youtube-nocookie\.com"));
+        assert!(gate_prefix.contains("isAuthHost"));
+
+        for hook in [
+            "ytInitialPlayerResponse",
+            "window.fetch",
+            "XMLHttpRequest.prototype",
+            "JSON.stringify",
+            "Node.prototype.appendChild",
+            "window.setTimeout",
+            "Map.prototype.has",
+            "Array.prototype.push",
+            "Promise.prototype.then",
+        ] {
+            let hook_pos = enabled
+                .find(hook)
+                .unwrap_or_else(|| panic!("expected hook `{hook}` in YouTube adblock script"));
+            assert!(
+                hook_pos > gate_end,
+                "hook `{hook}` must only install after YouTube host gate"
+            );
+        }
+
+        for required in [
+            "adPlacements",
+            "playerAds",
+            "adSlots",
+            "no_ads",
+            "adClientParams",
+            "onAbnormalityDetected",
+            "loadVideoById",
+            "3037019",
+            "Something went wrong",
+            "This content isn't available",
+            "282054944",
+            "SSAP, AD",
+            "onSnackbarMessage",
+            "createCommentParams",
+            "17000",
+            "getRealRequestUrl",
+            "origReqUrlGet",
+            "respUrl",
+            "['eafg', 'oaeb', 'channel']",
+        ] {
+            assert!(
+                enabled.contains(required),
+                "expected `{required}` handling in YouTube adblock script"
+            );
+        }
+
+        for forbidden in [
+            "adBreakHeartbeatParams",
+            "enforcementMessageViewModel",
+            "bkaEnforcementMessageViewModel",
+            "Function.prototype.toString =",
+            "Function.prototype.toString=",
+            "JSON.parse =",
+            "Response.prototype.json =",
+            ".play()",
+            ".pause()",
+            "playVideo",
+            "pauseVideo",
+            "addEventListener('pause'",
+        ] {
+            assert!(
+                !enabled.contains(forbidden),
+                "YouTube adblock script must not contain `{forbidden}`"
+            );
+        }
+
+        let paused = engine.build_youtube_adblock_script(false);
+        assert!(paused.contains("paused"));
+        for disabled_absent in [
+            "window.fetch",
+            "JSON.stringify",
+            "Promise.prototype.then",
+            "onAbnormalityDetected",
+            "loadVideoById",
+        ] {
+            assert!(
+                !paused.contains(disabled_absent),
+                "disabled script must not contain `{disabled_absent}`"
+            );
+        }
+    }
+
+    #[test]
+    fn test_allows_google_drive_docs_and_pdf_viewer_resources() {
+        let engine = ShieldEngine::new();
+        let disabled = HashSet::new();
+
+        for allowed in [
+            "https://drive.google.com/file/d/abc123/view",
+            "https://docs.google.com/viewerng/meta?id=abc",
+            "https://clients6.google.com/drive/v2internal/files",
+            "https://www.gstatic.com/_/boq-drive/_/js/k=boq-drive/m=view,ad,pop/d=1",
+            "https://lh3.googleusercontent.com/drive-viewer/AKGpiha123",
+            "https://drive.usercontent.google.com/download?id=abc",
+            "https://content.googleapis.com/drive/v3/files/abc",
+            "https://play.google.com/log?format=json",
+        ] {
+            assert!(
+                !engine.should_block_url(allowed, Some("drive.google.com"), &disabled),
+                "expected {allowed} on drive.google.com NOT to be blocked"
+            );
+            assert!(
+                !engine.should_block_url(allowed, Some("courses.example.edu"), &disabled),
+                "expected embedded {allowed} NOT to be blocked"
+            );
+        }
+
+        for blocked in [
+            "https://imasdk.googleapis.com/js/sdkloader/ima3.js",
+            "https://firebaselogging.googleapis.com/v0cc/log",
+            "https://adservice.google.com/adsid/integrator.js",
+            "https://analytics.google.com/g/collect?v=2",
+        ] {
+            assert!(
+                engine.should_block_url(blocked, Some("news.com"), &disabled),
+                "expected {blocked} on news.com to remain blocked"
+            );
+        }
+    }
+
+    #[test]
+    fn test_adblock_rust_rules_cosmetic_css_and_cache_roundtrip() {
+        let abpvn_sample = "\
+||stream.example.test/ads/$script
+||lh3.googleusercontent.com/*=s0$image,domain=stream.example.test|googleapiscdn.com
+stream.example.test##.pc-catfixx
+stream.example.test##.Ads
+";
+        let engine = ShieldEngine::new();
+        assert!(!engine.status_flags().0);
+        assert!(engine.load_from_filter_lists_text(&[abpvn_sample]));
+        assert!(engine.status_flags().0);
+
+        let disabled = HashSet::new();
+        assert!(engine.should_block_url_with_context(
+            "https://stream.example.test/ads/banner.js",
+            Some("stream.example.test"),
+            &disabled,
+            "script",
+            "get",
+        ));
+        assert!(engine.should_block_url_with_context(
+            "https://lh3.googleusercontent.com/banner-ad-gif=s0",
+            Some("stream.example.test"),
+            &disabled,
+            "image",
+            "get",
+        ));
+        assert!(!engine.should_block_url_with_context(
+            "https://lh3.googleusercontent.com/drive-viewer/img=s0",
+            Some("drive.google.com"),
+            &disabled,
+            "image",
+            "get",
+        ));
+        assert!(!engine.should_block_url_with_context(
+            "https://lh3.googleusercontent.com/avatar=s0",
+            Some("example.com"),
+            &disabled,
+            "image",
+            "get",
+        ));
+
+        let css = engine
+            .cosmetic_css_for_url("https://stream.example.test/", &disabled)
+            .expect("expected cosmetic css");
+        assert!(css.contains(".pc-catfixx"));
+        assert!(css.contains(".Ads"));
+        assert!(css.contains("display: none !important"));
+
+        let mut paused = HashSet::new();
+        paused.insert("stream.example.test".to_string());
+        assert!(engine
+            .cosmetic_css_for_url("https://stream.example.test/", &paused)
+            .is_none());
+        assert!(engine
+            .cosmetic_css_for_url("https://www.youtube.com/watch?v=dQw4w9WgXcQ", &disabled)
+            .is_none());
+
+        // Verify serialized engine cache round-trip
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "tpt_adblock_cache_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let bytes = engine
+            .engine
+            .read()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .serialize();
+        std::fs::write(tmp_dir.join(FILTER_CACHE_FILENAME), bytes).unwrap();
+
+        let reloaded = ShieldEngine::new();
+        assert!(reloaded.load_cached_engine(&tmp_dir));
+        assert!(reloaded.should_block_url_with_context(
+            "https://lh3.googleusercontent.com/banner-ad-gif=s0",
+            Some("stream.example.test"),
+            &disabled,
+            "image",
+            "get",
+        ));
+        let reloaded_css = reloaded
+            .cosmetic_css_for_url("https://stream.example.test/", &disabled)
+            .unwrap();
+        assert!(reloaded_css.contains(".pc-catfixx"));
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_netshield_mode_and_proxy_port_defaults_and_roundtrip() {
+        let engine = ShieldEngine::new();
+        assert_eq!(engine.netshield_mode(), NetShieldMode::Off);
+        assert_eq!(engine.proxy_port(), None);
+        assert_eq!(engine.netshield_counts(), (0, 0, 0));
+
+        engine.set_netshield_mode(NetShieldMode::MalwareOnly);
+        assert_eq!(engine.netshield_mode(), NetShieldMode::MalwareOnly);
+
+        engine.set_netshield_mode(NetShieldMode::AdsTrackersMalware);
+        assert_eq!(engine.netshield_mode(), NetShieldMode::AdsTrackersMalware);
+
+        engine.set_netshield_mode(NetShieldMode::Off);
+        assert_eq!(engine.netshield_mode(), NetShieldMode::Off);
+
+        engine.set_proxy_port(Some(41234));
+        assert_eq!(engine.proxy_port(), Some(41234));
+        engine.set_proxy_port(Some(0));
+        assert_eq!(engine.proxy_port(), None);
+        engine.set_proxy_port(None);
+        assert_eq!(engine.proxy_port(), None);
+    }
+
+    #[test]
+    fn test_malware_and_tracker_constants_are_valid_and_disjoint() {
+        assert!(!MALWARE_DOMAINS.is_empty());
+        assert!(!TRACKER_DOMAINS.is_empty());
+
+        let blocked_set: HashSet<&str> = BLOCKED_DOMAINS.iter().copied().collect();
+        let mut malware_set = HashSet::with_capacity(MALWARE_DOMAINS.len());
+        for &d in MALWARE_DOMAINS {
+            assert!(!d.is_empty());
+            assert!(!d.ends_with('.'), "malware domain has trailing dot: {d}");
+            assert!(
+                !d.bytes().any(|b| b.is_ascii_uppercase()),
+                "malware domain must be lowercase: {d}"
+            );
+            assert!(malware_set.insert(d), "duplicate malware domain: {d}");
+            assert!(
+                !blocked_set.contains(d),
+                "malware domain overlaps BLOCKED_DOMAINS: {d}"
+            );
+            assert!(
+                !ShieldEngine::is_auth_exempt_host(Some(d)),
+                "malware domain overlaps auth exempt list: {d}"
+            );
+        }
+        for &d in MALWARE_DOMAINS {
+            let mut rest = d;
+            while let Some(dot) = rest.find('.') {
+                let parent = &rest[dot + 1..];
+                assert!(
+                    !malware_set.contains(parent),
+                    "redundant subdomain {d} in MALWARE_DOMAINS (parent {parent} already present)"
+                );
+                rest = parent;
+            }
+        }
+
+        let mut tracker_set = HashSet::with_capacity(TRACKER_DOMAINS.len());
+        for &d in TRACKER_DOMAINS {
+            assert!(!d.is_empty());
+            assert!(!d.ends_with('.'), "tracker domain has trailing dot: {d}");
+            assert!(
+                !d.bytes().any(|b| b.is_ascii_uppercase()),
+                "tracker domain must be lowercase: {d}"
+            );
+            assert!(tracker_set.insert(d), "duplicate tracker domain: {d}");
+            assert!(
+                blocked_set.contains(d),
+                "tracker domain must match BLOCKED_DOMAINS: {d}"
+            );
+            assert!(
+                !ShieldEngine::is_auth_exempt_host(Some(d)),
+                "tracker domain overlaps auth exempt list: {d}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_classify_netshield_host_modes_subdomains_loopback_and_auth_exempt() {
+        let engine = ShieldEngine::new();
+        assert!(engine.load_from_filter_lists_text(&["||custom-ad-cdn.example^"]));
+
+        // Off mode classifies nothing.
+        assert_eq!(
+            engine.classify_netshield_host("coinhive.com", NetShieldMode::Off),
+            None
+        );
+        assert_eq!(
+            engine.classify_netshield_host("google-analytics.com", NetShieldMode::Off),
+            None
+        );
+        assert_eq!(
+            engine.classify_netshield_host("doubleclick.net", NetShieldMode::Off),
+            None
+        );
+
+        // MalwareOnly classifies malware + subdomains only.
+        assert_eq!(
+            engine.classify_netshield_host("coinhive.com", NetShieldMode::MalwareOnly),
+            Some(NetShieldCategory::Malware)
+        );
+        assert_eq!(
+            engine.classify_netshield_host("  CDN.CoinHive.com. ", NetShieldMode::MalwareOnly),
+            Some(NetShieldCategory::Malware)
+        );
+        assert_eq!(
+            engine.classify_netshield_host("malware.wicar.org", NetShieldMode::MalwareOnly),
+            Some(NetShieldCategory::Malware)
+        );
+        assert_eq!(
+            engine.classify_netshield_host("dl.malware.wicar.org", NetShieldMode::MalwareOnly),
+            Some(NetShieldCategory::Malware)
+        );
+        assert_eq!(
+            engine.classify_netshield_host("google-analytics.com", NetShieldMode::MalwareOnly),
+            None
+        );
+        assert_eq!(
+            engine.classify_netshield_host("doubleclick.net", NetShieldMode::MalwareOnly),
+            None
+        );
+        assert_eq!(
+            engine.classify_netshield_host("pixel.shop.co.uk", NetShieldMode::MalwareOnly),
+            None
+        );
+
+        // AdsTrackersMalware classifies all three categories and honors loopback + auth exemptions.
+        assert_eq!(
+            engine.classify_netshield_host("sub.authedmine.com", NetShieldMode::AdsTrackersMalware),
+            Some(NetShieldCategory::Malware)
+        );
+        assert_eq!(
+            engine.classify_netshield_host(
+                "www.google-analytics.com",
+                NetShieldMode::AdsTrackersMalware
+            ),
+            Some(NetShieldCategory::Tracker)
+        );
+        assert_eq!(
+            engine.classify_netshield_host("pixel.shop.co.uk", NetShieldMode::AdsTrackersMalware),
+            Some(NetShieldCategory::Tracker)
+        );
+        assert_eq!(
+            engine.classify_netshield_host("doubleclick.net", NetShieldMode::AdsTrackersMalware),
+            Some(NetShieldCategory::Ad)
+        );
+        assert_eq!(
+            engine.classify_netshield_host("ads.news.com", NetShieldMode::AdsTrackersMalware),
+            Some(NetShieldCategory::Ad)
+        );
+        assert_eq!(
+            engine.classify_netshield_host(
+                "custom-ad-cdn.example",
+                NetShieldMode::AdsTrackersMalware
+            ),
+            Some(NetShieldCategory::Ad)
+        );
+
+        for allowed in [
+            "",
+            "localhost",
+            "app.localhost",
+            "127.0.0.1",
+            "127.0.0.42",
+            "::1",
+            "[::1]",
+            "accounts.google.com",
+            "drive.google.com",
+            "challenges.cloudflare.com",
+            "login.microsoftonline.com",
+            "github.com",
+        ] {
+            assert_eq!(
+                engine.classify_netshield_host(allowed, NetShieldMode::AdsTrackersMalware),
+                None,
+                "expected {allowed} not to be classified by NetShield"
+            );
+        }
+    }
+
+    #[test]
+    fn test_netshield_malware_only_and_full_modes_with_disabled_hosts() {
+        let engine = ShieldEngine::new();
+        let mut disabled = HashSet::new();
+        disabled.insert("example.com".to_string());
+        disabled.insert("coinhive.com".to_string());
+
+        // Off mode respects disabled_hosts for everything.
+        engine.set_netshield_mode(NetShieldMode::Off);
+        assert_eq!(
+            engine.evaluate_url_with_context(
+                "https://coinhive.com/lib/coinhive.min.js",
+                Some("example.com"),
+                &disabled,
+                "script",
+                "get",
+            ),
+            (false, None)
+        );
+
+        // MalwareOnly blocks malware even when page_host or target_host is in disabled_hosts or auth-exempt.
+        engine.set_netshield_mode(NetShieldMode::MalwareOnly);
+        assert_eq!(
+            engine.evaluate_url_with_context(
+                "https://coinhive.com/lib/coinhive.min.js",
+                Some("example.com"),
+                &disabled,
+                "script",
+                "get",
+            ),
+            (true, Some(NetShieldCategory::Malware))
+        );
+        assert_eq!(
+            engine.evaluate_url_with_context(
+                "https://sub.dridex.net/payload.js",
+                Some("accounts.google.com"),
+                &disabled,
+                "script",
+                "get",
+            ),
+            (true, Some(NetShieldCategory::Malware))
+        );
+        assert!(engine.should_block_navigation(
+            "https://coinhive.com/",
+            Some("example.com"),
+            &disabled,
+        ));
+        // Ads and trackers are NOT blocked on disabled_hosts in MalwareOnly mode.
+        assert_eq!(
+            engine.evaluate_url_with_context(
+                "https://doubleclick.net/ads.js",
+                Some("example.com"),
+                &disabled,
+                "script",
+                "get",
+            ),
+            (false, None)
+        );
+        assert_eq!(
+            engine.evaluate_url_with_context(
+                "https://www.google-analytics.com/analytics.js",
+                Some("example.com"),
+                &disabled,
+                "script",
+                "get",
+            ),
+            (false, None)
+        );
+        // On non-disabled hosts, TPT Shield still blocks ads/trackers without NetShield category.
+        assert_eq!(
+            engine.evaluate_url_with_context(
+                "https://doubleclick.net/ads.js",
+                Some("other.com"),
+                &disabled,
+                "script",
+                "get",
+            ),
+            (true, None)
+        );
+
+        // AdsTrackersMalware blocks all three categories even when page_host is in disabled_hosts.
+        engine.set_netshield_mode(NetShieldMode::AdsTrackersMalware);
+        assert_eq!(
+            engine.evaluate_url_with_context(
+                "https://doubleclick.net/ads.js",
+                Some("example.com"),
+                &disabled,
+                "script",
+                "get",
+            ),
+            (true, Some(NetShieldCategory::Ad))
+        );
+        assert_eq!(
+            engine.evaluate_url_with_context(
+                "https://www.google-analytics.com/analytics.js",
+                Some("example.com"),
+                &disabled,
+                "script",
+                "get",
+            ),
+            (true, Some(NetShieldCategory::Tracker))
+        );
+        assert!(engine.should_block_navigation(
+            "https://doubleclick.net/",
+            Some("example.com"),
+            &disabled,
+        ));
+    }
+
+    #[test]
+    fn test_netshield_checker_and_category_counters() {
+        let engine = Arc::new(ShieldEngine::new());
+        let checker = engine.netshield_checker();
+
+        assert_eq!(checker("coinhive.com"), Some(NetShieldCategory::Malware));
+        assert_eq!(
+            checker("google-analytics.com"),
+            Some(NetShieldCategory::Tracker)
+        );
+        assert_eq!(checker("doubleclick.net"), Some(NetShieldCategory::Ad));
+        assert_eq!(checker("github.com"), None);
+
+        engine.record_netshield_block(NetShieldCategory::Ad);
+        engine.record_netshield_block(NetShieldCategory::Ad);
+        engine.record_netshield_block(NetShieldCategory::Tracker);
+        engine.record_netshield_block(NetShieldCategory::Malware);
+        engine.record_netshield_block(NetShieldCategory::Malware);
+        engine.record_netshield_block(NetShieldCategory::Malware);
+        assert_eq!(engine.netshield_counts(), (2, 1, 3));
+    }
+
+    #[test]
+    fn test_build_curl_args_and_loopback_proxy_routing() {
+        let url = "https://easylist.to/easylist/easylist.txt";
+        let direct = ShieldEngine::build_curl_args(url, None);
+        assert!(!direct.iter().any(|a| a == "--proxy"));
+        assert_eq!(direct.last().map(String::as_str), Some(url));
+
+        let zero_port = ShieldEngine::build_curl_args(url, Some(0));
+        assert!(!zero_port.iter().any(|a| a == "--proxy"));
+
+        let proxied = ShieldEngine::build_curl_args(url, Some(41234));
+        let proxy_idx = proxied
+            .iter()
+            .position(|a| a == "--proxy")
+            .expect("missing --proxy flag");
+        assert_eq!(proxied[proxy_idx + 1], "http://127.0.0.1:41234");
+        assert_eq!(proxied.last().map(String::as_str), Some(url));
+
+        // Verify curl.exe actually sends the request through the local proxy listener.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let port = listener.local_addr().unwrap().port();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            let (mut stream, _) = listener.accept().expect("accept curl");
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+            let mut buf = [0u8; 2048];
+            let n = stream.read(&mut buf).unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+            let _ = tx.send(req);
+            let body = "||blocked.test^\n";
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = stream.write_all(resp.as_bytes());
+        });
+
+        let fetched = ShieldEngine::fetch_url_via_system_curl(
+            "http://netshield-proxy-test.invalid/list.txt",
+            Some(port),
+        );
+        handle.join().expect("proxy thread join");
+        let raw_req = rx.recv().expect("received request");
+        assert!(
+            raw_req.starts_with("GET http://netshield-proxy-test.invalid/list.txt HTTP/1."),
+            "unexpected proxy request: {raw_req}"
+        );
+        assert_eq!(fetched.as_deref(), Some("||blocked.test^\n"));
+    }
+
+    #[test]
+    fn test_classify_netshield_host_port_normalization_and_ipv6() {
+        let engine = ShieldEngine::new();
+        assert!(engine.load_from_filter_lists_text(&[
+            "||localhost^\n||127.0.0.1^\n||[::1]^\n||accounts.google.com^\n"
+        ]));
+
+        assert_eq!(
+            engine.classify_netshield_host("coinhive.com:443", NetShieldMode::MalwareOnly),
+            Some(NetShieldCategory::Malware)
+        );
+        assert_eq!(
+            engine.classify_netshield_host("CoInHiVe.CoM.:443", NetShieldMode::AdsTrackersMalware),
+            Some(NetShieldCategory::Malware)
+        );
+        assert_eq!(
+            engine.classify_netshield_host("doubleclick.net:443", NetShieldMode::AdsTrackersMalware),
+            Some(NetShieldCategory::Ad)
+        );
+        assert_eq!(
+            engine.classify_netshield_host(
+                "google-analytics.com:443",
+                NetShieldMode::AdsTrackersMalware
+            ),
+            Some(NetShieldCategory::Tracker)
+        );
+        assert_eq!(
+            engine.classify_netshield_host(
+                "sub.google-analytics.com:8443",
+                NetShieldMode::AdsTrackersMalware
+            ),
+            Some(NetShieldCategory::Tracker)
+        );
+        assert_eq!(
+            engine.classify_netshield_host("ads.news.com:8080", NetShieldMode::AdsTrackersMalware),
+            Some(NetShieldCategory::Ad)
+        );
+
+        for allowed in [
+            "localhost:3000",
+            "app.localhost:5173",
+            "127.0.0.1:8080",
+            "[::1]:8080",
+            "::1",
+            "::ffff:127.0.0.1",
+            "accounts.google.com:443",
+        ] {
+            assert_eq!(
+                engine.classify_netshield_host(allowed, NetShieldMode::AdsTrackersMalware),
+                None,
+                "expected {allowed} to return None after port/IPv6 normalization"
+            );
+        }
+    }
+
+    #[test]
+    fn test_evaluate_url_exempts_loopback_even_with_ad_or_tracker_paths() {
+        let engine = ShieldEngine::new();
+        engine.set_netshield_mode(NetShieldMode::AdsTrackersMalware);
+        let empty = HashSet::new();
+
+        for url in [
+            "http://127.0.0.1:8080/ads/banner.js",
+            "http://localhost:3000/track.js",
+            "http://[::1]:8080/ads/banner.js",
+            "http://app.localhost:5173/pixel.gif",
+        ] {
+            assert_eq!(
+                engine.evaluate_url_with_context(url, Some("localhost"), &empty, "script", "get"),
+                (false, None),
+                "expected loopback dev server URL {url} not to be blocked or counted"
+            );
+            assert!(
+                !engine.should_block_navigation(url, Some("localhost"), &empty),
+                "expected loopback navigation {url} not to be blocked"
+            );
+        }
+    }
+
+    #[test]
+    fn test_curl_neutralizes_no_proxy_when_proxy_port_is_set() {
+        let url = "http://netshield-noproxy-test.invalid/list.txt";
+        let args = ShieldEngine::build_curl_args(url, Some(41234));
+        let noproxy_idx = args
+            .iter()
+            .position(|a| a == "--noproxy")
+            .expect("missing --noproxy flag");
+        assert_eq!(args[noproxy_idx + 1], "");
+
+        let cmd = ShieldEngine::build_curl_command(url, Some(41234));
+        let envs: Vec<(String, Option<String>)> = cmd
+            .get_envs()
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    v.map(|val| val.to_string_lossy().into_owned()),
+                )
+            })
+            .collect();
+        assert!(envs
+            .iter()
+            .any(|(k, v)| k.eq_ignore_ascii_case("no_proxy") && v.is_none()));
+
+        // Verify curl.exe still routes through 127.0.0.1:<port> even when NO_PROXY=* is set in env.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let port = listener.local_addr().unwrap().port();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            let (mut stream, _) = listener.accept().expect("accept curl");
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+            let mut buf = [0u8; 2048];
+            let n = stream.read(&mut buf).unwrap_or(0);
+            let _ = tx.send(String::from_utf8_lossy(&buf[..n]).into_owned());
+            let body = "||noproxy-bypassed.test^\n";
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = stream.write_all(resp.as_bytes());
+        });
+
+        let mut proxied_cmd = ShieldEngine::build_curl_command(url, Some(port));
+        proxied_cmd.env("NO_PROXY", "*").env("no_proxy", "*");
+        let out = proxied_cmd.output().expect("run curl.exe");
+        handle.join().expect("proxy thread join");
+        assert!(out.status.success(), "curl failed: {:?}", out.status);
+        let raw_req = rx.recv().expect("received request");
+        assert!(
+            raw_req.starts_with("GET http://netshield-noproxy-test.invalid/list.txt HTTP/1."),
+            "unexpected proxy request: {raw_req}"
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "||noproxy-bypassed.test^\n"
+        );
+    }
+
+    #[test]
+    fn test_hardening_popup_bypasses_loopback_ipv6_cache_bounds_and_curl_proto() {
+        // Non-auth sites cannot bypass popup blocker via sized about:blank popunders
+        assert!(!ShieldEngine::should_allow_native_popup(
+            "about:blank",
+            Some("popunder-site.example"),
+            true
+        ));
+        assert!(!ShieldEngine::should_allow_native_popup(
+            "",
+            Some("popunder-site.example"),
+            true
+        ));
+        // Dangerous non-HTTP schemes are never allowed even if opener is auth-exempt
+        assert!(!ShieldEngine::should_allow_native_popup(
+            "javascript:alert(1)",
+            Some("x.com"),
+            true
+        ));
+        assert!(!ShieldEngine::should_allow_native_popup(
+            "file:///C:/Windows/System32/cmd.exe",
+            Some("accounts.google.com"),
+            true
+        ));
+
+        // Curl args lock protocols to HTTP/HTTPS and separate options from URL with `--`
+        let args = ShieldEngine::build_curl_args("https://easylist.to/easylist/easylist.txt", None);
+        assert!(args.windows(2).any(|w| w == ["--proto", "=http,https"]));
+        assert!(args.windows(2).any(|w| w == ["--proto-redir", "=http,https"]));
+        assert_eq!(args.get(args.len() - 2).map(String::as_str), Some("--"));
+        assert!(ShieldEngine::fetch_url_via_system_curl("file:///C:/Windows/win.ini", None).is_none());
+        assert!(ShieldEngine::fetch_url_via_system_curl("https://example.com/\nfoo", None).is_none());
+
+        // IPv4-mapped IPv6 loopback is exempt in evaluate_url_with_context
+        let engine = ShieldEngine::new();
+        engine.set_netshield_mode(NetShieldMode::AdsTrackersMalware);
+        let empty = HashSet::new();
+        assert_eq!(
+            engine.evaluate_url_with_context(
+                "http://[::ffff:127.0.0.1]:8080/ads/banner.js",
+                Some("localhost"),
+                &empty,
+                "script",
+                "get",
+            ),
+            (false, None)
+        );
+
+        // Empty rule or host never matches
+        assert!(!ShieldEngine::host_matches_rule("example.com", ""));
+        assert!(!ShieldEngine::host_matches_rule("", "example.com"));
+        assert!(!ShieldEngine::host_matches_rule("", ""));
+
+        // IP addresses return themselves as registrable domain
+        assert_eq!(ShieldEngine::registrable_domain("192.168.1.1"), "192.168.1.1");
+        assert!(ShieldEngine::is_third_party("192.168.1.2", "192.168.1.1"));
+
+        // Empty cache file is rejected before deserialization
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "tpt_adblock_empty_cache_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        std::fs::write(tmp_dir.join(FILTER_CACHE_FILENAME), b"").unwrap();
+        assert!(!engine.load_cached_engine(&tmp_dir));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+
+        // Concurrent cache refreshes get unique temp filenames
+        let p1 = ShieldEngine::next_cache_tmp_path(Path::new("."));
+        let p2 = ShieldEngine::next_cache_tmp_path(Path::new("."));
+        assert_ne!(p1, p2);
+
+        // Explicitly blocked YouTube ad hosts (e.g. ads.youtube.com) are not playback-exempt
+        assert!(engine.should_block_url(
+            "https://ads.youtube.com/ptracking?pltype=ad",
+            Some("www.youtube.com"),
+            &empty,
+        ));
+        assert!(engine.should_block_url(
+            "https://ads.youtube.com/api/stats/playback?ns=yt",
+            Some("www.youtube.com"),
+            &empty,
+        ));
+    }
+
+    #[test]
+    fn test_partial_refresh_preserves_existing_engine_and_cleans_tmp() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "tpt_adblock_partial_refresh_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+
+        let engine = ShieldEngine::new();
+        let empty = HashSet::new();
+
+        // When no engine is loaded yet, partial downloads are allowed and cached.
+        assert!(engine.apply_downloaded_filter_lists(
+            &tmp_dir,
+            &["||existing-ad.example^\n".to_string()],
+            FILTER_LIST_URLS.len(),
+        ));
+        assert!(engine.status_flags().0);
+        assert!(engine.should_block_url(
+            "https://existing-ad.example/script.js",
+            Some("site.example"),
+            &empty,
+        ));
+        let cache_path = tmp_dir.join(FILTER_CACHE_FILENAME);
+        let original_cache = std::fs::read(&cache_path).expect("cached engine_v2.dat");
+        assert!(!original_cache.is_empty());
+
+        // When a healthy engine is already loaded, a partial refresh (< expected_count)
+        // must NOT overwrite in-memory engine or cached engine_v2.dat.
+        assert!(!engine.apply_downloaded_filter_lists(
+            &tmp_dir,
+            &["||new-partial-ad.example^\n".to_string()],
+            FILTER_LIST_URLS.len(),
+        ));
+        assert!(engine.should_block_url(
+            "https://existing-ad.example/script.js",
+            Some("site.example"),
+            &empty,
+        ));
+        assert!(!engine.should_block_url(
+            "https://new-partial-ad.example/script.js",
+            Some("site.example"),
+            &empty,
+        ));
+        assert_eq!(
+            std::fs::read(&cache_path).expect("read cached engine_v2.dat"),
+            original_cache
+        );
+
+        // When all expected filter lists succeed, the engine and cache ARE replaced.
+        let full_lists = vec![
+            "||existing-ad.example^\n".to_string(),
+            "||new-full-ad.example^\n".to_string(),
+        ];
+        assert!(engine.apply_downloaded_filter_lists(&tmp_dir, &full_lists, full_lists.len()));
+        assert!(engine.should_block_url(
+            "https://new-full-ad.example/script.js",
+            Some("site.example"),
+            &empty,
+        ));
+
+        // If renaming over target fails (e.g. target is a directory), no .tmp file is left behind.
+        let bad_dir = tmp_dir.join("rename_fail");
+        std::fs::create_dir_all(bad_dir.join(FILTER_CACHE_FILENAME)).unwrap();
+        assert!(engine.apply_downloaded_filter_lists(&bad_dir, &full_lists, full_lists.len()));
+        let leftover_tmp = std::fs::read_dir(&bad_dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .any(|e| e.file_name().to_string_lossy().ends_with(".tmp"));
+        assert!(!leftover_tmp, ".tmp file must be cleaned up on write/rename error");
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

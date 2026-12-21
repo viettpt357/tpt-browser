@@ -1,9 +1,12 @@
 use url::Url;
 
+use crate::storage::SearchEngine;
+
 pub const NEWTAB_URL: &str = "velo://newtab";
 pub const HISTORY_URL: &str = "velo://history";
 pub const DOWNLOADS_URL: &str = "velo://downloads";
 pub const SETTINGS_URL: &str = "velo://settings";
+pub const BOOKMARKS_URL: &str = "velo://bookmarks";
 
 const TRACKING_PARAMS: &[&str] = &[
     "utm_source",
@@ -78,6 +81,7 @@ pub fn is_privileged_internal_url(raw_url: &str) -> bool {
         || trimmed.eq_ignore_ascii_case(HISTORY_URL)
         || trimmed.eq_ignore_ascii_case(DOWNLOADS_URL)
         || trimmed.eq_ignore_ascii_case(SETTINGS_URL)
+        || trimmed.eq_ignore_ascii_case(BOOKMARKS_URL)
 }
 
 pub fn is_internal_url(raw_url: &str) -> bool {
@@ -92,8 +96,79 @@ pub fn is_http_or_https(raw_url: &str) -> bool {
     matches!(parsed.scheme(), "http" | "https") && parsed.host_str().is_some()
 }
 
+fn is_safe_file_parsed_url(parsed: &Url) -> bool {
+    if !parsed.scheme().eq_ignore_ascii_case("file") {
+        return false;
+    }
+    if parsed.as_str().chars().any(char::is_control) {
+        return false;
+    }
+    if let Some(host) = parsed.host_str() {
+        if matches!(host, "." | "?") {
+            return false;
+        }
+    }
+    let path = parsed.path();
+    if path.starts_with("/./")
+        || path.starts_with("/?/")
+        || path.starts_with("//./")
+        || path.starts_with("//?/")
+    {
+        return false;
+    }
+    if let Ok(fp) = parsed.to_file_path() {
+        if let Some(s) = fp.to_str() {
+            if is_windows_device_namespace(s) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn has_file_device_namespace_raw(raw_url: &str) -> bool {
+    let trimmed = raw_url.trim();
+    let Some(after_scheme) = trimmed
+        .get(..5)
+        .filter(|s| s.eq_ignore_ascii_case("file:"))
+        .map(|_| &trimmed[5..])
+    else {
+        return false;
+    };
+    let rest = after_scheme.trim_start_matches(['/', '\\']);
+    is_windows_device_namespace(rest)
+        || rest.starts_with("./")
+        || rest.starts_with(r".\")
+        || rest.starts_with("?/")
+        || rest.starts_with(r"?\")
+        || rest == "."
+        || rest == "?"
+}
+
 pub fn is_file_url(raw_url: &str) -> bool {
-    Url::parse(raw_url.trim()).is_ok_and(|parsed| parsed.scheme().eq_ignore_ascii_case("file"))
+    let trimmed = raw_url.trim();
+    !has_file_device_namespace_raw(trimmed)
+        && Url::parse(trimmed).is_ok_and(|parsed| is_safe_file_parsed_url(&parsed))
+}
+
+pub fn is_extension_url(raw_url: &str) -> bool {
+    Url::parse(raw_url.trim()).is_ok_and(|parsed| {
+        parsed.scheme().eq_ignore_ascii_case("chrome-extension")
+            && parsed.username().is_empty()
+            && parsed.password().is_none()
+            && parsed.port().is_none()
+            && parsed
+                .host_str()
+                .is_some_and(|h| !h.is_empty() && h.bytes().all(|b| b.is_ascii_alphanumeric()))
+    })
+}
+
+pub fn is_view_source_http_url(raw_url: &str) -> bool {
+    let trimmed = raw_url.trim();
+    trimmed
+        .get(..12)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("view-source:"))
+        && is_http_or_https(trimmed[12..].trim())
 }
 
 pub fn is_safe_navigation_url(raw_url: &str) -> bool {
@@ -105,10 +180,19 @@ pub fn is_safe_navigation_url_for_tab(raw_url: &str, allow_file: bool) -> bool {
     if trimmed.eq_ignore_ascii_case("about:blank") {
         return true;
     }
-    if trimmed.len() >= 5 && trimmed[..5].eq_ignore_ascii_case("blob:") {
-        return true;
+    if trimmed.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("blob:")) {
+        let inner = &trimmed[5..];
+        if inner.chars().any(char::is_control) {
+            return false;
+        }
+        return is_http_or_https(inner)
+            || is_extension_url(inner)
+            || (allow_file && is_file_url(inner));
     }
-    is_http_or_https(trimmed) || (allow_file && is_file_url(trimmed))
+    is_http_or_https(trimmed)
+        || is_extension_url(trimmed)
+        || is_view_source_http_url(trimmed)
+        || (allow_file && is_file_url(trimmed))
 }
 
 pub fn extract_host(raw_url: &str) -> Option<String> {
@@ -136,7 +220,7 @@ pub fn clean_tracking_url(raw_url: &str) -> String {
         return trimmed.to_string();
     };
 
-    if parsed.query().is_none() {
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.query().is_none() {
         return trimmed.to_string();
     }
 
@@ -186,7 +270,7 @@ fn looks_like_host_or_domain(input: &str) -> bool {
             "" => true,
             port_part => port_part
                 .strip_prefix(':')
-                .is_some_and(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit())),
+                .is_some_and(|p| !p.is_empty() && p.parse::<u16>().is_ok()),
         };
     } else {
         match authority.rsplit_once(':') {
@@ -196,7 +280,7 @@ fn looks_like_host_or_domain(input: &str) -> bool {
     };
 
     if let Some(port) = port_opt {
-        if port.is_empty() || !port.chars().all(|c| c.is_ascii_digit()) {
+        if port.is_empty() || port.parse::<u16>().is_err() {
             return false;
         }
     }
@@ -259,10 +343,119 @@ fn strip_matching_quotes(s: &str) -> &str {
     }
 }
 
+fn is_windows_device_namespace(s: &str) -> bool {
+    s.starts_with(r"\\.\")
+        || s.starts_with(r"\\?\")
+        || s.starts_with("//./")
+        || s.starts_with("//?/")
+}
+
 fn looks_like_windows_path(s: &str) -> bool {
+    if s.chars().any(char::is_control) || is_windows_device_namespace(s) {
+        return false;
+    }
     let b = s.as_bytes();
-    (b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/'))
-        || s.starts_with(r"\\")
+    if b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/') {
+        return true;
+    }
+    if let Some(unc) = s.strip_prefix(r"\\") {
+        let mut parts = unc.split(['\\', '/']);
+        let server = parts.next().unwrap_or("");
+        let share = parts.next().unwrap_or("");
+        return !server.is_empty()
+            && !matches!(server, "." | "?")
+            && !share.is_empty();
+    }
+    false
+}
+
+/// Expands quotes, `~`, `%ENVVAR%`, and bare drive roots (`C:`) into a Windows filesystem path.
+pub fn expand_windows_path(input: &str) -> Option<String> {
+    let unquoted = strip_matching_quotes(input.trim()).trim();
+    if unquoted.is_empty() {
+        return None;
+    }
+
+    let expanded = if unquoted == "~"
+        || unquoted.starts_with("~/")
+        || unquoted.starts_with("~\\")
+    {
+        let home = std::env::var("USERPROFILE")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| std::env::var("HOME").ok().filter(|s| !s.trim().is_empty()))?;
+        let rest = unquoted[1..].trim_start_matches(['/', '\\']);
+        if rest.is_empty() {
+            home
+        } else {
+            std::path::Path::new(&home)
+                .join(rest)
+                .to_string_lossy()
+                .into_owned()
+        }
+    } else if let Some(after_pct) = unquoted.strip_prefix('%') {
+        if let Some(end_pct) = after_pct.find('%').filter(|&idx| idx > 0) {
+            let var_name = &after_pct[..end_pct];
+            if !var_name.contains(['/', '\\', ' ']) {
+                let val = std::env::var(var_name)
+                    .ok()
+                    .filter(|s| !s.trim().is_empty())?;
+                let rest = after_pct[end_pct + 1..].trim_start_matches(['/', '\\']);
+                if rest.is_empty() {
+                    val
+                } else {
+                    std::path::Path::new(&val)
+                        .join(rest)
+                        .to_string_lossy()
+                        .into_owned()
+                }
+            } else {
+                unquoted.to_string()
+            }
+        } else {
+            unquoted.to_string()
+        }
+    } else if unquoted.len() == 2
+        && unquoted.as_bytes()[0].is_ascii_alphabetic()
+        && unquoted.as_bytes()[1] == b':'
+    {
+        format!("{unquoted}\\")
+    } else {
+        unquoted.to_string()
+    };
+
+    looks_like_windows_path(&expanded).then_some(expanded)
+}
+
+pub fn local_path_from_input(input: &str) -> Option<std::path::PathBuf> {
+    let trimmed = strip_matching_quotes(input.trim()).trim();
+    if trimmed.is_empty()
+        || trimmed.chars().any(char::is_control)
+        || is_windows_device_namespace(trimmed)
+    {
+        return None;
+    }
+    if trimmed
+        .get(..7)
+        .is_some_and(|s| s.eq_ignore_ascii_case("file://"))
+    {
+        if has_file_device_namespace_raw(trimmed) {
+            return None;
+        }
+        if let Ok(parsed) = Url::parse(trimmed) {
+            if parsed.scheme().eq_ignore_ascii_case("file") {
+                if !is_safe_file_parsed_url(&parsed) {
+                    return None;
+                }
+                return parsed.to_file_path().ok().filter(|p| {
+                    p.to_str()
+                        .is_none_or(|s| !is_windows_device_namespace(s))
+                });
+            }
+        }
+        return None;
+    }
+    expand_windows_path(trimmed).map(std::path::PathBuf::from)
 }
 
 fn path_to_file_url(path: &std::path::Path) -> Option<String> {
@@ -288,13 +481,20 @@ fn resolve_local_path_to_file_url(trimmed: &str) -> Option<String> {
         return None;
     }
 
+    if unquoted.chars().any(char::is_control) || is_windows_device_namespace(unquoted) {
+        return None;
+    }
+
     if unquoted
         .get(..7)
         .is_some_and(|s| s.eq_ignore_ascii_case("file://"))
     {
+        if has_file_device_namespace_raw(unquoted) {
+            return None;
+        }
         if let Ok(parsed) = Url::parse(unquoted) {
             if parsed.scheme().eq_ignore_ascii_case("file") {
-                return Some(parsed.to_string());
+                return is_safe_file_parsed_url(&parsed).then(|| parsed.to_string());
             }
         }
         let rest = &unquoted[7..];
@@ -305,8 +505,8 @@ fn resolve_local_path_to_file_url(trimmed: &str) -> Option<String> {
         return None;
     }
 
-    if looks_like_windows_path(unquoted) {
-        return path_to_file_url(std::path::Path::new(unquoted));
+    if let Some(expanded) = expand_windows_path(unquoted) {
+        return path_to_file_url(std::path::Path::new(&expanded));
     }
 
     if unquoted.contains(['/', '\\']) {
@@ -322,6 +522,17 @@ fn resolve_local_path_to_file_url(trimmed: &str) -> Option<String> {
 }
 
 pub fn resolve_input(input: &str) -> String {
+    resolve_input_with_options(input, SearchEngine::Google, true)
+}
+
+pub fn resolve_input_with_options(input: &str, engine: SearchEngine, strip_tracking: bool) -> String {
+    let maybe_clean = |u: &str| {
+        if strip_tracking {
+            clean_tracking_url(u)
+        } else {
+            u.to_string()
+        }
+    };
     let trimmed = input.trim();
     if trimmed.is_empty()
         || trimmed.eq_ignore_ascii_case(NEWTAB_URL)
@@ -345,6 +556,38 @@ pub fn resolve_input(input: &str) -> String {
         return DOWNLOADS_URL.to_string();
     }
 
+    if trimmed.eq_ignore_ascii_case(BOOKMARKS_URL)
+        || trimmed.eq_ignore_ascii_case("tpt://bookmarks")
+        || trimmed.eq_ignore_ascii_case("about:bookmarks")
+    {
+        return BOOKMARKS_URL.to_string();
+    }
+
+    if trimmed.eq_ignore_ascii_case(SETTINGS_URL)
+        || trimmed.eq_ignore_ascii_case("tpt://settings")
+        || trimmed.eq_ignore_ascii_case("about:settings")
+        || trimmed.eq_ignore_ascii_case("velo://extensions")
+        || trimmed.eq_ignore_ascii_case("tpt://extensions")
+        || trimmed.eq_ignore_ascii_case("chrome://extensions")
+        || trimmed.eq_ignore_ascii_case("edge://extensions")
+        || trimmed.eq_ignore_ascii_case("about:extensions")
+    {
+        return SETTINGS_URL.to_string();
+    }
+
+    if is_extension_url(trimmed) {
+        if let Ok(parsed) = Url::parse(trimmed) {
+            return parsed.to_string();
+        }
+    }
+
+    if is_view_source_http_url(trimmed) {
+        let inner = trimmed[12..].trim();
+        if let Ok(parsed) = Url::parse(inner) {
+            return format!("view-source:{}", maybe_clean(parsed.as_str()));
+        }
+    }
+
     if let Some(file_url) = resolve_local_path_to_file_url(trimmed) {
         return file_url;
     }
@@ -353,19 +596,20 @@ pub fn resolve_input(input: &str) -> String {
         || trimmed.get(..8).is_some_and(|s| s.eq_ignore_ascii_case("https://"))
     {
         if let Ok(parsed) = Url::parse(trimmed) {
-            return clean_tracking_url(parsed.as_str());
+            return maybe_clean(parsed.as_str());
         }
     }
 
     if looks_like_host_or_domain(trimmed) {
         let candidate = format!("https://{trimmed}");
         if let Ok(parsed) = Url::parse(&candidate) {
-            return clean_tracking_url(parsed.as_str());
+            return maybe_clean(parsed.as_str());
         }
     }
 
     format!(
-        "https://www.google.com/search?q={}",
+        "{}{}",
+        engine.search_url_prefix(),
         percent_encode_query(trimmed)
     )
 }
@@ -394,6 +638,208 @@ pub fn resolve_quick_find_url(raw_input: &str) -> Option<String> {
             percent_encode_query(trimmed)
         ))
     }
+}
+
+pub fn build_google_translate_url(raw_url: &str) -> Option<String> {
+    let trimmed = raw_url.trim();
+    if !is_http_or_https(trimmed) {
+        return None;
+    }
+    Some(format!(
+        "https://translate.google.com/translate?sl=auto&tl=en&u={}",
+        percent_encode_query(trimmed)
+    ))
+}
+
+pub fn build_google_translate_text_url(text: &str) -> Option<String> {
+    let normalized: String = text
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let clipped: String = normalized.chars().take(2000).collect();
+    let trimmed = clipped.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "https://translate.google.com/?sl=auto&tl=en&text={}&op=translate",
+        percent_encode_query(trimmed)
+    ))
+}
+
+pub fn build_google_search_url(query: &str) -> Option<String> {
+    build_search_url_with_engine(query, SearchEngine::Google)
+}
+
+pub fn build_search_url_with_engine(query: &str, engine: SearchEngine) -> Option<String> {
+    let normalized: String = query
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let clipped: String = normalized.chars().take(500).collect();
+    let trimmed = clipped.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "{}{}",
+        engine.search_url_prefix(),
+        percent_encode_query(trimmed)
+    ))
+}
+
+fn is_non_public_ipv4(v4: std::net::Ipv4Addr) -> bool {
+    let octets = v4.octets();
+    v4.is_loopback()
+        || v4.is_private()
+        || v4.is_link_local()
+        || v4.is_unspecified()
+        || v4.is_broadcast()
+        || v4.is_multicast()
+        || octets[0] == 0
+        || (octets[0] == 100 && (octets[1] & 0xC0) == 64)
+        || (octets[0] == 198 && (octets[1] & 0xFE) == 18)
+        || octets[0] >= 240
+}
+
+fn ipv4_from_segments(hi: u16, lo: u16) -> std::net::Ipv4Addr {
+    std::net::Ipv4Addr::new((hi >> 8) as u8, hi as u8, (lo >> 8) as u8, lo as u8)
+}
+
+pub fn is_local_or_private_host(raw_host: &str) -> bool {
+    let trimmed = raw_host.trim().trim_end_matches('.');
+    if trimmed.is_empty() || trimmed.contains('@') {
+        return false;
+    }
+    let without_port = if let Some(rest) = trimmed.strip_prefix('[') {
+        if let Some((inner, after)) = rest.split_once(']') {
+            if after.is_empty()
+                || after
+                    .strip_prefix(':')
+                    .is_some_and(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+            {
+                inner
+            } else {
+                trimmed
+            }
+        } else {
+            trimmed
+        }
+    } else if let Some((h, port)) = trimmed.split_once(':') {
+        if !h.contains(':') && !port.contains(':') && port.bytes().all(|b| b.is_ascii_digit()) {
+            h
+        } else {
+            trimmed
+        }
+    } else {
+        trimmed
+    };
+    let host = without_port
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if host.is_empty() {
+        return false;
+    }
+    if host == "localhost"
+        || host.ends_with(".localhost")
+        || host.ends_with(".local")
+        || host.ends_with(".internal")
+    {
+        return true;
+    }
+    let ip_candidate = host.split('%').next().unwrap_or(&host);
+    if let Ok(ip) = ip_candidate.parse::<std::net::IpAddr>() {
+        return match ip {
+            std::net::IpAddr::V4(v4) => is_non_public_ipv4(v4),
+            std::net::IpAddr::V6(v6) => {
+                if let Some(v4) = v6.to_ipv4_mapped() {
+                    return is_non_public_ipv4(v4);
+                }
+                let segs = v6.segments();
+                // IPv4-compatible IPv6 (::/96)
+                if segs[..6] == [0, 0, 0, 0, 0, 0] && !v6.is_unspecified() && !v6.is_loopback() {
+                    return is_non_public_ipv4(ipv4_from_segments(segs[6], segs[7]));
+                }
+                // IPv4-translated IPv6 (::ffff:0:0:0/96, SIIT)
+                if segs[..6] == [0, 0, 0, 0, 0xffff, 0] {
+                    return is_non_public_ipv4(ipv4_from_segments(segs[6], segs[7]));
+                }
+                // Well-known NAT64 (64:ff9b::/96)
+                if segs[..6] == [0x0064, 0xff9b, 0, 0, 0, 0]
+                    && is_non_public_ipv4(ipv4_from_segments(segs[6], segs[7]))
+                {
+                    return true;
+                }
+                // Local-use NAT64 (64:ff9b:1::/48)
+                if segs[0] == 0x0064 && segs[1] == 0xff9b && segs[2] == 0x0001 {
+                    if segs[4] == 0 && segs[5] == 0 {
+                        if is_non_public_ipv4(ipv4_from_segments(segs[6], segs[7])) {
+                            return true;
+                        }
+                    } else if (segs[4] >> 8) == 0 && segs[6] == 0 && segs[7] == 0 {
+                        let v4 = std::net::Ipv4Addr::new(
+                            (segs[3] >> 8) as u8,
+                            segs[3] as u8,
+                            segs[4] as u8,
+                            (segs[5] >> 8) as u8,
+                        );
+                        if is_non_public_ipv4(v4) {
+                            return true;
+                        }
+                    }
+                }
+                // 6to4 (2002::/16)
+                if segs[0] == 0x2002 && is_non_public_ipv4(ipv4_from_segments(segs[1], segs[2])) {
+                    return true;
+                }
+                v6.is_loopback()
+                    || v6.is_unspecified()
+                    || v6.is_multicast()
+                    || (segs[0] & 0xfe00) == 0xfc00
+                    || (segs[0] & 0xffc0) == 0xfe80
+                    || (segs[0] & 0xffc0) == 0xfec0
+            }
+        };
+    }
+    false
+}
+
+pub fn upgrade_http_to_https_if_eligible(raw_url: &str) -> Option<String> {
+    let parsed = Url::parse(raw_url.trim()).ok()?;
+    if parsed.scheme() != "http" {
+        return None;
+    }
+    let host = parsed.host_str()?;
+    if is_local_or_private_host(host) {
+        return None;
+    }
+    let mut upgraded = parsed;
+    if upgraded.port() == Some(80) {
+        let _ = upgraded.set_port(None);
+    }
+    upgraded.set_scheme("https").ok()?;
+    Some(upgraded.to_string())
+}
+
+pub fn should_block_local_network_request(request_url: &str, tab_host: Option<&str>) -> bool {
+    let Some(req_host) = extract_host(request_url) else {
+        return false;
+    };
+    if !is_local_or_private_host(&req_host) {
+        return false;
+    }
+    let Some(page_host) = tab_host else {
+        return false;
+    };
+    !is_local_or_private_host(page_host)
 }
 
 #[cfg(test)]
@@ -577,8 +1023,8 @@ mod tests {
     #[test]
     fn test_resolve_local_paths_and_file_urls() {
         assert_eq!(
-            resolve_input(r"C:\Users\viett\index.html"),
-            "file:///C:/Users/viett/index.html"
+            resolve_input(r"C:\Users\test\index.html"),
+            "file:///C:/Users/test/index.html"
         );
         assert_eq!(
             resolve_input(r#""C:\My Docs\my page.html""#),
@@ -589,18 +1035,298 @@ mod tests {
             "file:///D:/docs/guide.htm"
         );
         assert_eq!(
-            resolve_input("file:///C:/Users/viett/index.html#top"),
-            "file:///C:/Users/viett/index.html#top"
+            resolve_input("file:///C:/Users/test/index.html#top"),
+            "file:///C:/Users/test/index.html#top"
         );
-        assert!(is_file_url("file:///C:/Users/viett/index.html"));
+        assert!(is_file_url("file:///C:/Users/test/index.html"));
         assert!(!is_file_url("https://example.com"));
         assert!(!is_safe_navigation_url_for_tab(
-            "file:///C:/Users/viett/index.html",
+            "file:///C:/Users/test/index.html",
             false
         ));
         assert!(is_safe_navigation_url_for_tab(
-            "file:///C:/Users/viett/index.html",
+            "file:///C:/Users/test/index.html",
             true
+        ));
+        assert_eq!(resolve_input("C:"), "file:///C:/");
+        assert_eq!(resolve_input("d:"), "file:///D:/");
+        if let Ok(profile) = std::env::var("USERPROFILE") {
+            let expected = Url::from_directory_path(&profile)
+                .or_else(|_| Url::from_file_path(&profile))
+                .unwrap()
+                .to_string();
+            assert_eq!(resolve_input("~"), expected);
+            assert_eq!(resolve_input("%USERPROFILE%"), expected);
+        }
+        assert_eq!(
+            local_path_from_input("file:///C:/Users/test/index.html"),
+            Some(std::path::PathBuf::from(r"C:\Users\test\index.html"))
+        );
+        assert_eq!(
+            local_path_from_input(r"D:\docs\guide.htm"),
+            Some(std::path::PathBuf::from(r"D:\docs\guide.htm"))
+        );
+    }
+
+    #[test]
+    fn test_view_source_translate_and_search_helpers() {
+        assert!(is_view_source_http_url("view-source:https://example.com/"));
+        assert!(is_view_source_http_url("VIEW-SOURCE:http://localhost:3000/a"));
+        assert!(!is_view_source_http_url("view-source:file:///C:/secret.txt"));
+        assert!(!is_view_source_http_url("view-source:javascript:alert(1)"));
+        assert!(is_safe_navigation_url("view-source:https://example.com/"));
+        assert_eq!(
+            resolve_input("view-source:https://example.com/?utm_source=x&a=1"),
+            "view-source:https://example.com/?a=1"
+        );
+        assert_eq!(resolve_input("velo://settings"), SETTINGS_URL);
+
+        assert_eq!(
+            build_google_translate_url("https://example.com/hello world"),
+            Some("https://translate.google.com/translate?sl=auto&tl=en&u=https%3A%2F%2Fexample.com%2Fhello%20world".to_string())
+        );
+        assert_eq!(build_google_translate_url("velo://history"), None);
+        assert_eq!(
+            build_google_translate_text_url("  xin   chao\n"),
+            Some("https://translate.google.com/?sl=auto&tl=en&text=xin%20chao&op=translate".to_string())
+        );
+        assert_eq!(build_google_translate_text_url("   \t\n "), None);
+        assert_eq!(
+            build_google_search_url("  rust   ownership\n"),
+            Some("https://www.google.com/search?q=rust%20ownership".to_string())
+        );
+        assert_eq!(build_google_search_url("   \t\n "), None);
+    }
+
+    #[test]
+    fn test_chrome_extension_urls_and_settings_aliases() {
+        assert!(is_extension_url(
+            "chrome-extension://abcdefghijklmnopabcdefghijklmnop/popup.html"
+        ));
+        assert!(!is_extension_url("chrome-extension://bad-id!/popup.html"));
+        assert!(!is_extension_url("https://example.com"));
+        assert!(is_safe_navigation_url_for_tab(
+            "chrome-extension://abcdefghijklmnopabcdefghijklmnop/options.html",
+            false
+        ));
+        assert_eq!(resolve_input("chrome://extensions"), SETTINGS_URL);
+        assert_eq!(resolve_input("edge://extensions"), SETTINGS_URL);
+        assert_eq!(resolve_input("velo://extensions"), SETTINGS_URL);
+        assert_eq!(
+            resolve_input("chrome-extension://abcdefghijklmnopabcdefghijklmnop/popup.html"),
+            "chrome-extension://abcdefghijklmnopabcdefghijklmnop/popup.html"
+        );
+    }
+
+    #[test]
+    fn test_custom_search_engine_and_tracking_toggle() {
+        assert_eq!(
+            resolve_input_with_options("rust lang", SearchEngine::DuckDuckGo, true),
+            "https://duckduckgo.com/?q=rust%20lang"
+        );
+        assert_eq!(
+            build_search_url_with_engine("rust lang", SearchEngine::Brave),
+            Some("https://search.brave.com/search?q=rust%20lang".to_string())
+        );
+        assert_eq!(
+            build_search_url_with_engine("rust", SearchEngine::Startpage),
+            Some("https://www.startpage.com/sp/search?query=rust".to_string())
+        );
+        assert_eq!(
+            build_search_url_with_engine("rust", SearchEngine::Kagi),
+            Some("https://kagi.com/search?q=rust".to_string())
+        );
+        assert_eq!(
+            build_search_url_with_engine("rust", SearchEngine::Bing),
+            Some("https://www.bing.com/search?q=rust".to_string())
+        );
+        assert_eq!(
+            resolve_input_with_options(
+                "https://example.com/a?utm_source=x&ok=1",
+                SearchEngine::Google,
+                false
+            ),
+            "https://example.com/a?utm_source=x&ok=1"
+        );
+    }
+
+    #[test]
+    fn test_https_only_and_local_network_helpers() {
+        assert!(is_local_or_private_host("localhost"));
+        assert!(is_local_or_private_host("dev.localhost"));
+        assert!(is_local_or_private_host("printer.local"));
+        assert!(is_local_or_private_host("127.0.0.1"));
+        assert!(is_local_or_private_host("192.168.1.1"));
+        assert!(is_local_or_private_host("10.0.0.5"));
+        assert!(is_local_or_private_host("172.16.0.1"));
+        assert!(is_local_or_private_host("169.254.169.254"));
+        assert!(is_local_or_private_host("[::1]"));
+        assert!(!is_local_or_private_host("example.com"));
+        assert!(!is_local_or_private_host("8.8.8.8"));
+
+        assert_eq!(
+            upgrade_http_to_https_if_eligible("http://example.com/path?a=1"),
+            Some("https://example.com/path?a=1".to_string())
+        );
+        assert_eq!(
+            upgrade_http_to_https_if_eligible("http://127.0.0.1:8080/api"),
+            None
+        );
+        assert_eq!(
+            upgrade_http_to_https_if_eligible("http://localhost:3000/"),
+            None
+        );
+        assert_eq!(
+            upgrade_http_to_https_if_eligible("https://example.com/"),
+            None
+        );
+
+        assert!(should_block_local_network_request(
+            "http://127.0.0.1:8080/probe",
+            Some("evil.example")
+        ));
+        assert!(should_block_local_network_request(
+            "http://192.168.1.1/",
+            Some("evil.example")
+        ));
+        assert!(!should_block_local_network_request(
+            "http://127.0.0.1:8080/api",
+            Some("localhost")
+        ));
+        assert!(!should_block_local_network_request(
+            "http://192.168.1.2/",
+            Some("192.168.1.1")
+        ));
+        assert!(should_block_local_network_request(
+            "http://[::ffff:127.0.0.1]:8080/probe",
+            Some("evil.example")
+        ));
+        assert!(should_block_local_network_request(
+            "http://[::ffff:192.168.1.1]/",
+            Some("evil.example")
+        ));
+        assert!(!is_safe_navigation_url_for_tab("ééééééé", false));
+    }
+
+    #[test]
+    fn test_hardening_blob_extension_userinfo_ip_variants_and_windows_device_paths() {
+        // Dangerous blob: payloads must be rejected
+        assert!(!is_safe_navigation_url("blob:javascript:alert(1)"));
+        assert!(!is_safe_navigation_url("blob:velo://settings"));
+        assert!(!is_safe_navigation_url("blob:data:text/html,<script>1</script>"));
+        assert!(!is_safe_navigation_url_for_tab("blob:file:///C:/secret.txt", false));
+        assert!(is_safe_navigation_url_for_tab("blob:file:///C:/secret.txt", true));
+        assert!(is_safe_navigation_url(
+            "blob:chrome-extension://abcdefghijklmnopabcdefghijklmnop/page.html"
+        ));
+
+        // chrome-extension:// cannot smuggle userinfo or ports
+        assert!(!is_extension_url(
+            "chrome-extension://user@abcdefghijklmnopabcdefghijklmnop/popup.html"
+        ));
+        assert!(!is_extension_url(
+            "chrome-extension://abcdefghijklmnopabcdefghijklmnop:8080/popup.html"
+        ));
+
+        // clean_tracking_url leaves non-HTTP(S) schemes untouched
+        let data_url = "data:text/plain,hello?utm_source=keepme";
+        assert_eq!(clean_tracking_url(data_url), data_url);
+
+        // Userinfo confusion & alternate IPv4/IPv6 local representations
+        assert_eq!(
+            extract_host("http://accounts.google.com@127.0.0.1:8080/"),
+            Some("127.0.0.1".to_string())
+        );
+        assert!(!is_local_or_private_host("evil.com@localhost"));
+        assert!(is_local_or_private_host("localhost:3000"));
+        assert!(is_local_or_private_host("[::1]:8080"));
+        assert!(is_local_or_private_host("0.1.2.3"));
+        assert!(is_local_or_private_host("198.18.0.1"));
+        assert!(is_local_or_private_host("224.0.0.1"));
+        assert!(is_local_or_private_host("240.0.0.1"));
+        assert!(is_local_or_private_host("[::127.0.0.1]"));
+        assert!(is_local_or_private_host("[fe80::1%eth0]"));
+        assert!(is_local_or_private_host("[ff02::1]"));
+        assert!(should_block_local_network_request(
+            "http://evil.com@0177.0.0.1:8080/admin",
+            Some("evil.example")
+        ));
+        assert!(should_block_local_network_request(
+            "http://[::127.0.0.1]/",
+            Some("evil.example")
+        ));
+        assert!(!should_block_local_network_request(
+            "http://127.0.0.1:8080/api",
+            Some("localhost:3000")
+        ));
+        assert_eq!(
+            upgrade_http_to_https_if_eligible("http://example.com:80/a"),
+            Some("https://example.com/a".to_string())
+        );
+
+        // Windows device namespace and malformed UNC paths are rejected
+        assert_eq!(expand_windows_path(r"\\.\PhysicalDrive0"), None);
+        assert_eq!(expand_windows_path(r"\\.\pipe\my_pipe"), None);
+        assert_eq!(expand_windows_path(r"\\?\C:\Windows"), None);
+        assert_eq!(expand_windows_path(r"\\"), None);
+        assert_eq!(expand_windows_path(r"\\serveronly"), None);
+        assert_eq!(expand_windows_path("C:\\foo\0bar"), None);
+        assert_eq!(
+            expand_windows_path(r"\\fileserver\public\report.pdf"),
+            Some(r"\\fileserver\public\report.pdf".to_string())
+        );
+        assert!(!resolve_input(r"\\.\PhysicalDrive0").starts_with("file://"));
+        assert!(!resolve_input(r"\\.\pipe\foo").starts_with("file://"));
+
+        // file:// Windows device-namespace bypasses must be rejected across all helpers
+        for device_file_url in [
+            r"file://\\.\PhysicalDrive0",
+            "file://./pipe/foo",
+            "file://?/C:/Windows",
+            "file:////?/C:/Windows",
+            "file:////./PhysicalDrive0",
+            "file:///\\\\.\\PhysicalDrive0",
+        ] {
+            assert!(!is_file_url(device_file_url), "expected !is_file_url({device_file_url})");
+            assert!(
+                !is_safe_navigation_url_for_tab(device_file_url, true),
+                "expected !is_safe_navigation_url_for_tab({device_file_url}, true)"
+            );
+            assert_eq!(
+                local_path_from_input(device_file_url),
+                None,
+                "expected local_path_from_input({device_file_url}) == None"
+            );
+            assert!(
+                !resolve_input(device_file_url).starts_with("file://"),
+                "expected resolve_input({device_file_url}) not to produce file://"
+            );
+        }
+
+        // IPv6 transition unwrapping (IPv4-translated, local-use NAT64, 6to4)
+        assert!(is_local_or_private_host("[::ffff:0:127.0.0.1]"));
+        assert!(is_local_or_private_host("[::ffff:0:192.168.1.10]"));
+        assert!(!is_local_or_private_host("[::ffff:0:8.8.8.8]"));
+
+        assert!(is_local_or_private_host("[64:ff9b:1::127.0.0.1]"));
+        assert!(is_local_or_private_host("[64:ff9b:1::10.0.0.1]"));
+        assert!(!is_local_or_private_host("[64:ff9b:1::8.8.8.8]"));
+
+        assert!(is_local_or_private_host("[2002:7f00:0001::]"));
+        assert!(is_local_or_private_host("[2002:c0a8:0101::1]"));
+        assert!(!is_local_or_private_host("[2002:0808:0808::]"));
+
+        assert!(should_block_local_network_request(
+            "http://[64:ff9b:1::127.0.0.1]/admin",
+            Some("evil.example")
+        ));
+        assert!(should_block_local_network_request(
+            "http://[2002:c0a8:0101::1]/",
+            Some("evil.example")
+        ));
+        assert!(should_block_local_network_request(
+            "http://[::ffff:0:127.0.0.1]/",
+            Some("evil.example")
         ));
     }
 }

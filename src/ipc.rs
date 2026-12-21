@@ -1,12 +1,13 @@
 use serde::Deserialize;
 
 use crate::storage::{
-    BookmarkBarVisibility, HistoryAutoDelete, PermissionDecision, SitePermissionKind,
-    TrackingPreventionLevel, VisualSearchProvider,
+    AccentColor, BookmarkBarVisibility, BrowserTheme, FingerprintProtection, HistoryAutoDelete,
+    PermissionDecision, SearchEngine, SitePermissionKind, ToolbarLayout, TrackingPreventionLevel,
 };
 use crate::url_cleaner::{
-    clean_tracking_url, extract_host, is_file_url, is_http_or_https, is_internal_url,
-    is_privileged_internal_url,
+    clean_tracking_url, is_extension_url, is_file_url, is_http_or_https, is_internal_url,
+    is_privileged_internal_url, BOOKMARKS_URL, DOWNLOADS_URL, HISTORY_URL, NEWTAB_URL,
+    SETTINGS_URL,
 };
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -20,6 +21,7 @@ pub enum IpcCommand {
         input: String,
     },
     NewTab,
+    NewWindow,
     NewTabRight {
         after_id: u64,
     },
@@ -38,9 +40,50 @@ pub enum IpcCommand {
     SortTabs,
     QuickFindTab {
         input: String,
+        #[serde(default)]
+        insert_index: Option<usize>,
+        #[serde(default)]
+        target_tab_id: Option<u64>,
     },
     NewIncognitoWindow,
     ReopenClosedTab,
+    BookmarkAllTabs,
+    ZoomIn,
+    ZoomOut,
+    ToggleFullscreen,
+    PrintPage,
+    SavePageAs,
+    TakeScreenshot,
+    ViewPageSource,
+    ToggleDevtools,
+    OpenFindBar,
+    WindowRestore,
+    OpenHistoryTab {
+        tab: String,
+        #[serde(default)]
+        site: Option<String>,
+    },
+    CopyText {
+        text: String,
+    },
+    TranslatePage {
+        #[serde(default)]
+        url: Option<String>,
+    },
+    TranslateTextNewTab {
+        text: String,
+    },
+    SearchTextNewTab {
+        query: String,
+    },
+    ShowQrCode {
+        url: String,
+    },
+    ExecPageContextCommand {
+        command_id: i32,
+        #[serde(default)]
+        fallback: Option<String>,
+    },
     SelectTab {
         id: u64,
         #[serde(default = "default_true")]
@@ -57,9 +100,91 @@ pub enum IpcCommand {
     TogglePin {
         id: u64,
     },
+    ToggleMuteTab {
+        id: u64,
+    },
+    SetTabVolume {
+        id: u64,
+        volume: u8,
+    },
+    ResetAllTabVolumes,
+    ToggleSplitView,
+    SplitWithTab {
+        id: u64,
+    },
+    CloseSplitView,
+    SetSplitRatio {
+        ratio: f64,
+    },
+    CreateTabGroup {
+        tab_id: u64,
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default)]
+        color: Option<String>,
+    },
+    SetTabGroup {
+        tab_id: u64,
+        group_id: Option<u64>,
+    },
+    ToggleTabGroupCollapsed {
+        group_id: u64,
+    },
+    UpdateTabGroup {
+        group_id: u64,
+        name: String,
+        color: String,
+    },
+    UngroupTabs {
+        group_id: u64,
+    },
+    ToggleVerticalTabs,
+    ToggleVerticalTabsCollapsed,
+    CredentialSubmitted {
+        origin: String,
+        username: String,
+        password: String,
+    },
+    SavePendingCredential {
+        username: String,
+    },
+    DismissPendingCredential,
+    AutofillCredential {
+        id: u64,
+    },
+    RevealCredential {
+        id: u64,
+    },
+    UpsertCredential {
+        #[serde(default)]
+        id: Option<u64>,
+        origin: String,
+        username: String,
+        password: String,
+    },
+    DeleteCredential {
+        id: u64,
+    },
+    ResolvePermissionPrompt {
+        request_id: u64,
+        allow: bool,
+        #[serde(default)]
+        remember: bool,
+    },
+    ToggleReaderMode,
+    ToggleForceDarkMode,
+    ImportBookmarks,
+    ExportBookmarks,
+    ImportPasswordsCsv,
+    ExportPasswordsCsv,
     MoveTab {
         id: u64,
         to_index: usize,
+    },
+    DetachTab {
+        id: u64,
+        #[serde(default)]
+        grab_offset_x: Option<f64>,
     },
     ToggleShield,
     ToggleYtNonstop,
@@ -141,28 +266,6 @@ pub enum IpcCommand {
         width: f64,
         height: f64,
     },
-    AppMenuPopupReady,
-    ShowAppMenuPopup {
-        #[serde(default)]
-        x: f64,
-        #[serde(default)]
-        y: f64,
-        #[serde(default)]
-        anchor_height: f64,
-    },
-    CloseAppMenuPopup,
-    ResizeAppMenuPopup {
-        width: f64,
-        height: f64,
-    },
-    NewWindow,
-    ZoomIn,
-    ZoomOut,
-    ToggleFullscreen,
-    PrintPage,
-    TranslatePage,
-    ToggleDevtools,
-    OpenFindBar,
     SetDefaultBrowser,
     OpenHistory,
     OpenDownloads,
@@ -233,6 +336,10 @@ pub enum IpcCommand {
         query: String,
         #[serde(default = "default_true")]
         forward: bool,
+        #[serde(default = "default_true")]
+        step: bool,
+        #[serde(default)]
+        close: bool,
     },
     ZoomReset,
     DismissDownload,
@@ -243,6 +350,10 @@ pub enum IpcCommand {
     WindowMaximize,
     WindowClose,
     DragWindow,
+    DragTabWindow {
+        #[serde(default)]
+        grab_offset_x: Option<f64>,
+    },
     OpenBackgroundTab {
         url: String,
     },
@@ -258,51 +369,247 @@ pub enum IpcCommand {
         #[serde(default)]
         url: String,
     },
-    StartVisualSearch,
-    CloseVisualSearch,
-    VisualSearchPanelReady,
-    VisualSearchPickFile,
-    VisualSearchBack,
-    VisualSearchOpenInTab,
-    VisualSearchToggleWide,
-    SetVisualSearchProvider {
-        provider: VisualSearchProvider,
-    },
-    SetVisualSearchHover {
-        enabled: bool,
-    },
-    VisualSearchImage {
-        url: String,
-        #[serde(default)]
-        page_x: f64,
-        #[serde(default)]
-        page_y: f64,
+    ShowTabHover {
+        tab_id: u64,
+        x: f64,
+        y: f64,
         #[serde(default)]
         width: f64,
-        #[serde(default)]
+    },
+    HideTabHover,
+    TabHoverPopupReady,
+    ResizeTabHoverPopup {
+        width: f64,
         height: f64,
     },
-}
-
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum VisualSearchOverlayCommand {
-    Ready,
-    Cancel,
-    PickFile,
-    SubmitCrop { data_url: String },
-    SubmitUrl { url: String },
-}
-
-pub fn parse_visual_search_overlay_ipc(raw: &str) -> Option<VisualSearchOverlayCommand> {
-    if raw.len() > 6 * 1024 * 1024 {
-        return None;
-    }
-    serde_json::from_str::<VisualSearchOverlayCommand>(raw.trim()).ok()
+    OmniboxPopupReady,
+    OmniboxQuery {
+        query: String,
+        x: f64,
+        y: f64,
+        width: f64,
+    },
+    CloseOmnibox,
+    ResizeOmniboxPopup {
+        width: f64,
+        height: f64,
+    },
+    OmniboxKey {
+        key: String,
+    },
+    OmniboxSelect {
+        action: String,
+        target: String,
+        #[serde(default)]
+        tab_id: Option<u64>,
+        #[serde(default)]
+        background: bool,
+        #[serde(default)]
+        explorer_path: Option<String>,
+    },
+    OmniboxFill {
+        text: String,
+        #[serde(default)]
+        requery: bool,
+        #[serde(default)]
+        from_selection: bool,
+    },
+    RefreshExtensions,
+    InstallUnpackedExtension,
+    InstallPackedExtension,
+    SetExtensionEnabled {
+        id: String,
+        enabled: bool,
+    },
+    RemoveExtension {
+        id: String,
+    },
+    OpenExtensionPage {
+        url: String,
+    },
+    SetAccentColor {
+        color: AccentColor,
+    },
+    SetSearchEngine {
+        engine: SearchEngine,
+    },
+    SetRestoreSessionOnStartup {
+        enabled: bool,
+    },
+    SetTabHoverPreviewEnabled {
+        enabled: bool,
+    },
+    SetDefaultZoomPercent {
+        percent: u16,
+    },
+    SetIdleHibernateMinutes {
+        minutes: u32,
+    },
+    SetStripTrackingParams {
+        enabled: bool,
+    },
+    SetHttpsOnlyMode {
+        enabled: bool,
+    },
+    SetBlockLocalNetwork {
+        enabled: bool,
+    },
+    SetVpnSyncTimezone {
+        enabled: bool,
+    },
+    SetFingerprintProtection {
+        mode: FingerprintProtection,
+    },
+    SetTheme {
+        theme: BrowserTheme,
+    },
+    SetToolbarLayout {
+        layout: ToolbarLayout,
+    },
+    SetCompactTabs {
+        enabled: bool,
+    },
+    SetMinimalUrl {
+        enabled: bool,
+    },
+    SetShortcutOverride {
+        action: String,
+        #[serde(default)]
+        combo: Option<String>,
+    },
+    ResetShortcuts,
+    SwitchProfile {
+        id: String,
+    },
+    CreateProfile {
+        name: String,
+        #[serde(default)]
+        color_hex: Option<String>,
+    },
+    RenameProfile {
+        id: String,
+        name: String,
+    },
+    DeleteProfile {
+        id: String,
+    },
+    SignInProfileGoogle {
+        id: String,
+    },
+    UnlinkProfileGoogle {
+        id: String,
+    },
+    RefreshFilterLists,
+    ToggleVpn {
+        #[serde(default)]
+        enabled: Option<bool>,
+    },
+    SelectVpnServer {
+        id: String,
+    },
+    AddVpnServer {
+        name: String,
+        country: String,
+        protocol: String,
+        host: String,
+        port: u16,
+        #[serde(default)]
+        username: Option<String>,
+        #[serde(default)]
+        password: Option<String>,
+    },
+    RemoveVpnServer {
+        id: String,
+    },
+    SetVpnKillSwitch {
+        enabled: bool,
+    },
+    SetDohProvider {
+        provider: String,
+        #[serde(default)]
+        custom_url: Option<String>,
+    },
+    SetVpnBypassDomains {
+        domains: Vec<String>,
+    },
+    TestVpnConnection,
+    QuickConnectVpn,
+    SetNetShieldMode {
+        mode: crate::vpn::NetShieldMode,
+    },
+    SetVpnMultihop {
+        enabled: bool,
+        #[serde(default)]
+        entry_server_id: Option<String>,
+    },
+    SetVpnProtocolPort {
+        protocol: crate::vpn::VpnProtocol,
+        #[serde(default)]
+        port: Option<u16>,
+    },
+    OptimizeVpnRoute {
+        #[serde(default)]
+        auto_optimize: Option<bool>,
+    },
+    DiscoverVpnServers,
+    SyncVpnRegions,
+    SelectVpnRegion {
+        country: String,
+    },
+    ImportVpnServers {
+        #[serde(alias = "spec")]
+        raw: String,
+    },
+    SetHomepageUrl {
+        url: String,
+    },
+    SetOfferSavePasswords {
+        enabled: bool,
+    },
+    SetSendDnt {
+        enabled: bool,
+    },
+    SetAskDownloadLocation {
+        enabled: bool,
+    },
+    ResetSettingsToDefaults,
+    ToggleForceDarkForSite {
+        host: String,
+    },
+    SetBlockPopups {
+        enabled: bool,
+    },
+    SetShowNewtabRecentTabs {
+        enabled: bool,
+    },
+    PickNewtabBackground,
+    ClearNewtabBackground,
+    UpdateNewtabConfig {
+        config: crate::storage::NewTabConfig,
+    },
+    ToggleAllowPopupsForSite {
+        host: String,
+    },
+    OpenBookmarks,
+    OpenTabSearch,
+    OpenTaskManager,
 }
 
 fn default_true() -> bool {
     true
+}
+
+pub fn normalize_find_counts(active_raw: i32, count_raw: i32) -> (u32, u32) {
+    if count_raw <= 0 {
+        return (0, 0);
+    }
+    let total = count_raw as u32;
+    let active = if active_raw <= 0 {
+        0
+    } else {
+        (active_raw as u32).min(total)
+    };
+    (active, total)
 }
 
 pub fn parse_ipc_command(raw: &str) -> Option<IpcCommand> {
@@ -328,6 +635,7 @@ pub fn is_ipc_command_allowed(
                 | IpcCommand::SleepBackground
                 | IpcCommand::ClearHistory
                 | IpcCommand::ClearBrowsingData
+                | IpcCommand::OpenHistoryTab { .. }
                 | IpcCommand::OpenSettings { .. }
                 | IpcCommand::ShowSettingsPopup { .. }
                 | IpcCommand::RefreshCookies
@@ -352,62 +660,299 @@ pub fn is_ipc_command_allowed(
                 | IpcCommand::RemoveDownload { .. }
                 | IpcCommand::ClearDownloads
                 | IpcCommand::SetDefaultBrowser
+                | IpcCommand::RefreshExtensions
+                | IpcCommand::InstallUnpackedExtension
+                | IpcCommand::InstallPackedExtension
+                | IpcCommand::SetExtensionEnabled { .. }
+                | IpcCommand::RemoveExtension { .. }
+                | IpcCommand::OpenExtensionPage { .. }
+                | IpcCommand::SetBookmarkBarVisibility { .. }
+                | IpcCommand::ToggleYtNonstop
+                | IpcCommand::SetAccentColor { .. }
+                | IpcCommand::SetSearchEngine { .. }
+                | IpcCommand::SetRestoreSessionOnStartup { .. }
+                | IpcCommand::SetTabHoverPreviewEnabled { .. }
+                | IpcCommand::SetDefaultZoomPercent { .. }
+                | IpcCommand::SetIdleHibernateMinutes { .. }
+                | IpcCommand::SetStripTrackingParams { .. }
+                | IpcCommand::SetHttpsOnlyMode { .. }
+                | IpcCommand::SetBlockLocalNetwork { .. }
+                | IpcCommand::SetVpnSyncTimezone { .. }
+                | IpcCommand::SetFingerprintProtection { .. }
+                | IpcCommand::SetTheme { .. }
+                | IpcCommand::SetToolbarLayout { .. }
+                | IpcCommand::SetCompactTabs { .. }
+                | IpcCommand::SetMinimalUrl { .. }
+                | IpcCommand::ToggleVerticalTabs
+                | IpcCommand::ToggleForceDarkMode
+                | IpcCommand::RevealCredential { .. }
+                | IpcCommand::UpsertCredential { .. }
+                | IpcCommand::DeleteCredential { .. }
+                | IpcCommand::ImportBookmarks
+                | IpcCommand::ExportBookmarks
+                | IpcCommand::ImportPasswordsCsv
+                | IpcCommand::ExportPasswordsCsv
+                | IpcCommand::SetShortcutOverride { .. }
+                | IpcCommand::ResetShortcuts
+                | IpcCommand::SwitchProfile { .. }
+                | IpcCommand::CreateProfile { .. }
+                | IpcCommand::RenameProfile { .. }
+                | IpcCommand::DeleteProfile { .. }
+                | IpcCommand::SignInProfileGoogle { .. }
+                | IpcCommand::UnlinkProfileGoogle { .. }
+                | IpcCommand::RefreshFilterLists
+                | IpcCommand::ToggleVpn { .. }
+                | IpcCommand::SelectVpnServer { .. }
+                | IpcCommand::AddVpnServer { .. }
+                | IpcCommand::RemoveVpnServer { .. }
+                | IpcCommand::SetVpnKillSwitch { .. }
+                | IpcCommand::SetDohProvider { .. }
+                | IpcCommand::SetVpnBypassDomains { .. }
+                | IpcCommand::TestVpnConnection
+                | IpcCommand::QuickConnectVpn
+                | IpcCommand::SetNetShieldMode { .. }
+                | IpcCommand::SetVpnMultihop { .. }
+                | IpcCommand::SetVpnProtocolPort { .. }
+                | IpcCommand::OptimizeVpnRoute { .. }
+                | IpcCommand::DiscoverVpnServers
+                | IpcCommand::SyncVpnRegions
+                | IpcCommand::SelectVpnRegion { .. }
+                | IpcCommand::ImportVpnServers { .. }
                 | IpcCommand::Shortcut { .. }
                 | IpcCommand::PageMeta { .. }
-                | IpcCommand::StartVisualSearch
-                | IpcCommand::SetVisualSearchProvider { .. }
-                | IpcCommand::SetVisualSearchHover { .. }
+                | IpcCommand::SetHomepageUrl { .. }
+                | IpcCommand::SetOfferSavePasswords { .. }
+                | IpcCommand::SetSendDnt { .. }
+                | IpcCommand::SetAskDownloadLocation { .. }
+                | IpcCommand::ResetSettingsToDefaults
+                | IpcCommand::ToggleForceDarkForSite { .. }
+                | IpcCommand::SetBlockPopups { .. }
+                | IpcCommand::SetShowNewtabRecentTabs { .. }
+                | IpcCommand::PickNewtabBackground
+                | IpcCommand::ClearNewtabBackground
+                | IpcCommand::UpdateNewtabConfig { .. }
+                | IpcCommand::ToggleAllowPopupsForSite { .. }
+                | IpcCommand::OpenBookmarks
         ),
-        // External web content WebViews are strictly sandboxed to telemetry/meta/background-link/fullscreen/hover visual search
+        // External web content WebViews are strictly sandboxed to telemetry/meta/background-link/fullscreen only
         Some(_) => matches!(
             cmd,
             IpcCommand::PageMeta { .. }
                 | IpcCommand::OpenBackgroundTab { .. }
                 | IpcCommand::SetFullscreen { .. }
-                | IpcCommand::VisualSearchImage { .. }
+                | IpcCommand::CredentialSubmitted { .. }
         ),
     }
 }
 
-/// Strictly limits commands accepted from the Visual Search side panel header WebView.
-pub fn is_visual_search_panel_ipc_command_allowed(cmd: &IpcCommand) -> bool {
+/// Limits bookmark-mutating IPC commands from internal tabs strictly to `velo://bookmarks`.
+pub fn is_bookmarks_tab_ipc_allowed(cmd: &IpcCommand) -> bool {
     matches!(
         cmd,
-        IpcCommand::VisualSearchPanelReady
-            | IpcCommand::StartVisualSearch
-            | IpcCommand::CloseVisualSearch
-            | IpcCommand::VisualSearchPickFile
-            | IpcCommand::VisualSearchBack
-            | IpcCommand::VisualSearchOpenInTab
-            | IpcCommand::VisualSearchToggleWide
-            | IpcCommand::SetVisualSearchProvider { .. }
-            | IpcCommand::SetVisualSearchHover { .. }
+        IpcCommand::AddBookmarkFolder { .. }
+            | IpcCommand::EditBookmarkNode { .. }
+            | IpcCommand::DeleteBookmarkNode { .. }
+            | IpcCommand::MoveBookmarkNode { .. }
+            | IpcCommand::SortBookmarks { .. }
+            | IpcCommand::OpenBackgroundTab { .. }
     )
 }
 
-/// Strictly limits commands accepted from the floating bookmark / tab context popup WebView.
+/// Scopes commands from internal `velo://*` tabs to the specific internal surface that owns them,
+/// preventing e.g. `velo://newtab` or `velo://downloads` from calling credential/VPN/extension APIs.
+pub fn is_internal_tab_url_allowed_for_command(cmd: &IpcCommand, tab_url: &str) -> bool {
+    let trimmed = tab_url.trim();
+    if trimmed.eq_ignore_ascii_case(SETTINGS_URL) {
+        return is_ipc_command_allowed(cmd, Some(1), true);
+    }
+    if trimmed.eq_ignore_ascii_case(HISTORY_URL) {
+        return matches!(
+            cmd,
+            IpcCommand::NewtabReady
+                | IpcCommand::Navigate { .. }
+                | IpcCommand::Shortcut { .. }
+                | IpcCommand::PageMeta { .. }
+                | IpcCommand::OpenSettings { .. }
+                | IpcCommand::OpenHistoryTab { .. }
+                | IpcCommand::ShowSettingsPopup { .. }
+                | IpcCommand::ClearHistory
+                | IpcCommand::ClearBrowsingData
+                | IpcCommand::DeleteHistoryItem { .. }
+                | IpcCommand::SetHistoryAutoDelete { .. }
+                | IpcCommand::RefreshCookies
+                | IpcCommand::DeleteCookie { .. }
+                | IpcCommand::DeleteDomainCookies { .. }
+                | IpcCommand::DeleteAllCookies
+                | IpcCommand::SetTrackingPrevention { .. }
+                | IpcCommand::SetClearCookiesOnExit { .. }
+                | IpcCommand::SetSitePermission { .. }
+                | IpcCommand::ClearSitePermissions { .. }
+                | IpcCommand::SetDefaultPermission { .. }
+                | IpcCommand::OpenBackgroundTab { .. }
+        );
+    }
+    if trimmed.eq_ignore_ascii_case(DOWNLOADS_URL) {
+        return matches!(
+            cmd,
+            IpcCommand::NewtabReady
+                | IpcCommand::Navigate { .. }
+                | IpcCommand::Shortcut { .. }
+                | IpcCommand::PageMeta { .. }
+                | IpcCommand::PauseDownload { .. }
+                | IpcCommand::ResumeDownload { .. }
+                | IpcCommand::CancelDownload { .. }
+                | IpcCommand::OpenDownload { .. }
+                | IpcCommand::RevealDownload { .. }
+                | IpcCommand::OpenDownloadsFolder
+                | IpcCommand::PickDownloadsFolder
+                | IpcCommand::ResetDownloadsFolder
+                | IpcCommand::RemoveDownload { .. }
+                | IpcCommand::ClearDownloads
+                | IpcCommand::OpenBackgroundTab { .. }
+                | IpcCommand::CopyText { .. }
+        );
+    }
+    if trimmed.eq_ignore_ascii_case(BOOKMARKS_URL) {
+        return is_bookmarks_tab_ipc_allowed(cmd)
+            || matches!(
+                cmd,
+                IpcCommand::NewtabReady
+                    | IpcCommand::Navigate { .. }
+                    | IpcCommand::Shortcut { .. }
+                    | IpcCommand::PageMeta { .. }
+                    | IpcCommand::ImportBookmarks
+                    | IpcCommand::ExportBookmarks
+            );
+    }
+    if trimmed.eq_ignore_ascii_case(NEWTAB_URL) {
+        return matches!(
+            cmd,
+            IpcCommand::NewtabReady
+                | IpcCommand::Navigate { .. }
+                | IpcCommand::Shortcut { .. }
+                | IpcCommand::PageMeta { .. }
+                | IpcCommand::SetDefaultBrowser
+                | IpcCommand::OpenHistoryTab { .. }
+                | IpcCommand::OpenSettings { .. }
+                | IpcCommand::OpenBookmarks
+                | IpcCommand::OpenBackgroundTab { .. }
+                | IpcCommand::SetShowNewtabRecentTabs { .. }
+                | IpcCommand::PickNewtabBackground
+                | IpcCommand::ClearNewtabBackground
+                | IpcCommand::UpdateNewtabConfig { .. }
+        );
+    }
+    false
+}
+
+/// Strictly limits commands accepted from the floating bookmark / tab / app / page context popup WebView.
 pub fn is_popup_ipc_command_allowed(cmd: &IpcCommand) -> bool {
     matches!(
         cmd,
         IpcCommand::BookmarkPopupReady
             | IpcCommand::Navigate { .. }
+            | IpcCommand::NewTab
+            | IpcCommand::NewWindow
+            | IpcCommand::NewIncognitoWindow
+            | IpcCommand::ReopenClosedTab
+            | IpcCommand::BookmarkAllTabs
             | IpcCommand::SelectTab { .. }
             | IpcCommand::CloseTab { .. }
             | IpcCommand::SleepTab { .. }
+            | IpcCommand::SleepBackground
             | IpcCommand::TogglePin { .. }
+            | IpcCommand::ToggleMuteTab { .. }
+            | IpcCommand::SetTabVolume { .. }
+            | IpcCommand::ResetAllTabVolumes
+            | IpcCommand::ToggleSplitView
+            | IpcCommand::SplitWithTab { .. }
+            | IpcCommand::CloseSplitView
+            | IpcCommand::SetSplitRatio { .. }
+            | IpcCommand::CreateTabGroup { .. }
+            | IpcCommand::SetTabGroup { .. }
+            | IpcCommand::ToggleTabGroupCollapsed { .. }
+            | IpcCommand::UpdateTabGroup { .. }
+            | IpcCommand::UngroupTabs { .. }
+            | IpcCommand::ToggleVerticalTabs
+            | IpcCommand::ToggleVerticalTabsCollapsed
+            | IpcCommand::SavePendingCredential { .. }
+            | IpcCommand::DismissPendingCredential
+            | IpcCommand::AutofillCredential { .. }
+            | IpcCommand::ResolvePermissionPrompt { .. }
+            | IpcCommand::ToggleReaderMode
+            | IpcCommand::ToggleForceDarkMode
+            | IpcCommand::ToggleForceDarkForSite { .. }
+            | IpcCommand::OpenBookmarks
+            | IpcCommand::OpenTabSearch
+            | IpcCommand::OpenTaskManager
             | IpcCommand::MoveTab { .. }
+            | IpcCommand::DetachTab { .. }
+            | IpcCommand::DragTabWindow { .. }
             | IpcCommand::NewTabRight { .. }
             | IpcCommand::DuplicateTab { .. }
             | IpcCommand::ReloadTab { .. }
             | IpcCommand::CloseOtherTabs { .. }
             | IpcCommand::CloseTabsToRight { .. }
             | IpcCommand::SortTabs
+            | IpcCommand::ToggleShield
+            | IpcCommand::ToggleYtNonstop
             | IpcCommand::ToggleBookmark
+            | IpcCommand::ZoomIn
+            | IpcCommand::ZoomOut
+            | IpcCommand::ZoomReset
+            | IpcCommand::ToggleFullscreen
+            | IpcCommand::SetFullscreen { .. }
+            | IpcCommand::OpenHistory
+            | IpcCommand::OpenHistoryTab { .. }
+            | IpcCommand::OpenDownloads
+            | IpcCommand::OpenSettings { .. }
+            | IpcCommand::ShowSettingsPopup { .. }
+            | IpcCommand::ClearBrowsingData
+            | IpcCommand::PrintPage
+            | IpcCommand::SavePageAs
+            | IpcCommand::TakeScreenshot
+            | IpcCommand::ViewPageSource
+            | IpcCommand::ToggleDevtools
+            | IpcCommand::OpenFindBar
+            | IpcCommand::CopyText { .. }
+            | IpcCommand::TranslatePage { .. }
+            | IpcCommand::TranslateTextNewTab { .. }
+            | IpcCommand::SearchTextNewTab { .. }
+            | IpcCommand::ShowQrCode { .. }
+            | IpcCommand::ExecPageContextCommand { .. }
+            | IpcCommand::WindowMinimize
+            | IpcCommand::WindowMaximize
+            | IpcCommand::WindowRestore
+            | IpcCommand::WindowClose
+            | IpcCommand::Back
+            | IpcCommand::Forward
+            | IpcCommand::Reload
             | IpcCommand::OpenBookmarkNewTab { .. }
             | IpcCommand::OpenBookmarkNewWindow { .. }
             | IpcCommand::OpenAllFolderNewTabs { .. }
             | IpcCommand::ShowBookmarkPopup { .. }
             | IpcCommand::CloseBookmarkPopup
+            | IpcCommand::SwitchProfile { .. }
+            | IpcCommand::CreateProfile { .. }
+            | IpcCommand::SignInProfileGoogle { .. }
+            | IpcCommand::UnlinkProfileGoogle { .. }
+            | IpcCommand::ToggleVpn { .. }
+            | IpcCommand::SelectVpnServer { .. }
+            | IpcCommand::AddVpnServer { .. }
+            | IpcCommand::RemoveVpnServer { .. }
+            | IpcCommand::SetVpnKillSwitch { .. }
+            | IpcCommand::SetDohProvider { .. }
+            | IpcCommand::SetVpnBypassDomains { .. }
+            | IpcCommand::TestVpnConnection
+            | IpcCommand::QuickConnectVpn
+            | IpcCommand::SetNetShieldMode { .. }
+            | IpcCommand::SetVpnMultihop { .. }
+            | IpcCommand::SetVpnProtocolPort { .. }
+            | IpcCommand::OptimizeVpnRoute { .. }
+            | IpcCommand::DiscoverVpnServers
+            | IpcCommand::SyncVpnRegions
+            | IpcCommand::SelectVpnRegion { .. }
+            | IpcCommand::ImportVpnServers { .. }
             | IpcCommand::ResizeBookmarkPopup { .. }
             | IpcCommand::AddBookmarkHere { .. }
             | IpcCommand::AddBookmarkFolder { .. }
@@ -427,6 +972,7 @@ pub fn is_settings_popup_ipc_command_allowed(cmd: &IpcCommand) -> bool {
         IpcCommand::SettingsPopupReady
             | IpcCommand::CloseSettingsPopup
             | IpcCommand::ResizeSettingsPopup { .. }
+            | IpcCommand::OpenHistoryTab { .. }
             | IpcCommand::OpenSettings { .. }
             | IpcCommand::RefreshCookies
             | IpcCommand::DeleteCookie { .. }
@@ -438,37 +984,25 @@ pub fn is_settings_popup_ipc_command_allowed(cmd: &IpcCommand) -> bool {
             | IpcCommand::SetSitePermission { .. }
             | IpcCommand::ClearSitePermissions { .. }
             | IpcCommand::SetDefaultPermission { .. }
+            | IpcCommand::ToggleAllowPopupsForSite { .. }
     )
 }
 
-/// Strictly limits commands accepted from the floating Edge-style App Menu HTML popup.
-pub fn is_app_menu_popup_ipc_command_allowed(cmd: &IpcCommand) -> bool {
+pub fn is_tab_hover_popup_ipc_command_allowed(cmd: &IpcCommand) -> bool {
     matches!(
         cmd,
-        IpcCommand::AppMenuPopupReady
-            | IpcCommand::CloseAppMenuPopup
-            | IpcCommand::ResizeAppMenuPopup { .. }
-            | IpcCommand::NewTab
-            | IpcCommand::NewWindow
-            | IpcCommand::NewIncognitoWindow
-            | IpcCommand::ZoomIn
-            | IpcCommand::ZoomOut
-            | IpcCommand::ZoomReset
-            | IpcCommand::ToggleFullscreen
-            | IpcCommand::ToggleBookmark
-            | IpcCommand::SetBookmarkBarVisibility { .. }
-            | IpcCommand::OpenHistory
-            | IpcCommand::OpenDownloads
-            | IpcCommand::ClearBrowsingData
-            | IpcCommand::PrintPage
-            | IpcCommand::TranslatePage
-            | IpcCommand::StartVisualSearch
-            | IpcCommand::OpenFindBar
-            | IpcCommand::ToggleDevtools
-            | IpcCommand::SleepBackground
-            | IpcCommand::SetDefaultBrowser
-            | IpcCommand::OpenSettings { .. }
-            | IpcCommand::WindowClose
+        IpcCommand::TabHoverPopupReady | IpcCommand::ResizeTabHoverPopup { .. }
+    )
+}
+
+pub fn is_omnibox_popup_ipc_command_allowed(cmd: &IpcCommand) -> bool {
+    matches!(
+        cmd,
+        IpcCommand::OmniboxPopupReady
+            | IpcCommand::ResizeOmniboxPopup { .. }
+            | IpcCommand::CloseOmnibox
+            | IpcCommand::OmniboxSelect { .. }
+            | IpcCommand::OmniboxFill { .. }
     )
 }
 
@@ -498,16 +1032,49 @@ pub fn validate_page_meta_update(
     } else {
         Some(clean_title)
     };
-    let current_host = extract_host(current_tab_url);
-    let url_opt = if is_http_or_https(reported_url) {
-        let cleaned = clean_tracking_url(reported_url);
-        if current_host.is_some() && extract_host(&cleaned) == current_host {
-            Some(cleaned)
+    let trimmed_reported = reported_url.trim();
+    let safe_reported = trimmed_reported.len() <= 4096
+        && !trimmed_reported.chars().any(char::is_control);
+    let url_opt = if !safe_reported {
+        None
+    } else if is_http_or_https(trimmed_reported) {
+        let cleaned = clean_tracking_url(trimmed_reported);
+        match (
+            url::Url::parse(current_tab_url.trim()),
+            url::Url::parse(&cleaned),
+        ) {
+            (Ok(cur), Ok(rep))
+                if cur.scheme() == rep.scheme()
+                    && cur.host_str().map(str::to_ascii_lowercase)
+                        == rep.host_str().map(str::to_ascii_lowercase)
+                    && cur.port_or_known_default() == rep.port_or_known_default()
+                    && rep.username().is_empty()
+                    && rep.password().is_none() =>
+            {
+                Some(cleaned)
+            }
+            _ => None,
+        }
+    } else if is_file_url(current_tab_url) && is_file_url(trimmed_reported) {
+        url::Url::parse(trimmed_reported)
+            .ok()
+            .filter(|u| {
+                u.host_str()
+                    .is_none_or(|h| h.is_empty() || h.eq_ignore_ascii_case("localhost"))
+            })
+            .map(|u| u.to_string())
+    } else if is_extension_url(current_tab_url) && is_extension_url(trimmed_reported) {
+        let cur_host = url::Url::parse(current_tab_url.trim())
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_ascii_lowercase));
+        let rep_host = url::Url::parse(trimmed_reported)
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_ascii_lowercase));
+        if cur_host.is_some() && cur_host == rep_host {
+            Some(trimmed_reported.to_string())
         } else {
             None
         }
-    } else if is_file_url(current_tab_url) && is_file_url(reported_url) {
-        Some(reported_url.trim().to_string())
     } else {
         None
     };
@@ -583,6 +1150,56 @@ mod tests {
         ));
         assert!(!is_ipc_command_allowed(
             &IpcCommand::CloseTab { id: 1 },
+            Some(1),
+            false
+        ));
+        assert_eq!(
+            parse_ipc_command(r#"{"kind":"detach_tab","id":7}"#),
+            Some(IpcCommand::DetachTab {
+                id: 7,
+                grab_offset_x: None,
+            })
+        );
+        assert_eq!(
+            parse_ipc_command(r#"{"kind":"detach_tab","id":7,"grab_offset_x":64.5}"#),
+            Some(IpcCommand::DetachTab {
+                id: 7,
+                grab_offset_x: Some(64.5),
+            })
+        );
+        assert_eq!(
+            parse_ipc_command(r#"{"kind":"drag_tab_window","grab_offset_x":88.0}"#),
+            Some(IpcCommand::DragTabWindow {
+                grab_offset_x: Some(88.0),
+            })
+        );
+        assert!(is_ipc_command_allowed(
+            &IpcCommand::DetachTab {
+                id: 7,
+                grab_offset_x: None,
+            },
+            None,
+            false
+        ));
+        assert!(is_ipc_command_allowed(
+            &IpcCommand::DragTabWindow {
+                grab_offset_x: Some(88.0),
+            },
+            None,
+            false
+        ));
+        assert!(!is_ipc_command_allowed(
+            &IpcCommand::DetachTab {
+                id: 7,
+                grab_offset_x: None,
+            },
+            Some(1),
+            false
+        ));
+        assert!(!is_ipc_command_allowed(
+            &IpcCommand::DragTabWindow {
+                grab_offset_x: None,
+            },
             Some(1),
             false
         ));
@@ -682,7 +1299,7 @@ mod tests {
         }
         assert!(is_ipc_command_allowed(&IpcCommand::ToggleYtNonstop, None, false));
         assert!(!is_ipc_command_allowed(&IpcCommand::ToggleYtNonstop, Some(1), false));
-        assert!(!is_ipc_command_allowed(&IpcCommand::ToggleYtNonstop, Some(1), true));
+        assert!(is_ipc_command_allowed(&IpcCommand::ToggleYtNonstop, Some(1), true));
         assert!(is_ipc_command_allowed(&IpcCommand::SetDefaultBrowser, None, false));
         assert!(is_ipc_command_allowed(&IpcCommand::SetDefaultBrowser, Some(1), true));
         assert!(!is_ipc_command_allowed(&IpcCommand::SetDefaultBrowser, Some(1), false));
@@ -690,25 +1307,67 @@ mod tests {
             parse_ipc_command(r#"{"kind":"find_in_page","query":"rust","forward":false}"#),
             Some(IpcCommand::FindInPage {
                 query: "rust".to_string(),
-                forward: false
+                forward: false,
+                step: true,
+                close: false,
             })
         );
         assert_eq!(
+            parse_ipc_command(
+                r#"{"kind":"find_in_page","query":"rust","forward":true,"step":false,"close":false}"#
+            ),
+            Some(IpcCommand::FindInPage {
+                query: "rust".to_string(),
+                forward: true,
+                step: false,
+                close: false,
+            })
+        );
+        assert_eq!(
+            parse_ipc_command(r#"{"kind":"find_in_page","query":"","close":true}"#),
+            Some(IpcCommand::FindInPage {
+                query: String::new(),
+                forward: true,
+                step: true,
+                close: true,
+            })
+        );
+        assert_eq!(normalize_find_counts(-1, 0), (0, 0));
+        assert_eq!(normalize_find_counts(-1, 5), (0, 5));
+        assert_eq!(normalize_find_counts(1, 5), (1, 5));
+        assert_eq!(normalize_find_counts(9, 5), (5, 5));
+        assert_eq!(
             parse_ipc_command(r#"{"kind":"quick_find_tab","input":"rust async"}"#),
             Some(IpcCommand::QuickFindTab {
-                input: "rust async".to_string()
+                input: "rust async".to_string(),
+                insert_index: None,
+                target_tab_id: None,
+            })
+        );
+        assert_eq!(
+            parse_ipc_command(
+                r#"{"kind":"quick_find_tab","input":"https://example.com/","insert_index":1,"target_tab_id":7}"#
+            ),
+            Some(IpcCommand::QuickFindTab {
+                input: "https://example.com/".to_string(),
+                insert_index: Some(1),
+                target_tab_id: Some(7),
             })
         );
 
         for cmd in [
             IpcCommand::QuickFindTab {
                 input: "rust".to_string(),
+                insert_index: Some(0),
+                target_tab_id: None,
             },
             IpcCommand::NewIncognitoWindow,
             IpcCommand::ReopenClosedTab,
             IpcCommand::FindInPage {
                 query: "x".to_string(),
                 forward: true,
+                step: true,
+                close: false,
             },
         ] {
             assert!(is_ipc_command_allowed(&cmd, None, false));
@@ -745,7 +1404,6 @@ mod tests {
             r#"{"kind":"delete_bookmark_node","id":2}"#,
             r#"{"kind":"toggle_bookmark_icon_only","id":2}"#,
             r#"{"kind":"move_bookmark_node","id":2,"target_folder_id":7,"to_index":0}"#,
-            r#"{"kind":"set_bookmark_bar_visibility","visibility":"always"}"#,
         ] {
             let cmd = parse_ipc_command(raw).unwrap_or_else(|| panic!("expected {raw} to parse"));
             assert!(is_ipc_command_allowed(&cmd, None, false));
@@ -753,10 +1411,15 @@ mod tests {
             assert!(!is_ipc_command_allowed(&cmd, Some(1), true));
             assert!(is_popup_ipc_command_allowed(&cmd));
         }
-        assert!(!is_popup_ipc_command_allowed(&IpcCommand::WindowClose));
+        let bm_vis = parse_ipc_command(r#"{"kind":"set_bookmark_bar_visibility","visibility":"always"}"#).unwrap();
+        assert!(is_ipc_command_allowed(&bm_vis, None, false));
+        assert!(is_ipc_command_allowed(&bm_vis, Some(1), true));
+        assert!(!is_ipc_command_allowed(&bm_vis, Some(1), false));
+        assert!(is_popup_ipc_command_allowed(&bm_vis));
         assert!(!is_popup_ipc_command_allowed(&IpcCommand::ClearHistory));
-        assert!(!is_popup_ipc_command_allowed(&IpcCommand::ClearBrowsingData));
         assert!(!is_popup_ipc_command_allowed(&IpcCommand::SetDefaultBrowser));
+        assert!(!is_popup_ipc_command_allowed(&IpcCommand::DeleteAllCookies));
+        assert!(!is_popup_ipc_command_allowed(&IpcCommand::PickDownloadsFolder));
 
         assert_eq!(
             parse_ipc_command(r#"{"kind":"clear_browsing_data"}"#),
@@ -768,6 +1431,33 @@ mod tests {
 
         for raw in [
             r#"{"kind":"open_settings","site":"github.com"}"#,
+            r#"{"kind":"open_history_tab","tab":"cookies","site":"github.com"}"#,
+            r#"{"kind":"new_window"}"#,
+            r#"{"kind":"bookmark_all_tabs"}"#,
+            r#"{"kind":"zoom_in"}"#,
+            r#"{"kind":"zoom_out"}"#,
+            r#"{"kind":"toggle_fullscreen"}"#,
+            r#"{"kind":"print_page"}"#,
+            r#"{"kind":"save_page_as"}"#,
+            r#"{"kind":"take_screenshot"}"#,
+            r#"{"kind":"view_page_source"}"#,
+            r#"{"kind":"toggle_devtools"}"#,
+            r#"{"kind":"open_find_bar"}"#,
+            r#"{"kind":"window_restore"}"#,
+            r#"{"kind":"copy_text","text":"https://example.com"}"#,
+            r#"{"kind":"translate_page","url":"https://example.com"}"#,
+            r#"{"kind":"translate_text_new_tab","text":"xin chao"}"#,
+            r#"{"kind":"search_text_new_tab","query":"rust"}"#,
+            r#"{"kind":"show_qr_code","url":"https://example.com"}"#,
+            r#"{"kind":"exec_page_context_command","command_id":50,"fallback":"inspect"}"#,
+        ] {
+            let cmd = parse_ipc_command(raw).unwrap_or_else(|| panic!("expected {raw} to parse"));
+            assert!(is_ipc_command_allowed(&cmd, None, false));
+            assert!(!is_ipc_command_allowed(&cmd, Some(1), false));
+            assert!(is_popup_ipc_command_allowed(&cmd));
+        }
+
+        for raw in [
             r#"{"kind":"refresh_cookies"}"#,
             r#"{"kind":"delete_cookie","name":"sid","domain":".github.com","path":"/"}"#,
             r#"{"kind":"delete_domain_cookies","domain":"github.com"}"#,
@@ -793,6 +1483,22 @@ mod tests {
             r#"{"kind":"close_other_tabs","id":1}"#,
             r#"{"kind":"close_tabs_to_right","id":1}"#,
             r#"{"kind":"sort_tabs"}"#,
+            r#"{"kind":"toggle_mute_tab","id":4}"#,
+            r#"{"kind":"set_tab_volume","id":4,"volume":65}"#,
+            r#"{"kind":"reset_all_tab_volumes"}"#,
+            r#"{"kind":"toggle_split_view"}"#,
+            r#"{"kind":"split_with_tab","id":2}"#,
+            r#"{"kind":"close_split_view"}"#,
+            r#"{"kind":"set_split_ratio","ratio":0.45}"#,
+            r#"{"kind":"create_tab_group","tab_id":1,"name":"Work","color":"blue"}"#,
+            r#"{"kind":"set_tab_group","tab_id":2,"group_id":1}"#,
+            r#"{"kind":"toggle_tab_group_collapsed","group_id":1}"#,
+            r#"{"kind":"update_tab_group","group_id":1,"name":"Dev","color":"teal"}"#,
+            r#"{"kind":"ungroup_tabs","group_id":1}"#,
+            r#"{"kind":"toggle_vertical_tabs_collapsed"}"#,
+            r#"{"kind":"save_pending_credential","username":"alice"}"#,
+            r#"{"kind":"dismiss_pending_credential"}"#,
+            r#"{"kind":"autofill_credential","id":1}"#,
         ] {
             let cmd = parse_ipc_command(raw).unwrap_or_else(|| panic!("expected {raw} to parse"));
             assert!(is_ipc_command_allowed(&cmd, None, false));
@@ -810,115 +1516,378 @@ mod tests {
             assert!(is_settings_popup_ipc_command_allowed(&cmd));
             assert!(!is_popup_ipc_command_allowed(&cmd));
         }
-
-        for raw in [
-            r#"{"kind":"visual_search_panel_ready"}"#,
-            r#"{"kind":"start_visual_search"}"#,
-            r#"{"kind":"close_visual_search"}"#,
-            r#"{"kind":"visual_search_pick_file"}"#,
-            r#"{"kind":"visual_search_back"}"#,
-            r#"{"kind":"visual_search_open_in_tab"}"#,
-            r#"{"kind":"visual_search_toggle_wide"}"#,
-            r#"{"kind":"set_visual_search_provider","provider":"bing"}"#,
-            r#"{"kind":"set_visual_search_hover","enabled":false}"#,
-        ] {
-            let cmd = parse_ipc_command(raw).unwrap_or_else(|| panic!("expected {raw} to parse"));
-            assert!(is_ipc_command_allowed(&cmd, None, false));
-            assert!(is_visual_search_panel_ipc_command_allowed(&cmd));
-            assert!(!is_ipc_command_allowed(&cmd, Some(1), false));
-        }
-
-        let vs_img = parse_ipc_command(
-            r#"{"kind":"visual_search_image","url":"https://example.com/a.jpg","page_x":10,"page_y":20,"width":200,"height":150}"#,
-        )
-        .unwrap();
-        assert!(is_ipc_command_allowed(&vs_img, Some(1), false));
-        assert!(!is_visual_search_panel_ipc_command_allowed(&vs_img));
-        assert!(is_ipc_command_allowed(
-            &IpcCommand::SetVisualSearchProvider {
-                provider: VisualSearchProvider::Yandex
-            },
-            Some(1),
-            true
+        assert!(!is_ipc_command_allowed(
+            &IpcCommand::ToggleMuteTab { id: 4 },
+            Some(4),
+            false
         ));
-        assert!(is_ipc_command_allowed(
-            &IpcCommand::SetVisualSearchHover { enabled: true },
-            Some(1),
+        assert!(!is_ipc_command_allowed(
+            &IpcCommand::ToggleMuteTab { id: 4 },
+            Some(4),
             true
         ));
 
-        assert_eq!(
-            parse_visual_search_overlay_ipc(r#"{"kind":"ready"}"#),
-            Some(VisualSearchOverlayCommand::Ready)
-        );
-        assert_eq!(
-            parse_visual_search_overlay_ipc(r#"{"kind":"submit_crop","data_url":"data:image/jpeg;base64,AA=="}"#),
-            Some(VisualSearchOverlayCommand::SubmitCrop {
-                data_url: "data:image/jpeg;base64,AA==".to_string()
-            })
-        );
-        assert_eq!(
-            parse_visual_search_overlay_ipc(r#"{"kind":"submit_url","url":"https://example.com/a.png"}"#),
-            Some(VisualSearchOverlayCommand::SubmitUrl {
-                url: "https://example.com/a.png".to_string()
-            })
-        );
-        let huge = format!(
-            r#"{{"kind":"submit_crop","data_url":"{}"}}"#,
-            "A".repeat(6 * 1024 * 1024 + 10)
-        );
-        assert!(parse_visual_search_overlay_ipc(&huge).is_none());
-
         for raw in [
-            r#"{"kind":"app_menu_popup_ready"}"#,
-            r#"{"kind":"close_app_menu_popup"}"#,
-            r#"{"kind":"resize_app_menu_popup","width":284.0,"height":520.0}"#,
-            r#"{"kind":"new_tab"}"#,
-            r#"{"kind":"new_window"}"#,
-            r#"{"kind":"new_incognito_window"}"#,
-            r#"{"kind":"zoom_in"}"#,
-            r#"{"kind":"zoom_out"}"#,
-            r#"{"kind":"zoom_reset"}"#,
-            r#"{"kind":"toggle_fullscreen"}"#,
-            r#"{"kind":"toggle_bookmark"}"#,
-            r#"{"kind":"set_bookmark_bar_visibility","visibility":"always"}"#,
-            r#"{"kind":"open_history"}"#,
-            r#"{"kind":"open_downloads"}"#,
-            r#"{"kind":"clear_browsing_data"}"#,
-            r#"{"kind":"print_page"}"#,
-            r#"{"kind":"translate_page"}"#,
-            r#"{"kind":"start_visual_search"}"#,
-            r#"{"kind":"open_find_bar"}"#,
-            r#"{"kind":"toggle_devtools"}"#,
-            r#"{"kind":"sleep_background"}"#,
-            r#"{"kind":"set_default_browser"}"#,
-            r#"{"kind":"open_settings","site":null}"#,
-            r#"{"kind":"window_close"}"#,
+            r#"{"kind":"tab_hover_popup_ready"}"#,
+            r#"{"kind":"resize_tab_hover_popup","width":264.0,"height":210.0}"#,
         ] {
             let cmd = parse_ipc_command(raw).unwrap_or_else(|| panic!("expected {raw} to parse"));
-            assert!(is_ipc_command_allowed(&cmd, None, false));
-            assert!(is_app_menu_popup_ipc_command_allowed(&cmd));
+            assert!(is_tab_hover_popup_ipc_command_allowed(&cmd));
+            assert!(!is_omnibox_popup_ipc_command_allowed(&cmd));
+            assert!(!is_popup_ipc_command_allowed(&cmd));
             assert!(!is_ipc_command_allowed(&cmd, Some(1), false));
         }
 
-        let show_app_menu = parse_ipc_command(
-            r#"{"kind":"show_app_menu_popup","x":1200.0,"y":72.0,"anchor_height":28.0}"#,
+        for raw in [
+            r#"{"kind":"omnibox_popup_ready"}"#,
+            r#"{"kind":"resize_omnibox_popup","width":520.0,"height":280.0}"#,
+            r#"{"kind":"close_omnibox"}"#,
+            r#"{"kind":"omnibox_fill","text":"C:\\Users\\","requery":true,"from_selection":false}"#,
+            r#"{"kind":"omnibox_select","action":"path","target":"file:///C:/Users/","tab_id":null,"background":false,"explorer_path":"C:\\Users\\"}"#,
+        ] {
+            let cmd = parse_ipc_command(raw).unwrap_or_else(|| panic!("expected {raw} to parse"));
+            assert!(is_omnibox_popup_ipc_command_allowed(&cmd));
+            assert!(!is_tab_hover_popup_ipc_command_allowed(&cmd));
+            assert!(!is_popup_ipc_command_allowed(&cmd));
+            assert!(!is_ipc_command_allowed(&cmd, Some(1), false));
+            assert!(!is_ipc_command_allowed(&cmd, Some(1), true));
+        }
+
+        for raw in [
+            r#"{"kind":"show_tab_hover","tab_id":3,"x":120.0,"y":36.0}"#,
+            r#"{"kind":"hide_tab_hover"}"#,
+            r#"{"kind":"omnibox_query","query":"rust","x":140.0,"y":72.0,"width":500.0}"#,
+            r#"{"kind":"omnibox_key","key":"ArrowDown"}"#,
+        ] {
+            let cmd = parse_ipc_command(raw).unwrap_or_else(|| panic!("expected {raw} to parse"));
+            assert!(is_ipc_command_allowed(&cmd, None, false));
+            assert!(!is_ipc_command_allowed(&cmd, Some(1), false));
+            assert!(!is_ipc_command_allowed(&cmd, Some(1), true));
+            assert!(!is_omnibox_popup_ipc_command_allowed(&cmd));
+            assert!(!is_tab_hover_popup_ipc_command_allowed(&cmd));
+        }
+
+        for raw in [
+            r#"{"kind":"refresh_extensions"}"#,
+            r#"{"kind":"install_unpacked_extension"}"#,
+            r#"{"kind":"install_packed_extension"}"#,
+            r#"{"kind":"set_extension_enabled","id":"abcdefghijklmnopabcdefghijklmnop","enabled":false}"#,
+            r#"{"kind":"remove_extension","id":"abcdefghijklmnopabcdefghijklmnop"}"#,
+            r#"{"kind":"open_extension_page","url":"chrome-extension://abcdefghijklmnopabcdefghijklmnop/popup.html"}"#,
+            r#"{"kind":"set_accent_color","color":"emerald"}"#,
+            r#"{"kind":"set_search_engine","engine":"duck_duck_go"}"#,
+            r#"{"kind":"set_restore_session_on_startup","enabled":false}"#,
+            r#"{"kind":"set_tab_hover_preview_enabled","enabled":false}"#,
+            r#"{"kind":"set_default_zoom_percent","percent":125}"#,
+            r#"{"kind":"set_idle_hibernate_minutes","minutes":30}"#,
+            r#"{"kind":"set_strip_tracking_params","enabled":false}"#,
+            r#"{"kind":"set_fingerprint_protection","mode":"resist"}"#,
+            r#"{"kind":"set_theme","theme":"nord"}"#,
+            r#"{"kind":"set_toolbar_layout","layout":"centered"}"#,
+            r#"{"kind":"set_compact_tabs","enabled":true}"#,
+            r#"{"kind":"set_minimal_url","enabled":true}"#,
+            r#"{"kind":"set_shortcut_override","action":"new_tab","combo":"Ctrl+Alt+T"}"#,
+            r#"{"kind":"reset_shortcuts"}"#,
+            r#"{"kind":"switch_profile","id":"profile_2"}"#,
+            r##"{"kind":"create_profile","name":"Work","color_hex":"#818cf8"}"##,
+            r#"{"kind":"rename_profile","id":"profile_2","name":"Office"}"#,
+            r#"{"kind":"delete_profile","id":"profile_2"}"#,
+            r#"{"kind":"sign_in_profile_google","id":"default"}"#,
+            r#"{"kind":"unlink_profile_google","id":"default"}"#,
+            r#"{"kind":"refresh_filter_lists"}"#,
+            r#"{"kind":"toggle_vpn","enabled":true}"#,
+            r#"{"kind":"select_vpn_server","id":"warp-local"}"#,
+            r#"{"kind":"add_vpn_server","name":"My VPN","country":"CH","protocol":"socks5","host":"127.0.0.1","port":1081,"username":null,"password":null}"#,
+            r#"{"kind":"remove_vpn_server","id":"custom-1"}"#,
+            r#"{"kind":"set_vpn_kill_switch","enabled":true}"#,
+            r#"{"kind":"set_doh_provider","provider":"quad9"}"#,
+            r#"{"kind":"set_vpn_bypass_domains","domains":["localhost","*.local"]}"#,
+            r#"{"kind":"test_vpn_connection"}"#,
+        ] {
+            let cmd = parse_ipc_command(raw).unwrap_or_else(|| panic!("expected {raw} to parse"));
+            assert!(is_ipc_command_allowed(&cmd, None, false));
+            assert!(is_ipc_command_allowed(&cmd, Some(1), true));
+            assert!(!is_ipc_command_allowed(&cmd, Some(1), false));
+        }
+
+        for raw in [
+            r#"{"kind":"toggle_vpn"}"#,
+            r#"{"kind":"toggle_vpn","enabled":null}"#,
+            r#"{"kind":"select_vpn_server","id":"proton-local"}"#,
+            r#"{"kind":"add_vpn_server","name":"My VPN","country":"CH","protocol":"socks5","host":"127.0.0.1","port":1081}"#,
+            r#"{"kind":"remove_vpn_server","id":"custom-1"}"#,
+            r#"{"kind":"set_vpn_kill_switch","enabled":false}"#,
+            r#"{"kind":"set_doh_provider","provider":"quad9"}"#,
+            r#"{"kind":"set_doh_provider","provider":"custom","custom_url":"https://dns.example/dns-query"}"#,
+            r#"{"kind":"set_vpn_bypass_domains","domains":["localhost","*.local"]}"#,
+            r#"{"kind":"test_vpn_connection"}"#,
+            r#"{"kind":"quick_connect_vpn"}"#,
+            r#"{"kind":"set_net_shield_mode","mode":"ads_trackers_malware"}"#,
+            r#"{"kind":"set_vpn_multihop","enabled":true}"#,
+            r#"{"kind":"set_vpn_multihop","enabled":true,"entry_server_id":"proton-local"}"#,
+            r#"{"kind":"set_vpn_protocol_port","protocol":"auto"}"#,
+            r#"{"kind":"set_vpn_protocol_port","protocol":"https","port":8443}"#,
+            r#"{"kind":"optimize_vpn_route"}"#,
+            r#"{"kind":"optimize_vpn_route","auto_optimize":false}"#,
+            r#"{"kind":"discover_vpn_servers"}"#,
+            r#"{"kind":"import_vpn_servers","raw":"socks5://127.0.0.1:1080"}"#,
+            r#"{"kind":"import_vpn_servers","spec":"http://127.0.0.1:8080"}"#,
+        ] {
+            let cmd = parse_ipc_command(raw).unwrap_or_else(|| panic!("expected {raw} to parse"));
+            assert!(is_ipc_command_allowed(&cmd, None, false));
+            assert!(is_ipc_command_allowed(&cmd, Some(1), true));
+            assert!(!is_ipc_command_allowed(&cmd, Some(1), false));
+            assert!(is_popup_ipc_command_allowed(&cmd));
+            assert!(!is_settings_popup_ipc_command_allowed(&cmd));
+            assert!(!is_tab_hover_popup_ipc_command_allowed(&cmd));
+            assert!(!is_omnibox_popup_ipc_command_allowed(&cmd));
+        }
+
+        assert_eq!(
+            parse_ipc_command(
+                r#"{"kind":"add_vpn_server","name":"S1","country":"US","protocol":"http","host":"1.2.3.4","port":8080}"#
+            ),
+            Some(IpcCommand::AddVpnServer {
+                name: "S1".to_string(),
+                country: "US".to_string(),
+                protocol: "http".to_string(),
+                host: "1.2.3.4".to_string(),
+                port: 8080,
+                username: None,
+                password: None,
+            })
+        );
+        assert_eq!(
+            parse_ipc_command(
+                r#"{"kind":"set_doh_provider","provider":"custom","custom_url":"https://dns.example/dns-query"}"#
+            ),
+            Some(IpcCommand::SetDohProvider {
+                provider: "custom".to_string(),
+                custom_url: Some("https://dns.example/dns-query".to_string()),
+            })
+        );
+        assert_eq!(
+            parse_ipc_command(r#"{"kind":"import_vpn_servers","spec":"socks5://127.0.0.1:9050"}"#),
+            Some(IpcCommand::ImportVpnServers {
+                raw: "socks5://127.0.0.1:9050".to_string(),
+            })
+        );
+        assert_eq!(
+            parse_ipc_command(r#"{"kind":"set_net_shield_mode","mode":"malware_only"}"#),
+            Some(IpcCommand::SetNetShieldMode {
+                mode: crate::vpn::NetShieldMode::MalwareOnly,
+            })
+        );
+        assert_eq!(
+            parse_ipc_command(r#"{"kind":"toggle_vpn"}"#),
+            Some(IpcCommand::ToggleVpn { enabled: None })
+        );
+        assert_eq!(
+            parse_ipc_command(r#"{"kind":"set_vpn_protocol_port","protocol":"direct_doh","port":null}"#),
+            Some(IpcCommand::SetVpnProtocolPort {
+                protocol: crate::vpn::VpnProtocol::DirectDoh,
+                port: None,
+            })
+        );
+
+        let same_ext = validate_page_meta_update(
+            "chrome-extension://abcdefghijklmnopabcdefghijklmnop/options.html",
+            "chrome-extension://abcdefghijklmnopabcdefghijklmnop/popup.html",
+            "Extension Options",
+        );
+        assert_eq!(
+            same_ext,
+            (
+                Some("Extension Options".to_string()),
+                Some("chrome-extension://abcdefghijklmnopabcdefghijklmnop/popup.html".to_string())
+            )
+        );
+        let cross_ext = validate_page_meta_update(
+            "chrome-extension://abcdefghijklmnopabcdefghijklmnop/options.html",
+            "chrome-extension://zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz/popup.html",
+            "Cross",
+        );
+        assert_eq!(cross_ext, (Some("Cross".to_string()), None));
+
+        for raw in [
+            r#"{"kind":"toggle_vertical_tabs"}"#,
+            r#"{"kind":"reveal_credential","id":1}"#,
+            r#"{"kind":"upsert_credential","id":null,"origin":"https://example.com","username":"a","password":"b"}"#,
+            r#"{"kind":"delete_credential","id":1}"#,
+        ] {
+            let cmd = parse_ipc_command(raw).unwrap_or_else(|| panic!("expected {raw} to parse"));
+            assert!(is_ipc_command_allowed(&cmd, None, false));
+            assert!(is_ipc_command_allowed(&cmd, Some(1), true));
+            assert!(!is_ipc_command_allowed(&cmd, Some(1), false));
+        }
+
+        let cred_sub = parse_ipc_command(
+            r#"{"kind":"credential_submitted","origin":"https://example.com","username":"u","password":"p"}"#,
         )
         .unwrap();
-        assert!(is_ipc_command_allowed(&show_app_menu, None, false));
-        assert!(!is_ipc_command_allowed(&show_app_menu, Some(1), false));
-        assert!(!is_app_menu_popup_ipc_command_allowed(&show_app_menu));
+        assert!(is_ipc_command_allowed(&cred_sub, Some(1), false));
+        assert!(!is_popup_ipc_command_allowed(&cred_sub));
 
-        for forbidden in [
-            IpcCommand::DeleteAllCookies,
-            IpcCommand::PickDownloadsFolder,
-            IpcCommand::SetSitePermission {
-                origin: "https://example.com".to_string(),
-                permission_kind: SitePermissionKind::Camera,
-                decision: PermissionDecision::Allow,
-            },
+        let perm_cmd = parse_ipc_command(
+            r#"{"kind":"resolve_permission_prompt","request_id":42,"allow":true,"remember":false}"#,
+        )
+        .unwrap();
+        assert!(is_popup_ipc_command_allowed(&perm_cmd));
+        assert!(!is_ipc_command_allowed(&perm_cmd, Some(1), false));
+        assert!(!is_ipc_command_allowed(&perm_cmd, Some(1), true));
+
+        let reader_cmd = parse_ipc_command(r#"{"kind":"toggle_reader_mode"}"#).unwrap();
+        assert!(is_popup_ipc_command_allowed(&reader_cmd));
+        assert!(is_ipc_command_allowed(&reader_cmd, None, false));
+        assert!(!is_ipc_command_allowed(&reader_cmd, Some(1), false));
+
+        let dark_cmd = parse_ipc_command(r#"{"kind":"toggle_force_dark_mode"}"#).unwrap();
+        assert!(is_popup_ipc_command_allowed(&dark_cmd));
+        assert!(is_ipc_command_allowed(&dark_cmd, None, false));
+        assert!(is_ipc_command_allowed(&dark_cmd, Some(1), true));
+        assert!(!is_ipc_command_allowed(&dark_cmd, Some(1), false));
+
+        for raw in [
+            r#"{"kind":"import_bookmarks"}"#,
+            r#"{"kind":"export_bookmarks"}"#,
+            r#"{"kind":"import_passwords_csv"}"#,
+            r#"{"kind":"export_passwords_csv"}"#,
+            r#"{"kind":"set_https_only_mode","enabled":true}"#,
+            r#"{"kind":"set_block_local_network","enabled":false}"#,
+            r#"{"kind":"set_vpn_sync_timezone","enabled":true}"#,
         ] {
-            assert!(!is_app_menu_popup_ipc_command_allowed(&forbidden));
+            let cmd = parse_ipc_command(raw).unwrap();
+            assert!(is_ipc_command_allowed(&cmd, Some(1), true));
+            assert!(!is_ipc_command_allowed(&cmd, Some(1), false));
+            assert!(!is_popup_ipc_command_allowed(&cmd));
         }
+    }
+
+    #[test]
+    fn test_internal_tab_per_page_privilege_scoping_and_page_meta_origin_checks() {
+        let reveal = IpcCommand::RevealCredential { id: 1 };
+        let toggle_vpn = IpcCommand::ToggleVpn { enabled: Some(true) };
+        let install_ext = IpcCommand::InstallPackedExtension;
+        let del_cookies = IpcCommand::DeleteAllCookies;
+        let clear_dl = IpcCommand::ClearDownloads;
+        let nav = IpcCommand::Navigate {
+            input: "https://example.com".to_string(),
+        };
+
+        assert!(is_internal_tab_url_allowed_for_command(&reveal, SETTINGS_URL));
+        assert!(is_internal_tab_url_allowed_for_command(&toggle_vpn, SETTINGS_URL));
+        assert!(is_internal_tab_url_allowed_for_command(&install_ext, SETTINGS_URL));
+        assert!(!is_internal_tab_url_allowed_for_command(&reveal, NEWTAB_URL));
+        assert!(!is_internal_tab_url_allowed_for_command(&toggle_vpn, NEWTAB_URL));
+        assert!(!is_internal_tab_url_allowed_for_command(&install_ext, HISTORY_URL));
+        assert!(!is_internal_tab_url_allowed_for_command(&del_cookies, DOWNLOADS_URL));
+        assert!(is_internal_tab_url_allowed_for_command(&del_cookies, HISTORY_URL));
+        assert!(is_internal_tab_url_allowed_for_command(&clear_dl, DOWNLOADS_URL));
+        assert!(!is_internal_tab_url_allowed_for_command(&clear_dl, BOOKMARKS_URL));
+        assert!(is_internal_tab_url_allowed_for_command(&nav, NEWTAB_URL));
+        assert!(is_internal_tab_url_allowed_for_command(
+            &IpcCommand::OpenBackgroundTab {
+                url: "https://example.com".to_string()
+            },
+            BOOKMARKS_URL
+        ));
+        assert!(is_internal_tab_url_allowed_for_command(
+            &IpcCommand::OpenBackgroundTab {
+                url: "https://example.com".to_string()
+            },
+            NEWTAB_URL
+        ));
+        assert!(is_internal_tab_url_allowed_for_command(
+            &IpcCommand::OpenBackgroundTab {
+                url: "https://example.com".to_string()
+            },
+            HISTORY_URL
+        ));
+        assert!(is_internal_tab_url_allowed_for_command(
+            &IpcCommand::OpenBackgroundTab {
+                url: "https://example.com".to_string()
+            },
+            DOWNLOADS_URL
+        ));
+        assert!(is_internal_tab_url_allowed_for_command(
+            &IpcCommand::CopyText {
+                text: "https://example.com".to_string()
+            },
+            DOWNLOADS_URL
+        ));
+        assert!(is_settings_popup_ipc_command_allowed(
+            &IpcCommand::ToggleAllowPopupsForSite {
+                host: "example.com".to_string()
+            }
+        ));
+        let toggle_recent = IpcCommand::SetShowNewtabRecentTabs { enabled: false };
+        assert!(is_internal_tab_url_allowed_for_command(&toggle_recent, NEWTAB_URL));
+        assert!(is_internal_tab_url_allowed_for_command(&toggle_recent, SETTINGS_URL));
+        assert!(!is_internal_tab_url_allowed_for_command(&toggle_recent, DOWNLOADS_URL));
+        assert!(is_internal_tab_url_allowed_for_command(
+            &IpcCommand::PickNewtabBackground,
+            NEWTAB_URL
+        ));
+        assert!(is_internal_tab_url_allowed_for_command(
+            &IpcCommand::ClearNewtabBackground,
+            NEWTAB_URL
+        ));
+        assert!(is_internal_tab_url_allowed_for_command(
+            &IpcCommand::UpdateNewtabConfig {
+                config: crate::storage::NewTabConfig::default()
+            },
+            NEWTAB_URL
+        ));
+        assert!(!is_internal_tab_url_allowed_for_command(
+            &IpcCommand::PickNewtabBackground,
+            DOWNLOADS_URL
+        ));
+        assert!(!is_internal_tab_url_allowed_for_command(
+            &IpcCommand::UpdateNewtabConfig {
+                config: crate::storage::NewTabConfig::default()
+            },
+            HISTORY_URL
+        ));
+
+        // Reject scheme/port/userinfo spoofing and remote UNC file:// URLs in PageMeta
+        assert_eq!(
+            validate_page_meta_update("http://example.com/a", "https://example.com/b", "Title"),
+            (Some("Title".to_string()), None)
+        );
+        assert_eq!(
+            validate_page_meta_update(
+                "https://example.com/a",
+                "https://example.com:8443/b",
+                "Title"
+            ),
+            (Some("Title".to_string()), None)
+        );
+        assert_eq!(
+            validate_page_meta_update(
+                "https://bank.com/login",
+                "https://google.com@bank.com/login",
+                "Title"
+            ),
+            (Some("Title".to_string()), None)
+        );
+        assert_eq!(
+            validate_page_meta_update(
+                "file:///C:/docs/index.html",
+                "file://evil-server/share/payload.html",
+                "Doc"
+            ),
+            (Some("Doc".to_string()), None)
+        );
+        assert_eq!(
+            validate_page_meta_update(
+                "file:///C:/docs/index.html",
+                "file:///C:/docs/other.html",
+                "Doc"
+            ),
+            (
+                Some("Doc".to_string()),
+                Some("file:///C:/docs/other.html".to_string())
+            )
+        );
     }
 }

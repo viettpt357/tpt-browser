@@ -1,0 +1,463 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Address Suggestions</title>
+<style>
+  :root {
+    --bg: #232429;
+    --surface: rgba(255, 255, 255, 0.06);
+    --text: #f2f3f5;
+    --text-row: #e8eaed;
+    --text-title: #f3f4f6;
+    --text-muted: #949ba4;
+    --accent: #38bdf8;
+    --border: rgba(255, 255, 255, 0.14);
+  }
+  :root[data-theme="light"] {
+    --bg: #f8fafc;
+    --surface: rgba(15, 23, 42, 0.06);
+    --text: #1a1d24;
+    --text-row: #1e293b;
+    --text-title: #0f172a;
+    --text-muted: #525866;
+    --border: rgba(15, 23, 42, 0.14);
+  }
+  :root[data-theme="nord"] {
+    --bg: #2e3440;
+    --surface: rgba(236, 239, 244, 0.07);
+    --text: #eceff4;
+    --text-row: #e5e9f0;
+    --text-title: #eceff4;
+    --text-muted: #9aa7bd;
+    --border: #434c5e;
+  }
+  :root[data-theme="midnight"] {
+    --bg: #12151f;
+    --surface: rgba(255, 255, 255, 0.06);
+    --text: #eef2ff;
+    --text-row: #e0e7ff;
+    --text-title: #f8fafc;
+    --text-muted: #8b95ad;
+    --border: #252b3b;
+  }
+  :root[data-theme="catppuccin"] {
+    --bg: #1e1e2e;
+    --surface: rgba(205, 214, 244, 0.08);
+    --text: #cdd6f4;
+    --text-row: #cdd6f4;
+    --text-title: #cdd6f4;
+    --text-muted: #a6adc8;
+    --border: #45475a;
+  }
+  body.incognito {
+    --bg: #1e172c;
+    --accent: #a78bfa;
+  }
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    user-select: none;
+    font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
+  }
+  html, body {
+    background: var(--bg);
+    color: var(--text);
+    overflow: hidden;
+    width: 100%;
+  }
+  .list {
+    width: 100%;
+    padding: 6px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    max-height: 410px;
+    overflow-y: auto;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(255, 255, 255, 0.22) transparent;
+    transform-origin: top center;
+  }
+  @keyframes velo-omnibox-enter {
+    from {
+      opacity: 0;
+      transform: translateY(-6px) scale(0.985);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+    }
+  }
+  .list.anim-enter {
+    animation: velo-omnibox-enter 150ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .list.anim-enter {
+      animation: none;
+    }
+  }
+  .row {
+    width: 100%;
+    min-height: 36px;
+    padding: 6px 10px;
+    border-radius: 7px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    cursor: pointer;
+    color: var(--text-row);
+    transition: background 0.08s ease;
+  }
+  .row:hover,
+  .row.selected {
+    background: color-mix(in srgb, var(--accent) 16%, transparent);
+  }
+  .row.selected {
+    box-shadow: inset 2px 0 0 var(--accent);
+  }
+  .row:focus-visible,
+  .explorer-btn:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
+  .row-icon {
+    width: 18px;
+    height: 18px;
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--text-muted);
+  }
+  .row-icon.accent {
+    color: var(--accent);
+  }
+  .row-icon.folder {
+    color: #fbbf24;
+  }
+  .row-icon img {
+    width: 15px;
+    height: 15px;
+    border-radius: 3px;
+  }
+  .row-text {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    overflow: hidden;
+  }
+  .row-title {
+    font-size: 12.8px;
+    font-weight: 500;
+    color: var(--text-title);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 55%;
+  }
+  .row-title.full {
+    max-width: 100%;
+  }
+  .row-sub {
+    font-size: 11.5px;
+    color: var(--text-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    flex: 1;
+    min-width: 0;
+  }
+  .row.selected .row-sub {
+    color: #bae6fd;
+  }
+  :root[data-theme="light"] .row.selected .row-sub {
+    color: #0369a1;
+  }
+  .row-badge {
+    font-size: 10.5px;
+    color: #9ca3af;
+    padding: 1px 6px;
+    border-radius: 5px;
+    background: rgba(255, 255, 255, 0.06);
+    flex: none;
+  }
+  .row-badge.tab {
+    background: rgba(56, 189, 248, 0.16);
+    color: #7dd3fc;
+  }
+  .explorer-btn {
+    height: 24px;
+    padding: 0 8px;
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    background: var(--surface);
+    color: var(--text-row);
+    font-size: 11px;
+    cursor: pointer;
+    flex: none;
+  }
+  .explorer-btn:hover {
+    background: color-mix(in srgb, var(--accent) 20%, transparent);
+    border-color: var(--accent);
+    color: var(--text);
+  }
+  .empty-hint {
+    padding: 10px 12px;
+    font-size: 12px;
+    color: #949ba4;
+  }
+</style>
+</head>
+<body>
+  <svg xmlns="http://www.w3.org/2000/svg" style="display:none">
+    <symbol id="icon-search" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.2" y2="16.2"/></symbol>
+    <symbol id="icon-globe" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></symbol>
+    <symbol id="icon-folder" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></symbol>
+    <symbol id="icon-file" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></symbol>
+    <symbol id="icon-star" viewBox="0 0 24 24" fill="currentColor"><polygon points="12 2.5 14.9 8.4 21.4 9.3 16.7 13.9 17.8 20.4 12 17.3 6.2 20.4 7.3 13.9 2.6 9.3 9.1 8.4 12 2.5"/></symbol>
+    <symbol id="icon-history" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></symbol>
+    <symbol id="icon-tab" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18"/><path d="M9 4v5"/></symbol>
+  </svg>
+
+  <div class="list" id="list"></div>
+
+<script>
+  let stateItems = [];
+  let originalQuery = '';
+  let selectedIdx = -1;
+
+  function postIpc(payload) {
+    if (window.ipc && typeof window.ipc.postMessage === 'function') {
+      window.ipc.postMessage(JSON.stringify(payload));
+    }
+  }
+
+  function createSvg(id, size) {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('width', String(size));
+    svg.setAttribute('height', String(size));
+    svg.setAttribute('aria-hidden', 'true');
+    const use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
+    use.setAttribute('href', `#${id}`);
+    svg.appendChild(use);
+    return svg;
+  }
+
+  function sanitizeFavicon(dataUrl) {
+    return typeof dataUrl === 'string' && dataUrl.startsWith('data:image/png;base64,') ? dataUrl : null;
+  }
+
+  function kindBadgeLabel(item) {
+    if (item.kind === 'tab') return 'Switch to tab';
+    if (item.kind === 'bookmark') return 'Bookmark';
+    if (item.kind === 'history') return 'History';
+    if (item.kind === 'path') return item.is_dir ? 'Folder' : 'File';
+    if (item.kind === 'search') return 'Search';
+    return 'Open';
+  }
+
+  function triggerSelect(item, background) {
+    if (!item) return;
+    postIpc({
+      kind: 'omnibox_select',
+      action: item.kind,
+      target: item.target,
+      tab_id: item.tab_id ?? null,
+      background: Boolean(background),
+      explorer_path: null,
+    });
+  }
+
+  function render() {
+    const list = document.getElementById('list');
+    list.innerHTML = '';
+
+    if (stateItems.length === 0) {
+      const hint = document.createElement('div');
+      hint.className = 'empty-hint';
+      hint.textContent = 'Type a path, URL, or search query...';
+      list.appendChild(hint);
+    } else {
+      stateItems.forEach((item, idx) => {
+        const row = document.createElement('div');
+        row.className = 'row' + (idx === selectedIdx ? ' selected' : '');
+        row.dataset.index = String(idx);
+
+        const iconWrap = document.createElement('span');
+        iconWrap.className = 'row-icon'
+          + (item.kind === 'tab' || item.kind === 'search' || item.kind === 'url' ? ' accent' : '')
+          + (item.kind === 'path' && item.is_dir ? ' folder' : '');
+
+        const fav = sanitizeFavicon(item.favicon_data_url);
+        if (fav) {
+          const img = document.createElement('img');
+          img.src = fav;
+          img.alt = '';
+          img.onerror = () => { iconWrap.innerHTML = ''; iconWrap.appendChild(createSvg('icon-globe', 14)); };
+          iconWrap.appendChild(img);
+        } else if (item.kind === 'search') {
+          iconWrap.appendChild(createSvg('icon-search', 14));
+        } else if (item.kind === 'path') {
+          iconWrap.appendChild(createSvg(item.is_dir ? 'icon-folder' : 'icon-file', 14));
+        } else if (item.kind === 'bookmark') {
+          iconWrap.appendChild(createSvg('icon-star', 13));
+        } else if (item.kind === 'history') {
+          iconWrap.appendChild(createSvg('icon-history', 14));
+        } else if (item.kind === 'tab') {
+          iconWrap.appendChild(createSvg('icon-tab', 14));
+        } else {
+          iconWrap.appendChild(createSvg('icon-globe', 14));
+        }
+        row.appendChild(iconWrap);
+
+        const textWrap = document.createElement('div');
+        textWrap.className = 'row-text';
+        const titleEl = document.createElement('span');
+        const hasSub = Boolean(item.subtitle);
+        titleEl.className = 'row-title' + (hasSub ? '' : ' full');
+        titleEl.textContent = item.title || item.target;
+        textWrap.appendChild(titleEl);
+        if (hasSub) {
+          const subEl = document.createElement('span');
+          subEl.className = 'row-sub';
+          subEl.textContent = item.subtitle;
+          textWrap.appendChild(subEl);
+        }
+        row.appendChild(textWrap);
+
+        if (item.kind === 'path' && item.explorer_path) {
+          const expBtn = document.createElement('button');
+          expBtn.type = 'button';
+          expBtn.className = 'explorer-btn';
+          expBtn.textContent = 'Explorer';
+          expBtn.title = 'Open in File Explorer';
+          expBtn.addEventListener('mousedown', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            postIpc({
+              kind: 'omnibox_select',
+              action: 'explorer',
+              target: item.target,
+              tab_id: null,
+              background: false,
+              explorer_path: item.explorer_path,
+            });
+          });
+          row.appendChild(expBtn);
+        } else {
+          const badge = document.createElement('span');
+          badge.className = 'row-badge' + (item.kind === 'tab' ? ' tab' : '');
+          badge.textContent = kindBadgeLabel(item);
+          row.appendChild(badge);
+        }
+
+        row.addEventListener('mousedown', (e) => {
+          if (e.button === 0 || e.button === 1) {
+            e.preventDefault();
+            e.stopPropagation();
+            triggerSelect(item, e.button === 1 || e.ctrlKey || e.metaKey);
+          }
+        });
+        list.appendChild(row);
+      });
+    }
+
+    const sendSize = () => {
+      const width = Math.max(220, Math.ceil(document.documentElement.clientWidth || list.offsetWidth));
+      const height = Math.max(42, Math.ceil(list.offsetHeight));
+      postIpc({ kind: 'resize_omnibox_popup', width, height });
+      return height;
+    };
+    const h0 = sendSize();
+    requestAnimationFrame(() => {
+      const h1 = Math.max(42, Math.ceil(list.offsetHeight));
+      if (Math.abs(h1 - h0) > 1) sendSize();
+    });
+  }
+
+  function updateSelectionClass() {
+    const rows = document.querySelectorAll('#list .row');
+    rows.forEach((row, idx) => {
+      row.classList.toggle('selected', idx === selectedIdx);
+      if (idx === selectedIdx && typeof row.scrollIntoView === 'function') {
+        row.scrollIntoView({ block: 'nearest' });
+      }
+    });
+  }
+
+  window.__veloSetOmniboxState = function(data) {
+    if (!data) return;
+    const isIncog = Boolean(data.is_incognito);
+    if (!isIncog && data.theme) {
+      document.documentElement.setAttribute('data-theme', data.theme);
+    } else {
+      document.documentElement.removeAttribute('data-theme');
+    }
+    if (!isIncog && typeof data.accent_hex === 'string' && /^#[0-9a-fA-F]{6}$/.test(data.accent_hex)) {
+      document.documentElement.style.setProperty('--accent', data.accent_hex);
+    } else {
+      document.documentElement.style.removeProperty('--accent');
+    }
+    document.body.classList.toggle('incognito', isIncog);
+    const list = document.getElementById('list');
+    if (data.fresh_open && list) {
+      list.classList.remove('anim-enter');
+      void list.offsetWidth;
+      list.classList.add('anim-enter');
+    }
+    originalQuery = data.query || '';
+    stateItems = Array.isArray(data.items) ? data.items : [];
+    selectedIdx = -1;
+    render();
+  };
+
+  window.__veloOmniboxKey = function(key) {
+    if (stateItems.length === 0) return;
+    if (key === 'ArrowDown') {
+      selectedIdx = selectedIdx + 1 >= stateItems.length ? -1 : selectedIdx + 1;
+      updateSelectionClass();
+      const item = selectedIdx >= 0 ? stateItems[selectedIdx] : null;
+      postIpc({
+        kind: 'omnibox_fill',
+        text: item ? item.fill_text : originalQuery,
+        requery: false,
+        from_selection: selectedIdx >= 0,
+      });
+    } else if (key === 'ArrowUp') {
+      selectedIdx = selectedIdx - 1 < -1 ? stateItems.length - 1 : selectedIdx - 1;
+      updateSelectionClass();
+      const item = selectedIdx >= 0 ? stateItems[selectedIdx] : null;
+      postIpc({
+        kind: 'omnibox_fill',
+        text: item ? item.fill_text : originalQuery,
+        requery: false,
+        from_selection: selectedIdx >= 0,
+      });
+    } else if (key === 'Tab') {
+      const candidate = (selectedIdx >= 0 && stateItems[selectedIdx]?.kind === 'path')
+        ? stateItems[selectedIdx]
+        : (stateItems.find((it, i) => it.kind === 'path' && (i > 0 || it.is_dir)) || stateItems[0]);
+      if (candidate && candidate.fill_text) {
+        postIpc({
+          kind: 'omnibox_fill',
+          text: candidate.fill_text,
+          requery: candidate.kind === 'path',
+          from_selection: false,
+        });
+      }
+    } else if (key === 'Enter') {
+      if (selectedIdx >= 0 && stateItems[selectedIdx]) {
+        triggerSelect(stateItems[selectedIdx], false);
+      }
+    }
+  };
+
+  window.addEventListener('DOMContentLoaded', () => {
+    postIpc({ kind: 'omnibox_popup_ready' });
+  });
+</script>
+</body>
+</html>

@@ -8,7 +8,7 @@
 
 **Tech Stack:** Rust 2021, `tao 0.37` (`WindowBuilderExtWindows`), `wry 0.57`, `webview2-com 0.39`, `windows 0.62`, `serde` / `serde_json`, Vanilla HTML/CSS/JS + inline SVG.
 
-**Spec:** [2026-11-16-bookmark-bar-design.md](file:///c:/Users/viett/Downloads/brow/docs/superpowers/specs/2026-11-16-bookmark-bar-design.md)
+**Spec:** [2026-11-16-bookmark-bar-design.md](../specs/2026-11-16-bookmark-bar-design.md)
 
 ## Global Constraints
 
