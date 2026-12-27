@@ -9,8 +9,14 @@ pub const GITHUB_RELEASES_LATEST_URL: &str =
     "https://api.github.com/repos/viettpt357/tpt-browser/releases/latest";
 pub const EXE_ASSET_NAME: &str = "tpt-browser.exe";
 pub const SHA256_ASSET_NAME: &str = "tpt-browser.exe.sha256";
+pub const SIG_ASSET_NAME: &str = "tpt-browser.exe.sig";
+/// Uncompressed ECDSA P-256 release signing public key as 130 hex chars (`04` || X || Y).
+/// Leave empty until you generate your own offline signing keypair and embed its public key here.
+/// Empty/invalid keys fail closed so auto-updates are never staged without a valid signature.
+pub const RELEASE_SIGNING_PUBLIC_KEY_HEX: &str = "";
 const MAX_UPDATE_BYTES: u64 = 100 * 1024 * 1024;
 const MAX_SHA256_BYTES: usize = 4096;
+const MAX_SIG_BYTES: usize = 512;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
@@ -229,6 +235,173 @@ pub fn sha256_hex(data: &[u8]) -> String {
     sha256_reader(data).unwrap_or_default()
 }
 
+fn decode_hex_bytes(hex: &str) -> Option<Vec<u8>> {
+    let clean: String = hex.chars().filter(|c| !c.is_whitespace()).collect();
+    if clean.is_empty() || !clean.len().is_multiple_of(2) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(clean.len() / 2);
+    let bytes = clean.as_bytes();
+    for pair in bytes.as_chunks::<2>().0 {
+        let hi = (pair[0] as char).to_digit(16)?;
+        let lo = (pair[1] as char).to_digit(16)?;
+        out.push(((hi << 4) | lo) as u8);
+    }
+    Some(out)
+}
+
+pub fn parse_ecdsa_p256_pubkey_hex(hex: &str) -> Option<[u8; 65]> {
+    let raw = decode_hex_bytes(hex)?;
+    if raw.len() != 65 || raw[0] != 0x04 {
+        return None;
+    }
+    if raw[1..33].iter().all(|&b| b == 0) || raw[33..65].iter().all(|&b| b == 0) {
+        return None;
+    }
+    let mut key = [0u8; 65];
+    key.copy_from_slice(&raw);
+    Some(key)
+}
+
+/// Decodes either a raw 64-byte `(r || s)` ECDSA P-256 signature or an ASN.1 DER
+/// `SEQUENCE { INTEGER r, INTEGER s }` signature (as produced by `openssl dgst -sha256 -sign`).
+pub fn decode_ecdsa_p256_signature(sig: &[u8]) -> Option<[u8; 64]> {
+    if sig.len() == 64 {
+        let mut raw = [0u8; 64];
+        raw.copy_from_slice(sig);
+        return Some(raw);
+    }
+    // ASN.1 DER: 0x30 <seq_len> 0x02 <r_len> <r> 0x02 <s_len> <s>
+    if sig.len() < 8 || sig[0] != 0x30 {
+        return None;
+    }
+    let seq_len = sig[1] as usize;
+    if seq_len >= 0x80 || sig.len() != 2 + seq_len {
+        return None;
+    }
+    fn parse_der_int(slice: &[u8]) -> Option<([u8; 32], &[u8])> {
+        if slice.len() < 3 || slice[0] != 0x02 {
+            return None;
+        }
+        let len = slice[1] as usize;
+        if len == 0 || len >= 0x80 || slice.len() < 2 + len {
+            return None;
+        }
+        let val = &slice[2..2 + len];
+        let trimmed = if val.len() == 33 && val[0] == 0x00 {
+            &val[1..]
+        } else if val.len() <= 32 {
+            val
+        } else {
+            return None;
+        };
+        let mut coord = [0u8; 32];
+        coord[32 - trimmed.len()..].copy_from_slice(trimmed);
+        Some((coord, &slice[2 + len..]))
+    }
+    let (r, rest) = parse_der_int(&sig[2..])?;
+    let (s, tail) = parse_der_int(rest)?;
+    if !tail.is_empty() {
+        return None;
+    }
+    let mut raw = [0u8; 64];
+    raw[..32].copy_from_slice(&r);
+    raw[32..].copy_from_slice(&s);
+    Some(raw)
+}
+
+#[cfg(windows)]
+pub fn verify_ecdsa_p256_sha256(
+    pubkey: &[u8; 65],
+    sha256_digest: &[u8; 32],
+    signature: &[u8],
+) -> Result<(), String> {
+    use windows::Win32::Security::Cryptography::{
+        BCryptCloseAlgorithmProvider, BCryptDestroyKey, BCryptImportKeyPair,
+        BCryptOpenAlgorithmProvider, BCryptVerifySignature, BCRYPT_ALG_HANDLE,
+        BCRYPT_ECDSA_P256_ALGORITHM, BCRYPT_ECDSA_PUBLIC_P256_MAGIC, BCRYPT_ECCPUBLIC_BLOB,
+        BCRYPT_FLAGS, BCRYPT_KEY_HANDLE, BCRYPT_OPEN_ALGORITHM_PROVIDER_FLAGS,
+    };
+
+    if pubkey[0] != 0x04 {
+        return Err("Invalid ECDSA P-256 public key format".to_string());
+    }
+    let raw_sig = decode_ecdsa_p256_signature(signature)
+        .ok_or_else(|| "Invalid ECDSA P-256 signature encoding".to_string())?;
+
+    struct AlgGuard(BCRYPT_ALG_HANDLE);
+    impl Drop for AlgGuard {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = BCryptCloseAlgorithmProvider(self.0, 0);
+            }
+        }
+    }
+    struct KeyGuard(BCRYPT_KEY_HANDLE);
+    impl Drop for KeyGuard {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = BCryptDestroyKey(self.0);
+            }
+        }
+    }
+
+    let mut alg = BCRYPT_ALG_HANDLE::default();
+    unsafe {
+        BCryptOpenAlgorithmProvider(
+            &mut alg,
+            BCRYPT_ECDSA_P256_ALGORITHM,
+            None,
+            BCRYPT_OPEN_ALGORITHM_PROVIDER_FLAGS(0),
+        )
+    }
+    .ok()
+    .map_err(|e| format!("Failed to open ECDSA P-256 provider: {e}"))?;
+    let _alg_guard = AlgGuard(alg);
+
+    // BCRYPT_ECCKEY_BLOB header (dwMagic: u32, cbKey: u32) + X(32) + Y(32)
+    let mut blob = [0u8; 8 + 64];
+    blob[0..4].copy_from_slice(&BCRYPT_ECDSA_PUBLIC_P256_MAGIC.to_le_bytes());
+    blob[4..8].copy_from_slice(&32u32.to_le_bytes());
+    blob[8..72].copy_from_slice(&pubkey[1..65]);
+
+    let mut key = BCRYPT_KEY_HANDLE::default();
+    unsafe {
+        BCryptImportKeyPair(alg, None, BCRYPT_ECCPUBLIC_BLOB, &mut key, &blob, 0)
+    }
+    .ok()
+    .map_err(|e| format!("Failed to import release public key: {e}"))?;
+    let _key_guard = KeyGuard(key);
+
+    unsafe { BCryptVerifySignature(key, None, sha256_digest, &raw_sig, BCRYPT_FLAGS(0)) }
+        .ok()
+        .map_err(|_| "Update cryptographic signature verification failed".to_string())
+}
+
+#[cfg(not(windows))]
+pub fn verify_ecdsa_p256_sha256(
+    _pubkey: &[u8; 65],
+    _sha256_digest: &[u8; 32],
+    _signature: &[u8],
+) -> Result<(), String> {
+    Err("ECDSA P-256 signature verification requires Windows CNG".to_string())
+}
+
+pub fn verify_update_signature_with_key(
+    pubkey_hex: &str,
+    sha256_hex_str: &str,
+    signature: &[u8],
+) -> Result<(), String> {
+    let pubkey = parse_ecdsa_p256_pubkey_hex(pubkey_hex)
+        .ok_or_else(|| "Release signing public key is not configured".to_string())?;
+    let digest_vec = decode_hex_bytes(sha256_hex_str)
+        .filter(|d| d.len() == 32)
+        .ok_or_else(|| "Invalid SHA-256 digest".to_string())?;
+    let mut digest = [0u8; 32];
+    digest.copy_from_slice(&digest_vec);
+    verify_ecdsa_p256_sha256(&pubkey, &digest, signature)
+}
+
 pub fn updates_dir() -> PathBuf {
     BrowserState::app_data_dir().join("updates")
 }
@@ -241,8 +414,12 @@ fn staged_sha256_path() -> PathBuf {
     updates_dir().join("tpt-browser.exe.staged.sha256")
 }
 
+fn staged_sig_path() -> PathBuf {
+    updates_dir().join("tpt-browser.exe.staged.sig")
+}
+
 pub fn has_staged_update() -> bool {
-    staged_exe_path().is_file() && staged_sha256_path().is_file()
+    staged_exe_path().is_file() && staged_sha256_path().is_file() && staged_sig_path().is_file()
 }
 
 pub fn cleanup_old_exe() {
@@ -523,6 +700,7 @@ pub fn check_and_stage_update(
     if !is_newer_version(cur, &release.tag_name) {
         let _ = std::fs::remove_file(staged_exe_path());
         let _ = std::fs::remove_file(staged_sha256_path());
+        let _ = std::fs::remove_file(staged_sig_path());
         return Ok(UpdateStatus::UpToDate {
             current_version: cur.to_string(),
         });
@@ -541,7 +719,15 @@ pub fn check_and_stage_update(
 
     let exe_asset = release.assets.iter().find(|a| a.name == EXE_ASSET_NAME);
     let sha_asset = release.assets.iter().find(|a| a.name == SHA256_ASSET_NAME);
-    let (Some(exe_asset), Some(sha_asset)) = (exe_asset, sha_asset) else {
+    let sig_asset = release.assets.iter().find(|a| a.name == SIG_ASSET_NAME);
+    if parse_ecdsa_p256_pubkey_hex(RELEASE_SIGNING_PUBLIC_KEY_HEX).is_none() {
+        return Ok(UpdateStatus::Available {
+            version,
+            release_url,
+        });
+    }
+    let (Some(exe_asset), Some(sha_asset), Some(sig_asset)) = (exe_asset, sha_asset, sig_asset)
+    else {
         return Ok(UpdateStatus::Available {
             version,
             release_url,
@@ -549,6 +735,7 @@ pub fn check_and_stage_update(
     };
     if !is_trusted_release_url(&exe_asset.browser_download_url)
         || !is_trusted_release_url(&sha_asset.browser_download_url)
+        || !is_trusted_release_url(&sig_asset.browser_download_url)
     {
         return Ok(UpdateStatus::Available {
             version,
@@ -572,8 +759,10 @@ pub fn check_and_stage_update(
     let dir = updates_dir();
     std::fs::create_dir_all(&dir).map_err(|e| format!("Failed to create updates dir: {e}"))?;
     let sha_path = dir.join("tpt-browser.exe.sha256.tmp");
+    let sig_path = dir.join("tpt-browser.exe.sig.tmp");
     let dl_path = dir.join("tpt-browser.exe.downloading");
     let _ = std::fs::remove_file(&sha_path);
+    let _ = std::fs::remove_file(&sig_path);
     let _ = std::fs::remove_file(&dl_path);
 
     fetch_url_to_file(&sha_asset.browser_download_url, &sha_path, MAX_SHA256_BYTES as u64)?;
@@ -592,6 +781,13 @@ pub fn check_and_stage_update(
     let expected_hex = parse_sha256_file(&String::from_utf8_lossy(&sha_bytes))
         .ok_or_else(|| "Invalid SHA-256 checksum file".to_string())?;
 
+    fetch_url_to_file(&sig_asset.browser_download_url, &sig_path, MAX_SIG_BYTES as u64)?;
+    let sig_bytes = std::fs::read(&sig_path).map_err(|e| format!("Failed to read signature: {e}"))?;
+    let _ = std::fs::remove_file(&sig_path);
+    if sig_bytes.is_empty() || sig_bytes.len() > MAX_SIG_BYTES {
+        return Err("Update signature size out of bounds".to_string());
+    }
+
     if let Err(e) = fetch_url_to_file(&exe_asset.browser_download_url, &dl_path, MAX_UPDATE_BYTES) {
         let _ = std::fs::remove_file(&dl_path);
         return Err(e);
@@ -609,6 +805,12 @@ pub fn check_and_stage_update(
         let _ = std::fs::remove_file(&dl_path);
         return Err("Update SHA-256 verification failed".to_string());
     }
+    if let Err(e) =
+        verify_update_signature_with_key(RELEASE_SIGNING_PUBLIC_KEY_HEX, &actual_hex, &sig_bytes)
+    {
+        let _ = std::fs::remove_file(&dl_path);
+        return Err(e);
+    }
 
     let staged = staged_exe_path();
     let _ = std::fs::remove_file(&staged);
@@ -619,6 +821,11 @@ pub fn check_and_stage_update(
     std::fs::write(staged_sha256_path(), &actual_hex).map_err(|e| {
         let _ = std::fs::remove_file(&staged);
         format!("Failed to write staged checksum: {e}")
+    })?;
+    std::fs::write(staged_sig_path(), &sig_bytes).map_err(|e| {
+        let _ = std::fs::remove_file(&staged);
+        let _ = std::fs::remove_file(staged_sha256_path());
+        format!("Failed to write staged signature: {e}")
     })?;
 
     Ok(UpdateStatus::Ready {
@@ -668,22 +875,42 @@ fn build_swap_script_with_delay(pid: u32, relaunch: bool, retry_ms: u32) -> Stri
     )
 }
 
-fn verify_staged_update(staged: &Path, sha_path: &Path) -> Result<(), String> {
+fn verify_staged_update_with_key(
+    staged: &Path,
+    sha_path: &Path,
+    sig_path: &Path,
+    pubkey_hex: &str,
+) -> Result<(), String> {
+    let cleanup = || {
+        let _ = std::fs::remove_file(staged);
+        let _ = std::fs::remove_file(sha_path);
+        let _ = std::fs::remove_file(sig_path);
+    };
     let expected_hex = std::fs::read_to_string(sha_path)
         .ok()
         .and_then(|s| parse_sha256_file(&s))
         .ok_or_else(|| {
-            let _ = std::fs::remove_file(staged);
+            cleanup();
             "Staged update integrity checksum missing".to_string()
+        })?;
+    let sig_bytes = std::fs::read(sig_path)
+        .ok()
+        .filter(|b| !b.is_empty() && b.len() <= MAX_SIG_BYTES)
+        .ok_or_else(|| {
+            cleanup();
+            "Staged update cryptographic signature missing".to_string()
         })?;
     let staged_file =
         std::fs::File::open(staged).map_err(|e| format!("Failed to read staged update: {e}"))?;
     let actual_hex =
         sha256_reader(staged_file).map_err(|e| format!("Failed to hash staged update: {e}"))?;
     if actual_hex != expected_hex {
-        let _ = std::fs::remove_file(staged);
-        let _ = std::fs::remove_file(sha_path);
+        cleanup();
         return Err("Staged update integrity check failed".to_string());
+    }
+    if let Err(e) = verify_update_signature_with_key(pubkey_hex, &actual_hex, &sig_bytes) {
+        cleanup();
+        return Err(e);
     }
     Ok(())
 }
@@ -693,7 +920,12 @@ pub fn spawn_swap_on_exit(relaunch: bool) -> Result<(), String> {
     if !staged.is_file() {
         return Err("No staged update found".to_string());
     }
-    verify_staged_update(&staged, &staged_sha256_path())?;
+    verify_staged_update_with_key(
+        &staged,
+        &staged_sha256_path(),
+        &staged_sig_path(),
+        RELEASE_SIGNING_PUBLIC_KEY_HEX,
+    )?;
     let target =
         std::env::current_exe().map_err(|e| format!("Failed to resolve current exe: {e}"))?;
     let backup = PathBuf::from(format!("{}.old", target.display()));
@@ -898,6 +1130,106 @@ mod tests {
         assert_eq!(parse_http_headers_last_status_and_location(""), (0, None));
     }
 
+    #[cfg(windows)]
+    fn ephemeral_test_p256_sign(digest: &[u8; 32]) -> (String, Vec<u8>, [u8; 64]) {
+        use windows::Win32::Security::Cryptography::{
+            BCryptCloseAlgorithmProvider, BCryptDestroyKey, BCryptExportKey,
+            BCryptFinalizeKeyPair, BCryptGenerateKeyPair, BCryptOpenAlgorithmProvider,
+            BCryptSignHash, BCRYPT_ALG_HANDLE, BCRYPT_ECCPUBLIC_BLOB,
+            BCRYPT_ECDSA_P256_ALGORITHM, BCRYPT_FLAGS, BCRYPT_KEY_HANDLE,
+            BCRYPT_OPEN_ALGORITHM_PROVIDER_FLAGS,
+        };
+        let mut alg = BCRYPT_ALG_HANDLE::default();
+        unsafe {
+            BCryptOpenAlgorithmProvider(
+                &mut alg,
+                BCRYPT_ECDSA_P256_ALGORITHM,
+                None,
+                BCRYPT_OPEN_ALGORITHM_PROVIDER_FLAGS(0),
+            )
+            .unwrap();
+        }
+        let mut key = BCRYPT_KEY_HANDLE::default();
+        unsafe {
+            BCryptGenerateKeyPair(alg, &mut key, 256, 0).unwrap();
+            BCryptFinalizeKeyPair(key, 0).unwrap();
+        }
+        let mut pub_blob = [0u8; 72];
+        let mut pub_len = 0u32;
+        unsafe {
+            BCryptExportKey(key, None, BCRYPT_ECCPUBLIC_BLOB, Some(&mut pub_blob), &mut pub_len, 0)
+                .unwrap();
+        }
+        let mut pub_hex = String::from("04");
+        for b in &pub_blob[8..72] {
+            use std::fmt::Write;
+            let _ = write!(pub_hex, "{b:02x}");
+        }
+        let mut raw_sig = [0u8; 64];
+        let mut sig_len = 0u32;
+        unsafe {
+            BCryptSignHash(key, None, digest, Some(&mut raw_sig), &mut sig_len, BCRYPT_FLAGS(0))
+                .unwrap();
+            let _ = BCryptDestroyKey(key);
+            let _ = BCryptCloseAlgorithmProvider(alg, 0);
+        }
+        assert_eq!(sig_len, 64);
+
+        let encode_der_int = |coord: &[u8]| -> Vec<u8> {
+            let trimmed = match coord.iter().position(|&b| b != 0) {
+                Some(i) => &coord[i..],
+                None => &[0u8][..],
+            };
+            let mut out = vec![0x02];
+            if trimmed[0] & 0x80 != 0 {
+                out.push((trimmed.len() + 1) as u8);
+                out.push(0x00);
+            } else {
+                out.push(trimmed.len() as u8);
+            }
+            out.extend_from_slice(trimmed);
+            out
+        };
+        let mut body = encode_der_int(&raw_sig[..32]);
+        body.extend_from_slice(&encode_der_int(&raw_sig[32..]));
+        let mut der = vec![0x30, body.len() as u8];
+        der.extend_from_slice(&body);
+        (pub_hex, der, raw_sig)
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn test_ecdsa_p256_signature_verification_and_fail_closed() {
+        let payload = b"tpt-browser-update-payload";
+        let hex = sha256_hex(payload);
+        let digest_bytes = decode_hex_bytes(&hex).unwrap();
+        let mut digest = [0u8; 32];
+        digest.copy_from_slice(&digest_bytes);
+
+        let (pub_hex, der_sig, raw_sig) = ephemeral_test_p256_sign(&digest);
+
+        // Both OpenSSL DER and raw 64-byte signatures verify against matching key + digest
+        assert!(verify_update_signature_with_key(&pub_hex, &hex, &der_sig).is_ok());
+        assert!(verify_update_signature_with_key(&pub_hex, &hex, &raw_sig).is_ok());
+
+        // Tampered digest must fail
+        let bad_hex = sha256_hex(b"tampered-payload");
+        assert!(verify_update_signature_with_key(&pub_hex, &bad_hex, &der_sig).is_err());
+
+        // Wrong key must fail
+        let (other_pub_hex, _, _) = ephemeral_test_p256_sign(&digest);
+        assert!(verify_update_signature_with_key(&other_pub_hex, &hex, &der_sig).is_err());
+
+        // Unconfigured embedded key fails closed
+        assert!(verify_update_signature_with_key(RELEASE_SIGNING_PUBLIC_KEY_HEX, &hex, &der_sig).is_err());
+        assert!(verify_update_signature_with_key(&"0".repeat(130), &hex, &der_sig).is_err());
+
+        // Malformed / truncated DER fails cleanly
+        assert!(decode_ecdsa_p256_signature(&[0x30, 0x02, 0x02, 0x00]).is_none());
+        assert!(verify_update_signature_with_key(&pub_hex, &hex, b"not-a-sig").is_err());
+    }
+
+    #[cfg(windows)]
     #[test]
     fn test_verify_staged_update() {
         let dir = std::env::temp_dir().join(format!("tpt_updater_verify_{}", std::process::id()));
@@ -906,24 +1238,48 @@ mod tests {
 
         let staged = dir.join("app.staged.exe");
         let sha_path = dir.join("app.staged.exe.sha256");
+        let sig_path = dir.join("app.staged.exe.sig");
+
+        let payload = b"payload";
+        let hex = sha256_hex(payload);
+        let mut digest = [0u8; 32];
+        digest.copy_from_slice(&decode_hex_bytes(&hex).unwrap());
+        let (pub_hex, der_sig, _) = ephemeral_test_p256_sign(&digest);
 
         // Missing checksum removes staged file
-        std::fs::write(&staged, b"payload").unwrap();
-        assert!(verify_staged_update(&staged, &sha_path).is_err());
+        std::fs::write(&staged, payload).unwrap();
+        assert!(verify_staged_update_with_key(&staged, &sha_path, &sig_path, &pub_hex).is_err());
         assert!(!staged.exists());
 
-        // Mismatched checksum removes both staged file and sidecar
-        std::fs::write(&staged, b"payload").unwrap();
+        // Mismatched checksum removes staged file and sidecars
+        std::fs::write(&staged, payload).unwrap();
         std::fs::write(&sha_path, "0".repeat(64)).unwrap();
-        assert!(verify_staged_update(&staged, &sha_path).is_err());
+        std::fs::write(&sig_path, &der_sig).unwrap();
+        assert!(verify_staged_update_with_key(&staged, &sha_path, &sig_path, &pub_hex).is_err());
+        assert!(!staged.exists());
+        assert!(!sha_path.exists());
+        assert!(!sig_path.exists());
+
+        // Missing signature removes staged file and checksum
+        std::fs::write(&staged, payload).unwrap();
+        std::fs::write(&sha_path, &hex).unwrap();
+        assert!(verify_staged_update_with_key(&staged, &sha_path, &sig_path, &pub_hex).is_err());
         assert!(!staged.exists());
         assert!(!sha_path.exists());
 
-        // Matching checksum succeeds and preserves staged file
-        std::fs::write(&staged, b"payload").unwrap();
-        let hex = sha256_reader(std::fs::File::open(&staged).unwrap()).unwrap();
+        // Invalid signature removes all staged files
+        std::fs::write(&staged, payload).unwrap();
         std::fs::write(&sha_path, &hex).unwrap();
-        assert!(verify_staged_update(&staged, &sha_path).is_ok());
+        std::fs::write(&sig_path, vec![0xAA; 64]).unwrap();
+        assert!(verify_staged_update_with_key(&staged, &sha_path, &sig_path, &pub_hex).is_err());
+        assert!(!staged.exists());
+        assert!(!sig_path.exists());
+
+        // Matching checksum + valid signature succeeds and preserves staged file
+        std::fs::write(&staged, payload).unwrap();
+        std::fs::write(&sha_path, &hex).unwrap();
+        std::fs::write(&sig_path, &der_sig).unwrap();
+        assert!(verify_staged_update_with_key(&staged, &sha_path, &sig_path, &pub_hex).is_ok());
         assert!(staged.exists());
 
         // Untrusted URLs fail redirect resolution immediately before invoking curl
