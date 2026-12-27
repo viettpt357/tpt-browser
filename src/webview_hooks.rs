@@ -272,6 +272,45 @@ pub fn apply_core_security_settings(
     Some(settings)
 }
 
+pub fn install_proxy_basic_auth_listener(
+    wv: &WebView,
+    expected_realm: String,
+    username: String,
+    password: String,
+) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_10;
+    use webview2_com::BasicAuthenticationRequestedEventHandler;
+    use windows_core::{HSTRING, Interface, PWSTR};
+    use wry::WebViewExtWindows;
+
+    let Ok(core) = (unsafe { wv.controller().CoreWebView2() }) else {
+        return;
+    };
+    let Ok(core10) = core.cast::<ICoreWebView2_10>() else {
+        return;
+    };
+    let mut token = 0i64;
+    let handler = BasicAuthenticationRequestedEventHandler::create(Box::new(move |_, args| {
+        let Some(args) = args else {
+            return Ok(());
+        };
+        let mut challenge_ptr = PWSTR::null();
+        if unsafe { args.Challenge(&mut challenge_ptr) }.is_err() || challenge_ptr.is_null() {
+            return Ok(());
+        }
+        let challenge = webview2_com::take_pwstr(challenge_ptr);
+        // Only answer challenges carrying our unguessable per-session localhost proxy realm.
+        if challenge.contains(&expected_realm) {
+            if let Ok(resp) = unsafe { args.Response() } {
+                let _ = unsafe { resp.SetUserName(&HSTRING::from(username.as_str())) };
+                let _ = unsafe { resp.SetPassword(&HSTRING::from(password.as_str())) };
+            }
+        }
+        Ok(())
+    }));
+    let _ = unsafe { core10.add_BasicAuthenticationRequested(&handler, &mut token) };
+}
+
 pub fn apply_reputation_checking_to_webview(wv: &WebView, enabled: bool) {
     use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Settings8;
     use windows_core::Interface;
@@ -3590,11 +3629,36 @@ fn run_resumed_http_download_with_sink<F: FnMut(DownloadEntry)>(
     }
 
     let ua_w = to_wide_null("TPTBrowser/1.0");
-    let proxy_w = proxy_server
-        .as_deref()
-        .map(|p| p.trim_start_matches("http://").trim_start_matches("https://"))
-        .filter(|p| !p.is_empty())
-        .map(to_wide_null);
+    let (proxy_host_port, proxy_creds) = match proxy_server.as_deref() {
+        Some(raw) => {
+            if let Ok(pu) = url::Url::parse(raw) {
+                let hp = match (pu.host_str(), pu.port()) {
+                    (Some(h), Some(p)) => Some(format!("{h}:{p}")),
+                    (Some(h), None) => Some(h.to_string()),
+                    _ => None,
+                };
+                let creds = if !pu.username().is_empty() || pu.password().is_some() {
+                    Some((
+                        pu.username().to_string(),
+                        pu.password().unwrap_or("").to_string(),
+                    ))
+                } else {
+                    None
+                };
+                (hp, creds)
+            } else {
+                let stripped = raw
+                    .trim_start_matches("http://")
+                    .trim_start_matches("https://")
+                    .to_string();
+                ((!stripped.is_empty()).then_some(stripped), None)
+            }
+        }
+        None => (None, None),
+    };
+    let proxy_w = proxy_host_port.as_deref().map(to_wide_null);
+    let proxy_user_w = proxy_creds.as_ref().map(|(u, _)| to_wide_null(u));
+    let proxy_pass_w = proxy_creds.as_ref().map(|(_, p)| to_wide_null(p));
     let (access_type, proxy_ptr) = if let Some(ref pw) = proxy_w {
         (WINHTTP_ACCESS_TYPE_NAMED_PROXY, PCWSTR(pw.as_ptr()))
     } else {
@@ -3675,6 +3739,21 @@ fn run_resumed_http_download_with_sink<F: FnMut(DownloadEntry)>(
             return;
         }
         let req = ManagedWinHttpReq::new(req_raw, Arc::clone(&active_req));
+        if let (Some(ref pu), Some(ref pp)) = (&proxy_user_w, &proxy_pass_w) {
+            use windows::Win32::Networking::WinHttp::{
+                WinHttpSetCredentials, WINHTTP_AUTH_SCHEME_BASIC, WINHTTP_AUTH_TARGET_PROXY,
+            };
+            let _ = unsafe {
+                WinHttpSetCredentials(
+                    req.raw,
+                    WINHTTP_AUTH_TARGET_PROXY,
+                    WINHTTP_AUTH_SCHEME_BASIC.0,
+                    PCWSTR(pu.as_ptr()),
+                    PCWSTR(pp.as_ptr()),
+                    std::ptr::null_mut(),
+                )
+            };
+        }
         let ctrl_before_send = control.load(Ordering::Acquire);
         if ctrl_before_send != DL_CTRL_RUNNING || req.slot.is_aborted() {
             req.slot.abort();

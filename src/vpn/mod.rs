@@ -152,8 +152,9 @@ pub fn is_valid_doh_url(u: &str) -> bool {
             }
             true
         }
-        #[cfg(test)]
-        "http" => is_loopback_host(clean),
+        "http" if cfg!(test) || std::env::var_os("TPT_ALLOW_LOOPBACK_DOH").is_some() => {
+            is_loopback_host(clean)
+        }
         _ => false,
     }
 }
@@ -905,7 +906,10 @@ impl DohResolver {
         let key = (host.to_ascii_lowercase(), url.to_string());
         if let Ok(guard) = self.cache.lock() {
             if let Some(entry) = guard.get(&key) {
-                if Instant::now() < entry.expires_at && !entry.addrs.is_empty() {
+                if Instant::now() < entry.expires_at {
+                    if entry.addrs.is_empty() {
+                        return Err("DNS NXDOMAIN (cached)".to_string());
+                    }
                     return Ok(entry.addrs.clone());
                 }
             }
@@ -936,7 +940,18 @@ impl DohResolver {
                         addrs.append(&mut routable);
                     }
                 }
-                Err(e) => last_err = Some(e),
+                Err(e) => {
+                    if e == "NXDOMAIN" {
+                        self.insert_cached(
+                            key.clone(),
+                            Vec::new(),
+                            Instant::now() + Duration::from_secs(30),
+                        );
+                        last_err = Some(e);
+                        break;
+                    }
+                    last_err = Some(e);
+                }
             }
         }
 
@@ -1845,8 +1860,83 @@ struct VpnRuntime {
     last_notify_ms: AtomicU64,
     startup_opt_gate: (Mutex<bool>, Condvar),
     config_epoch: AtomicU64,
+    proxy_username: String,
+    proxy_password: String,
+    proxy_realm: String,
+    expected_proxy_auth: String,
+    require_local_auth: bool,
     #[cfg(not(test))]
     last_auto_region_sync: Mutex<Option<Instant>>,
+}
+
+fn generate_random_hex_token(num_bytes: usize) -> String {
+    let mut buf = vec![0u8; num_bytes];
+    #[cfg(windows)]
+    {
+        use windows::Win32::Security::Cryptography::{
+            BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+        };
+        let status = unsafe {
+            BCryptGenRandom(None, &mut buf, BCRYPT_USE_SYSTEM_PREFERRED_RNG)
+        };
+        if status.is_err() {
+            // Fallback only if CNG RNG fails unexpectedly.
+            let seed = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+                ^ ((std::process::id() as u128) << 64);
+            let mut state = seed as u64 ^ (seed >> 64) as u64;
+            for b in &mut buf {
+                state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                *b = (state >> 56) as u8;
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let seed = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+            ^ ((std::process::id() as u128) << 64);
+        let mut state = seed as u64 ^ (seed >> 64) as u64;
+        for b in &mut buf {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            *b = (state >> 56) as u8;
+        }
+    }
+    let mut out = String::with_capacity(num_bytes * 2);
+    for b in buf {
+        use std::fmt::Write;
+        let _ = write!(out, "{b:02x}");
+    }
+    out
+}
+
+fn ct_eq_bytes(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+fn extract_proxy_authorization(head_str: &str) -> Option<&str> {
+    for line in head_str.split("\r\n").skip(1) {
+        if line.is_empty() {
+            break;
+        }
+        if let Some((name, val)) = line.split_once(':') {
+            if name.trim().eq_ignore_ascii_case("proxy-authorization") {
+                return Some(val.trim());
+            }
+        }
+    }
+    None
 }
 
 impl VpnRuntime {
@@ -1854,6 +1944,13 @@ impl VpnRuntime {
         initial.normalize();
         let gate_ready = !(initial.enabled && initial.auto_optimize_route);
         let initial_metrics = build_initial_metrics(&initial);
+        let proxy_username = "tpt".to_string();
+        let proxy_password = generate_random_hex_token(24);
+        let proxy_realm = format!("TPT-Local-Proxy-{}", generate_random_hex_token(8));
+        let expected_proxy_auth = format!(
+            "Basic {}",
+            crate::storage::b64_encode(format!("{proxy_username}:{proxy_password}").as_bytes())
+        );
         Self {
             config: RwLock::new(initial),
             doh: DohResolver::default(),
@@ -1880,6 +1977,11 @@ impl VpnRuntime {
             last_notify_ms: AtomicU64::new(0),
             startup_opt_gate: (Mutex::new(gate_ready), Condvar::new()),
             config_epoch: AtomicU64::new(0),
+            proxy_username,
+            proxy_password,
+            proxy_realm,
+            expected_proxy_auth,
+            require_local_auth: true,
             #[cfg(not(test))]
             last_auto_region_sync: Mutex::new(None),
         }
@@ -1967,10 +2069,13 @@ impl VpnRuntime {
             }
         }
         self.last_notify_ms.store(now, Ordering::Relaxed);
-        if let Ok(guard) = self.on_state_change.read() {
-            if let Some(cb) = guard.as_ref() {
-                cb();
-            }
+        let cb = self
+            .on_state_change
+            .read()
+            .ok()
+            .and_then(|guard| guard.clone());
+        if let Some(cb) = cb {
+            cb();
         }
     }
 }
@@ -2297,20 +2402,35 @@ pub struct VpnProxyServer {
 
 impl Drop for VpnProxyServer {
     fn drop(&mut self) {
-        self.runtime.shutdown.store(true, Ordering::Release);
-        open_startup_opt_gate(&self.runtime);
-        let _ = TcpStream::connect_timeout(
-            &SocketAddr::from(([127, 0, 0, 1], self.port)),
-            Duration::from_millis(50),
-        );
+        self.shutdown();
     }
 }
 
 impl VpnProxyServer {
+    pub fn shutdown(&self) {
+        if !self.runtime.shutdown.swap(true, Ordering::AcqRel) {
+            open_startup_opt_gate(&self.runtime);
+            let _ = TcpStream::connect_timeout(
+                &SocketAddr::from(([127, 0, 0, 1], self.port)),
+                Duration::from_millis(50),
+            );
+        }
+    }
     pub fn start(initial: VpnConfig) -> IoResult<Self> {
+        Self::start_inner(initial, true)
+    }
+
+    #[cfg(test)]
+    fn start_unauth_for_test(initial: VpnConfig) -> IoResult<Self> {
+        Self::start_inner(initial, false)
+    }
+
+    fn start_inner(initial: VpnConfig, require_local_auth: bool) -> IoResult<Self> {
         let listener = TcpListener::bind("127.0.0.1:0")?;
         let port = listener.local_addr()?.port();
-        let runtime = Arc::new(VpnRuntime::new(initial));
+        let mut rt = VpnRuntime::new(initial);
+        rt.require_local_auth = require_local_auth;
+        let runtime = Arc::new(rt);
         runtime.local_port.store(port, Ordering::Relaxed);
 
         let accept_rt = Arc::clone(&runtime);
@@ -2412,6 +2532,25 @@ impl VpnProxyServer {
 
     pub fn port(&self) -> u16 {
         self.port
+    }
+
+    pub fn proxy_auth_credentials(&self) -> (&str, &str) {
+        (&self.runtime.proxy_username, &self.runtime.proxy_password)
+    }
+
+    pub fn proxy_auth_realm(&self) -> &str {
+        &self.runtime.proxy_realm
+    }
+
+    pub fn proxy_auth_header(&self) -> &str {
+        &self.runtime.expected_proxy_auth
+    }
+
+    pub fn proxy_url_with_auth(&self) -> String {
+        format!(
+            "http://{}:{}@127.0.0.1:{}",
+            self.runtime.proxy_username, self.runtime.proxy_password, self.port
+        )
     }
 
     pub fn wait_for_startup_optimize(&self) {
@@ -2766,6 +2905,9 @@ impl VpnProxyServer {
             if cfg.active_server_id != best_id {
                 cfg.port_override = None;
                 cfg.protocol_override = None;
+                self.runtime.consecutive_failures.store(0, Ordering::Release);
+                self.runtime.last_success_ms.store(0, Ordering::Release);
+                self.runtime.fallback_active.store(false, Ordering::Release);
             }
             cfg.active_server_id = best_id.clone();
             cfg.enabled = true;
@@ -2938,6 +3080,8 @@ impl VpnProxyServer {
                     if exit_id != prev_active {
                         cfg.port_override = None;
                         cfg.protocol_override = None;
+                        self.runtime.consecutive_failures.store(0, Ordering::Release);
+                        self.runtime.last_success_ms.store(0, Ordering::Release);
                     }
                     cfg.entry_server_id = Some(entry_id);
                     cfg.active_server_id = exit_id;
@@ -2960,6 +3104,8 @@ impl VpnProxyServer {
                 if best_id != prev_active {
                     cfg.port_override = None;
                     cfg.protocol_override = None;
+                    self.runtime.consecutive_failures.store(0, Ordering::Release);
+                    self.runtime.last_success_ms.store(0, Ordering::Release);
                 }
                 cfg.active_server_id = best_id;
                 cfg.enabled = true;
@@ -4950,10 +5096,13 @@ enum RespBodyFraming {
 }
 
 enum HttpExchangeOutcome {
-    KeepAlive,
+    KeepAlive {
+        status_code: u16,
+    },
     Close {
         got_resp_head: bool,
         client_or_req_err: bool,
+        status_code: Option<u16>,
     },
 }
 
@@ -5096,9 +5245,15 @@ fn connect_http_forwarding_with_failover(
             .servers
             .iter()
             .filter(|s| {
-                s.id != server.id
-                    && s.id.starts_with("pub-")
-                    && server_country_code(cfg, s).eq_ignore_ascii_case(exit_cc)
+                if s.id == server.id
+                    || !s.id.starts_with("pub-")
+                    || !server_country_code(cfg, s).eq_ignore_ascii_case(exit_cc)
+                {
+                    return false;
+                }
+                !metrics_snap
+                    .get(&s.id)
+                    .is_some_and(|m| !m.reachable && m.loss_pct >= 100)
             })
             .map(|s| {
                 let m = metrics_snap.get(&s.id);
@@ -5109,7 +5264,7 @@ fn connect_http_forwarding_with_failover(
             .collect();
         backups.sort_by_key(|(_, reachable, lat)| (!*reachable, *lat));
 
-        for (backup, _, _) in backups {
+        for (backup, _, _) in backups.into_iter().take(2) {
             let b_proto = effective_protocol(cfg, backup);
             let b_port = effective_port(cfg, backup);
             let b_cached = if b_proto == VpnProtocol::Auto {
@@ -5154,6 +5309,7 @@ fn connect_http_forwarding_with_failover(
                 if let Ok(mut mguard) = runtime.server_metrics.write() {
                     if let Some(m) = mguard.get_mut(&server.id) {
                         m.reachable = false;
+                        m.loss_pct = 100;
                     }
                 }
                 if let Ok(mut wcfg) = runtime.config.write() {
@@ -5167,6 +5323,11 @@ fn connect_http_forwarding_with_failover(
                 }
                 runtime.notify_state_change(true);
                 return Ok(ok_val);
+            } else if let Ok(mut mguard) = runtime.server_metrics.write() {
+                if let Some(m) = mguard.get_mut(&backup.id) {
+                    m.reachable = false;
+                    m.loss_pct = 100;
+                }
             }
         }
 
@@ -5233,6 +5394,19 @@ fn handle_client(mut client: TcpStream, runtime: &Arc<VpnRuntime>) {
                 b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
             );
             return;
+        }
+
+        if runtime.require_local_auth {
+            let auth_ok = extract_proxy_authorization(&head_str)
+                .is_some_and(|hdr| ct_eq_bytes(hdr.as_bytes(), runtime.expected_proxy_auth.as_bytes()));
+            if !auth_ok {
+                let challenge = format!(
+                    "HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"{}\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    runtime.proxy_realm
+                );
+                let _ = client.write_all(challenge.as_bytes());
+                return;
+            }
         }
 
         let cfg = runtime
@@ -5596,7 +5770,7 @@ fn handle_client(mut client: TcpStream, runtime: &Arc<VpnRuntime>) {
             let Some(status) = parse_http_status_code(&resp_head_str) else {
                 return;
             };
-            if http_fwd_target.is_some() {
+            if http_fwd_target.is_some() && !matches!(status, 407 | 502 | 503) {
                 runtime.record_upstream_success();
             }
             if status == 101 {
@@ -5661,17 +5835,20 @@ fn handle_client(mut client: TcpStream, runtime: &Arc<VpnRuntime>) {
             runtime,
         );
         match outcome {
-            HttpExchangeOutcome::KeepAlive => {
-                if http_fwd_target.is_some() {
+            HttpExchangeOutcome::KeepAlive { status_code } => {
+                if http_fwd_target.is_some() && !matches!(status_code, 407 | 502 | 503) {
                     runtime.record_upstream_success();
                 }
             }
             HttpExchangeOutcome::Close {
                 got_resp_head,
                 client_or_req_err,
+                status_code,
             } => {
                 if got_resp_head {
-                    if http_fwd_target.is_some() {
+                    if http_fwd_target.is_some()
+                        && !matches!(status_code, Some(407 | 502 | 503))
+                    {
                         runtime.record_upstream_success();
                     }
                 } else {
@@ -5720,83 +5897,149 @@ fn forward_http_exchange(
         return HttpExchangeOutcome::Close {
             got_resp_head: false,
             client_or_req_err: false,
+            status_code: None,
         };
     }
     runtime
         .tx_bytes
         .fetch_add(out_head.len() as u64, Ordering::Relaxed);
 
-    let req_body_res = match req_framing {
-        HttpBodyFraming::None => Ok(()),
-        HttpBodyFraming::ContentLength(len) => {
-            let _ = client.set_read_timeout(Some(Duration::from_secs(30)));
-            let res = relay_exact_bytes(client, client_buf, &mut upstream, len, &runtime.tx_bytes);
-            let _ = client.set_read_timeout(None);
-            res
+    let mut upstream_buf = Vec::new();
+    let expects_100 = !matches!(req_framing, HttpBodyFraming::None)
+        && out_head.split("\r\n").skip(1).any(|line| {
+            line.split_once(':')
+                .is_some_and(|(k, v)| {
+                    k.eq_ignore_ascii_case("expect") && v.trim().eq_ignore_ascii_case("100-continue")
+                })
+        });
+    let mut skip_req_body = false;
+    let mut early_resp: Option<(String, u16)> = None;
+    if expects_100 {
+        if upstream.flush().is_err() {
+            return HttpExchangeOutcome::Close {
+                got_resp_head: false,
+                client_or_req_err: false,
+                status_code: None,
+            };
         }
-        HttpBodyFraming::Chunked => {
-            let _ = client.set_read_timeout(Some(Duration::from_secs(30)));
-            let res = relay_chunked_body(client, client_buf, &mut upstream, &runtime.tx_bytes);
-            let _ = client.set_read_timeout(None);
-            res
+        if let Some(resp_head_bytes) = read_http_head_buffered(&mut upstream, &mut upstream_buf) {
+            let head_str = String::from_utf8_lossy(&resp_head_bytes).into_owned();
+            if has_bare_cr_or_lf(&head_str) || has_invalid_http_header_names(&head_str) {
+                return HttpExchangeOutcome::Close {
+                    got_resp_head: true,
+                    client_or_req_err: true,
+                    status_code: None,
+                };
+            }
+            if let Some(code) = parse_http_status_code(&head_str) {
+                if code == 100 {
+                    let _ = client.write_all(head_str.as_bytes());
+                    let _ = client.flush();
+                    runtime
+                        .rx_bytes
+                        .fetch_add(head_str.len() as u64, Ordering::Relaxed);
+                } else if !(100..200).contains(&code) {
+                    skip_req_body = true;
+                    early_resp = Some((head_str, code));
+                }
+            }
+        } else {
+            return HttpExchangeOutcome::Close {
+                got_resp_head: false,
+                client_or_req_err: false,
+                status_code: None,
+            };
+        }
+    }
+
+    let req_body_res = if skip_req_body {
+        Ok(())
+    } else {
+        match req_framing {
+            HttpBodyFraming::None => Ok(()),
+            HttpBodyFraming::ContentLength(len) => {
+                let _ = client.set_read_timeout(Some(Duration::from_secs(30)));
+                let res =
+                    relay_exact_bytes(client, client_buf, &mut upstream, len, &runtime.tx_bytes);
+                let _ = client.set_read_timeout(None);
+                res
+            }
+            HttpBodyFraming::Chunked => {
+                let _ = client.set_read_timeout(Some(Duration::from_secs(30)));
+                let res = relay_chunked_body(client, client_buf, &mut upstream, &runtime.tx_bytes);
+                let _ = client.set_read_timeout(None);
+                res
+            }
         }
     };
     if req_body_res.is_err() {
         return HttpExchangeOutcome::Close {
             got_resp_head: false,
             client_or_req_err: true,
+            status_code: None,
         };
     }
-    if upstream.flush().is_err() {
+    if !skip_req_body && upstream.flush().is_err() {
         return HttpExchangeOutcome::Close {
             got_resp_head: false,
             client_or_req_err: false,
+            status_code: None,
         };
     }
 
-    let mut upstream_buf = Vec::new();
-    let (resp_head_str, status) = loop {
-        let Some(resp_head_bytes) = read_http_head_buffered(&mut upstream, &mut upstream_buf) else {
-            return HttpExchangeOutcome::Close {
-                got_resp_head: false,
-                client_or_req_err: false,
+    let (resp_head_str, status) = if let Some(early) = early_resp {
+        early
+    } else {
+        loop {
+            let Some(resp_head_bytes) = read_http_head_buffered(&mut upstream, &mut upstream_buf)
+            else {
+                return HttpExchangeOutcome::Close {
+                    got_resp_head: false,
+                    client_or_req_err: false,
+                    status_code: None,
+                };
             };
-        };
-        let head_str = String::from_utf8_lossy(&resp_head_bytes).into_owned();
-        if has_bare_cr_or_lf(&head_str) || has_invalid_http_header_names(&head_str) {
-            return HttpExchangeOutcome::Close {
-                got_resp_head: true,
-                client_or_req_err: true,
-            };
-        }
-        let Some(status) = parse_http_status_code(&head_str) else {
-            return HttpExchangeOutcome::Close {
-                got_resp_head: true,
-                client_or_req_err: true,
-            };
-        };
-        if (100..200).contains(&status) && status != 101 {
-            if client.write_all(head_str.as_bytes()).is_err() {
+            let head_str = String::from_utf8_lossy(&resp_head_bytes).into_owned();
+            if has_bare_cr_or_lf(&head_str) || has_invalid_http_header_names(&head_str) {
                 return HttpExchangeOutcome::Close {
                     got_resp_head: true,
                     client_or_req_err: true,
+                    status_code: None,
                 };
             }
-            runtime
-                .rx_bytes
-                .fetch_add(head_str.len() as u64, Ordering::Relaxed);
-            continue;
+            let Some(status) = parse_http_status_code(&head_str) else {
+                return HttpExchangeOutcome::Close {
+                    got_resp_head: true,
+                    client_or_req_err: true,
+                    status_code: None,
+                };
+            };
+            if (100..200).contains(&status) && status != 101 {
+                if client.write_all(head_str.as_bytes()).is_err() {
+                    return HttpExchangeOutcome::Close {
+                        got_resp_head: true,
+                        client_or_req_err: true,
+                        status_code: Some(status),
+                    };
+                }
+                runtime
+                    .rx_bytes
+                    .fetch_add(head_str.len() as u64, Ordering::Relaxed);
+                continue;
+            }
+            break (head_str, status);
         }
-        break (head_str, status);
     };
 
     let Ok(resp_framing) = parse_response_body_framing(&resp_head_str, method, status) else {
         return HttpExchangeOutcome::Close {
             got_resp_head: true,
             client_or_req_err: true,
+            status_code: Some(status),
         };
     };
     let keep_client_alive = !wants_close
+        && !skip_req_body
         && status != 101
         && !matches!(resp_framing, RespBodyFraming::CloseDelimited);
     let client_resp_head = build_client_http_response_head(&resp_head_str, keep_client_alive);
@@ -5804,6 +6047,7 @@ fn forward_http_exchange(
         return HttpExchangeOutcome::Close {
             got_resp_head: true,
             client_or_req_err: true,
+            status_code: Some(status),
         };
     }
     runtime
@@ -5825,11 +6069,14 @@ fn forward_http_exchange(
     let _ = client.flush();
     drop(upstream);
     if resp_body_res.is_ok() && keep_client_alive {
-        HttpExchangeOutcome::KeepAlive
+        HttpExchangeOutcome::KeepAlive {
+            status_code: status,
+        }
     } else {
         HttpExchangeOutcome::Close {
             got_resp_head: true,
             client_or_req_err: false,
+            status_code: Some(status),
         }
     }
 }
@@ -6017,8 +6264,26 @@ fn client_wants_close(version: &str, head: &str) -> bool {
     }
 }
 
+fn connection_hop_headers(raw_head: &str) -> HashSet<String> {
+    let mut hop = HashSet::new();
+    for line in raw_head.split("\r\n").skip(1) {
+        if let Some((k, v)) = line.split_once(':') {
+            if k.eq_ignore_ascii_case("connection") || k.eq_ignore_ascii_case("proxy-connection") {
+                for tok in v.split(',') {
+                    let t = tok.trim().to_ascii_lowercase();
+                    if !t.is_empty() {
+                        hop.insert(t);
+                    }
+                }
+            }
+        }
+    }
+    hop
+}
+
 fn build_client_http_response_head(raw_head: &str, keep_alive: bool) -> String {
     let has_te = has_transfer_encoding_header(raw_head);
+    let hop = connection_hop_headers(raw_head);
     let mut out = String::with_capacity(raw_head.len() + 32);
     let mut lines = raw_head.split("\r\n");
     if let Some(status_line) = lines.next() {
@@ -6030,10 +6295,12 @@ fn build_client_http_response_head(raw_head: &str, keep_alive: bool) -> String {
             continue;
         }
         if let Some((key, _)) = line.split_once(':') {
-            if key.eq_ignore_ascii_case("connection")
-                || key.eq_ignore_ascii_case("proxy-connection")
-                || key.eq_ignore_ascii_case("keep-alive")
-                || (has_te && key.eq_ignore_ascii_case("content-length"))
+            let key_low = key.trim().to_ascii_lowercase();
+            if matches!(
+                key_low.as_str(),
+                "connection" | "proxy-connection" | "keep-alive" | "proxy-authenticate"
+            ) || hop.contains(&key_low)
+                || (has_te && key_low == "content-length")
             {
                 continue;
             }
@@ -6125,7 +6392,11 @@ fn relay_chunked_body<R: Read, W: Write>(
                 "Invalid control byte in chunk header",
             ));
         }
-        let hex_part = chunk_line.split(';').next().unwrap_or("");
+        // RFC 9112 §7.1.1: BWS is permitted only before ';', not bare trailing whitespace before CRLF.
+        let hex_part = match chunk_line.split_once(';') {
+            Some((size, _)) => size.trim_end_matches([' ', '\t']),
+            None => chunk_line,
+        };
         if hex_part.is_empty() || !hex_part.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(Error::new(ErrorKind::InvalidData, "Invalid chunk size"));
         }
@@ -6288,11 +6559,12 @@ fn parse_http_target(target: &str, head: &str) -> Option<(String, u16, String)> 
 }
 
 fn head_has_upgrade(raw_head: &str) -> bool {
-    raw_head.split("\r\n").skip(1).any(|line| {
+    let has_upgrade_hdr = raw_head.split("\r\n").skip(1).any(|line| {
         line.split_once(':')
             .map(|(k, _)| k.eq_ignore_ascii_case("upgrade"))
             .unwrap_or(false)
-    })
+    });
+    has_upgrade_hdr && connection_hop_headers(raw_head).contains("upgrade")
 }
 
 fn build_http_head(
@@ -6304,6 +6576,7 @@ fn build_http_head(
 ) -> String {
     let upgrade = head_has_upgrade(raw_head);
     let chunked = has_chunked_transfer_encoding(raw_head);
+    let hop = connection_hop_headers(raw_head);
     let mut out = format!("{method} {target} {version}\r\n");
     if let Some(auth) = proxy_auth {
         out.push_str(&format!("Proxy-Authorization: {auth}\r\n"));
@@ -6312,12 +6585,17 @@ fn build_http_head(
         if line.is_empty() {
             continue;
         }
-        if let Some((key, _)) = line.split_once(':') {
-            if key.eq_ignore_ascii_case("proxy-connection")
-                || key.eq_ignore_ascii_case("proxy-authorization")
-                || key.eq_ignore_ascii_case("keep-alive")
-                || (!upgrade && key.eq_ignore_ascii_case("connection"))
-                || (chunked && key.eq_ignore_ascii_case("content-length"))
+        if let Some((key, val)) = line.split_once(':') {
+            let key_low = key.trim().to_ascii_lowercase();
+            let is_non_trailers_te =
+                key_low == "te" && !val.trim().eq_ignore_ascii_case("trailers");
+            if matches!(
+                key_low.as_str(),
+                "proxy-connection" | "proxy-authorization" | "keep-alive" | "proxy-authenticate"
+            ) || is_non_trailers_te
+                || (key_low != "upgrade" && hop.contains(&key_low))
+                || (!upgrade && key_low == "connection")
+                || (chunked && key_low == "content-length")
             {
                 continue;
             }
@@ -8005,7 +8283,7 @@ mod tests {
         assert_eq!(cfg.netshield, NetShieldMode::Off);
         assert!(cfg.auto_optimize_route);
 
-        let proxy = VpnProxyServer::start(cfg).unwrap();
+        let proxy = VpnProxyServer::start_unauth_for_test(cfg).unwrap();
         let snap = proxy.snapshot();
         let json_val = serde_json::to_value(&snap).unwrap();
         assert!(json_val["servers"][0].get("country_code").is_some());
@@ -8036,7 +8314,7 @@ mod tests {
 
     #[test]
     fn loopback_proxy_blocks_link_local_metadata_requests() {
-        let proxy = VpnProxyServer::start(VpnConfig::default()).unwrap();
+        let proxy = VpnProxyServer::start_unauth_for_test(VpnConfig::default()).unwrap();
         let proxy_addr = format!("127.0.0.1:{}", proxy.port());
         for req in [
             "CONNECT 169.254.169.254:80 HTTP/1.1\r\nHost: 169.254.169.254:80\r\n\r\n",
@@ -8060,7 +8338,7 @@ mod tests {
     #[test]
     fn loopback_proxy_relays_direct_and_blocks_unreachable_vpn() {
         let echo_port = spawn_echo_server();
-        let proxy = VpnProxyServer::start(VpnConfig::default()).unwrap();
+        let proxy = VpnProxyServer::start_unauth_for_test(VpnConfig::default()).unwrap();
         let proxy_addr = format!("127.0.0.1:{}", proxy.port());
 
         let mut client = TcpStream::connect(&proxy_addr).unwrap();
@@ -8144,7 +8422,7 @@ mod tests {
             }],
             ..Default::default()
         };
-        let proxy = VpnProxyServer::start(cfg).unwrap();
+        let proxy = VpnProxyServer::start_unauth_for_test(cfg).unwrap();
         let mut c1 = TcpStream::connect(("127.0.0.1", proxy.port())).unwrap();
         c1.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
         let req = format!(
@@ -8232,7 +8510,7 @@ mod tests {
             ],
             ..Default::default()
         };
-        let proxy = VpnProxyServer::start(cfg.clone()).unwrap();
+        let proxy = VpnProxyServer::start_unauth_for_test(cfg.clone()).unwrap();
 
         // Test SOCKS5 ATYP=0x03 with remote hostname
         let mut c1 = TcpStream::connect(("127.0.0.1", proxy.port())).unwrap();
@@ -8383,7 +8661,7 @@ mod tests {
             }],
             ..Default::default()
         };
-        let proxy = VpnProxyServer::start(cfg).unwrap();
+        let proxy = VpnProxyServer::start_unauth_for_test(cfg).unwrap();
         let mut c = TcpStream::connect(("127.0.0.1", proxy.port())).unwrap();
         c.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
         let req = format!(
@@ -8439,7 +8717,7 @@ mod tests {
             ],
             ..Default::default()
         };
-        let proxy = VpnProxyServer::start(cfg).unwrap();
+        let proxy = VpnProxyServer::start_unauth_for_test(cfg).unwrap();
         let mut c = TcpStream::connect(("127.0.0.1", proxy.port())).unwrap();
         c.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
         let req = format!(
@@ -8504,7 +8782,7 @@ mod tests {
             active_server_id: "direct-doh".to_string(),
             ..Default::default()
         };
-        let proxy = VpnProxyServer::start(cfg).unwrap();
+        let proxy = VpnProxyServer::start_unauth_for_test(cfg).unwrap();
 
         for _ in 0..2 {
             let mut c = TcpStream::connect(("127.0.0.1", proxy.port())).unwrap();
@@ -8532,7 +8810,7 @@ mod tests {
             active_server_id: "direct-doh".to_string(),
             ..Default::default()
         };
-        let proxy = VpnProxyServer::start(cfg.clone()).unwrap();
+        let proxy = VpnProxyServer::start_unauth_for_test(cfg.clone()).unwrap();
         proxy.set_on_state_change(Arc::new(move || {
             cb_c.fetch_add(1, Ordering::Relaxed);
         }));
@@ -8589,7 +8867,7 @@ mod tests {
         let dead_port = closed.local_addr().unwrap().port();
         drop(closed);
 
-        let proxy = VpnProxyServer::start(VpnConfig::default()).unwrap();
+        let proxy = VpnProxyServer::start_unauth_for_test(VpnConfig::default()).unwrap();
         let found = proxy.discover_local_servers_with_candidates(&[
             DiscoveryCandidate {
                 id: "fast-s5".to_string(),
@@ -8698,7 +8976,7 @@ mod tests {
         let (origin_port, origin_seen) = spawn_http_origin(b"QUERY_OK");
         let (socks_port, socks_seen) = spawn_mock_socks5(None, 0);
 
-        let proxy = VpnProxyServer::start(VpnConfig::default()).unwrap();
+        let proxy = VpnProxyServer::start_unauth_for_test(VpnConfig::default()).unwrap();
         proxy.quick_connect();
         let qc_snap = proxy.snapshot();
         assert!(qc_snap.enabled);
@@ -9087,7 +9365,7 @@ mod tests {
             ],
             ..Default::default()
         };
-        let proxy = Arc::new(VpnProxyServer::start(cfg).unwrap());
+        let proxy = Arc::new(VpnProxyServer::start_unauth_for_test(cfg).unwrap());
         let p_opt = Arc::clone(&proxy);
         let opt_thread = std::thread::spawn(move || {
             p_opt.optimize_route();
@@ -9139,7 +9417,7 @@ mod tests {
             }],
             ..Default::default()
         };
-        let proxy = VpnProxyServer::start(cfg).unwrap();
+        let proxy = VpnProxyServer::start_unauth_for_test(cfg).unwrap();
         proxy.quick_connect();
         let total = conn_count.load(Ordering::Relaxed);
         // 1 probe_all_servers_internal pass = 3 samples (not 9 from 3x probing)
@@ -9186,7 +9464,7 @@ mod tests {
             active_server_id: "direct-doh".to_string(),
             ..Default::default()
         };
-        let proxy = VpnProxyServer::start(cfg).unwrap();
+        let proxy = VpnProxyServer::start_unauth_for_test(cfg).unwrap();
         proxy.set_netshield_checker(Arc::new(|host, _| {
             if host == "ads.test" {
                 Some(NetShieldCategory::Ad)
@@ -9299,7 +9577,7 @@ mod tests {
                 ],
                 ..Default::default()
             };
-            let proxy = VpnProxyServer::start(cfg).unwrap();
+            let proxy = VpnProxyServer::start_unauth_for_test(cfg).unwrap();
             let mut c = TcpStream::connect(("127.0.0.1", proxy.port())).unwrap();
             c.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
             let req = format!(
@@ -9364,7 +9642,7 @@ mod tests {
         };
 
         // 1) optimize_route clears stale overrides on switch
-        let proxy1 = VpnProxyServer::start(make_cfg()).unwrap();
+        let proxy1 = VpnProxyServer::start_unauth_for_test(make_cfg()).unwrap();
         proxy1.optimize_route();
         let snap1 = proxy1.snapshot();
         assert_eq!(snap1.active_server_id, "s5_b");
@@ -9382,7 +9660,7 @@ mod tests {
         assert!(String::from_utf8_lossy(&buf[..n]).contains("200 Connection Established"));
 
         // 2) quick_connect clears stale overrides on switch
-        let proxy2 = VpnProxyServer::start(make_cfg()).unwrap();
+        let proxy2 = VpnProxyServer::start_unauth_for_test(make_cfg()).unwrap();
         proxy2.quick_connect();
         let snap2 = proxy2.snapshot();
         assert_eq!(snap2.active_server_id, "s5_b");
@@ -9418,7 +9696,7 @@ mod tests {
             active_server_id: "direct-doh".to_string(),
             ..Default::default()
         };
-        let proxy = VpnProxyServer::start(cfg).unwrap();
+        let proxy = VpnProxyServer::start_unauth_for_test(cfg).unwrap();
         let mut c = TcpStream::connect(("127.0.0.1", proxy.port())).unwrap();
         c.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
         let req = format!(
@@ -9480,7 +9758,7 @@ mod tests {
             ],
             ..Default::default()
         };
-        let proxy = VpnProxyServer::start(cfg).unwrap();
+        let proxy = VpnProxyServer::start_unauth_for_test(cfg).unwrap();
         proxy.quick_connect();
 
         let snap = proxy.snapshot();
@@ -9564,7 +9842,7 @@ mod tests {
             ..Default::default()
         };
 
-        let proxy = VpnProxyServer::start(cfg.clone()).unwrap();
+        let proxy = VpnProxyServer::start_unauth_for_test(cfg.clone()).unwrap();
         proxy.optimize_route();
         let snap = proxy.snapshot();
         assert_eq!(snap.active_server_id, "dead");
@@ -9582,7 +9860,7 @@ mod tests {
         // Even if entry == active pre-existed, optimize_route must never report "alive -> alive"
         let mut self_cfg = cfg;
         self_cfg.active_server_id = "alive".to_string();
-        let proxy_self = VpnProxyServer::start(self_cfg).unwrap();
+        let proxy_self = VpnProxyServer::start_unauth_for_test(self_cfg).unwrap();
         proxy_self.optimize_route();
         let snap_self = proxy_self.snapshot();
         assert_ne!(snap_self.route_telemetry.active_route_label, "alive -> alive");
@@ -9629,7 +9907,7 @@ mod tests {
             ],
             ..Default::default()
         };
-        let proxy = VpnProxyServer::start(cfg).unwrap();
+        let proxy = VpnProxyServer::start_unauth_for_test(cfg).unwrap();
 
         let mut c1 = TcpStream::connect(("127.0.0.1", proxy.port())).unwrap();
         c1.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
@@ -9691,7 +9969,7 @@ mod tests {
             }
         });
 
-        let proxy = VpnProxyServer::start(VpnConfig::default()).unwrap();
+        let proxy = VpnProxyServer::start_unauth_for_test(VpnConfig::default()).unwrap();
         let mut c = TcpStream::connect(("127.0.0.1", proxy.port())).unwrap();
         c.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
         let req = format!(
@@ -9785,7 +10063,7 @@ mod tests {
             ],
             ..Default::default()
         };
-        let builtin_proxy = VpnProxyServer::start(builtin_cfg).unwrap();
+        let builtin_proxy = VpnProxyServer::start_unauth_for_test(builtin_cfg).unwrap();
         let mut c1 = TcpStream::connect(("127.0.0.1", builtin_proxy.port())).unwrap();
         c1.set_read_timeout(Some(Duration::from_secs(6))).unwrap();
         let req = format!(
@@ -9821,7 +10099,7 @@ mod tests {
             }],
             ..Default::default()
         };
-        let custom_proxy = VpnProxyServer::start(custom_cfg).unwrap();
+        let custom_proxy = VpnProxyServer::start_unauth_for_test(custom_cfg).unwrap();
         let mut c2 = TcpStream::connect(("127.0.0.1", custom_proxy.port())).unwrap();
         c2.set_read_timeout(Some(Duration::from_secs(6))).unwrap();
         c2.write_all(req.as_bytes()).unwrap();
@@ -9878,7 +10156,7 @@ mod tests {
             ..Default::default()
         };
 
-        let proxy = VpnProxyServer::start(cfg).unwrap();
+        let proxy = VpnProxyServer::start_unauth_for_test(cfg).unwrap();
         // Send request immediately without sleeping; handle_client must wait for startup_opt_gate.
         let mut c = TcpStream::connect(("127.0.0.1", proxy.port())).unwrap();
         c.set_read_timeout(Some(Duration::from_secs(6))).unwrap();
@@ -9991,7 +10269,7 @@ mod tests {
             }],
             ..Default::default()
         };
-        let proxy = VpnProxyServer::start(cfg.clone()).unwrap();
+        let proxy = VpnProxyServer::start_unauth_for_test(cfg.clone()).unwrap();
 
         // Wait briefly for startup probe or race directly; either way single GET must finish well under 1.5s.
         let t0 = Instant::now();
@@ -10193,7 +10471,7 @@ mod tests {
             ],
             ..Default::default()
         };
-        let proxy1 = VpnProxyServer::start(single_cfg).unwrap();
+        let proxy1 = VpnProxyServer::start_unauth_for_test(single_cfg).unwrap();
         proxy1.wait_for_startup_optimize();
         let snap1 = proxy1.snapshot();
         assert_eq!(snap1.active_server_id, "http-fast");
@@ -10263,7 +10541,7 @@ mod tests {
         assert!(mhop_cfg.server_meta["entry-fast"].secure_core_entry);
         assert!(!mhop_cfg.server_meta["exit-fast"].secure_core_entry);
 
-        let proxy2 = VpnProxyServer::start(mhop_cfg).unwrap();
+        let proxy2 = VpnProxyServer::start_unauth_for_test(mhop_cfg).unwrap();
         proxy2.wait_for_startup_optimize();
         let snap2 = proxy2.snapshot();
         assert_eq!(snap2.entry_server_id.as_deref(), Some("entry-fast"));
@@ -10283,7 +10561,7 @@ mod tests {
         assert_eq!(parse_authority("example.com:abc", 443), None);
         assert_eq!(parse_authority("[::1]:8443", 443), Some(("::1".to_string(), 8443)));
 
-        let proxy = VpnProxyServer::start(VpnConfig::default()).unwrap();
+        let proxy = VpnProxyServer::start_unauth_for_test(VpnConfig::default()).unwrap();
         let mut client = TcpStream::connect(("127.0.0.1", proxy.port())).unwrap();
         client.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
         client
@@ -10319,7 +10597,7 @@ mod tests {
             }],
             ..Default::default()
         };
-        let proxy = Arc::new(VpnProxyServer::start(old_cfg).unwrap());
+        let proxy = Arc::new(VpnProxyServer::start_unauth_for_test(old_cfg).unwrap());
 
         let proxy_bg = Arc::clone(&proxy);
         let probe_handle = std::thread::spawn(move || {
@@ -10390,7 +10668,7 @@ mod tests {
             }],
             ..Default::default()
         };
-        let proxy = VpnProxyServer::start(base_cfg.clone()).unwrap();
+        let proxy = VpnProxyServer::start_unauth_for_test(base_cfg.clone()).unwrap();
 
         let mut enabled_cfg = base_cfg.clone();
         enabled_cfg.enabled = true;
@@ -10463,7 +10741,7 @@ mod tests {
             ],
             ..Default::default()
         };
-        let proxy = VpnProxyServer::start(cfg.clone()).unwrap();
+        let proxy = VpnProxyServer::start_unauth_for_test(cfg.clone()).unwrap();
         proxy.probe_all_servers();
         let probed = proxy.snapshot();
         assert!(!probed.server_metrics["https-plain"].reachable);
@@ -10667,7 +10945,7 @@ mod tests {
             servers: vec![srv.clone()],
             ..Default::default()
         };
-        let proxy = VpnProxyServer::start(cfg).unwrap();
+        let proxy = VpnProxyServer::start_unauth_for_test(cfg).unwrap();
 
         let wait_start = Instant::now();
         while proxy.runtime.get_detected_protocol(&srv, sw_port) != Some(VpnProtocol::Http) {
@@ -10750,7 +11028,7 @@ mod tests {
             servers: vec![entry_srv, exit_srv.clone()],
             ..Default::default()
         };
-        let proxy = VpnProxyServer::start(cfg).unwrap();
+        let proxy = VpnProxyServer::start_unauth_for_test(cfg).unwrap();
         proxy.probe_all_servers();
         proxy.runtime.clear_detected_protocols();
         assert_eq!(proxy.runtime.get_detected_protocol(&exit_srv, exit_port), None);
@@ -10795,7 +11073,7 @@ mod tests {
             Ok(HttpBodyFraming::Chunked)
         ));
 
-        let proxy = VpnProxyServer::start(VpnConfig::default()).unwrap();
+        let proxy = VpnProxyServer::start_unauth_for_test(VpnConfig::default()).unwrap();
         let mut client = TcpStream::connect(("127.0.0.1", proxy.port())).unwrap();
         client.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
         client
@@ -10905,7 +11183,7 @@ mod tests {
             servers: vec![dead_srv, fast_srv],
             ..Default::default()
         };
-        let proxy = Arc::new(VpnProxyServer::start(cfg).unwrap());
+        let proxy = Arc::new(VpnProxyServer::start_unauth_for_test(cfg).unwrap());
         let epoch_before = proxy.runtime.config_epoch.load(Ordering::Acquire);
 
         let proxy_qc = Arc::clone(&proxy);
@@ -10980,7 +11258,7 @@ mod tests {
         .is_err());
 
         let (origin_port, origin_seen) = spawn_http_origin(b"OK");
-        let proxy = VpnProxyServer::start(VpnConfig::default()).unwrap();
+        let proxy = VpnProxyServer::start_unauth_for_test(VpnConfig::default()).unwrap();
 
         let mut c_lf = TcpStream::connect(("127.0.0.1", proxy.port())).unwrap();
         c_lf.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
@@ -11063,7 +11341,7 @@ mod tests {
             }
         });
 
-        let proxy = VpnProxyServer::start(VpnConfig::default()).unwrap();
+        let proxy = VpnProxyServer::start_unauth_for_test(VpnConfig::default()).unwrap();
         let mut client = TcpStream::connect(("127.0.0.1", proxy.port())).unwrap();
         client.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
         let req = format!(
@@ -11151,7 +11429,7 @@ mod tests {
             }
         });
 
-        let proxy = VpnProxyServer::start(VpnConfig::default()).unwrap();
+        let proxy = VpnProxyServer::start_unauth_for_test(VpnConfig::default()).unwrap();
         let desync_gadget = format!(
             "POST http://127.0.0.1:{origin_port}/ch HTTP/1.1\r\nHost: 127.0.0.1:{origin_port}\r\nTransfer-Encoding: chunked\r\n\r\n2a\n;{}\r\n\r\n0\r\n\r\nGET /smuggled HTTP/1.1\r\nHost: x\r\n\r\n\r\n0\r\n\r\n",
             "x".repeat(39)
@@ -11261,7 +11539,7 @@ mod tests {
         .is_err());
 
         let (origin_port, origin_seen) = spawn_http_origin(b"OK");
-        let proxy = VpnProxyServer::start(VpnConfig::default()).unwrap();
+        let proxy = VpnProxyServer::start_unauth_for_test(VpnConfig::default()).unwrap();
 
         let bad_requests = [
             format!(
@@ -11415,7 +11693,7 @@ mod tests {
             password: None,
             builtin: false,
         });
-        let proxy = VpnProxyServer::start(cfg).unwrap();
+        let proxy = VpnProxyServer::start_unauth_for_test(cfg).unwrap();
         if let Ok(mut metrics) = proxy.runtime.server_metrics.write() {
             metrics.insert(
                 "pub-us-slow".to_string(),
@@ -11490,7 +11768,7 @@ mod tests {
             password: None,
             builtin: false,
         });
-        let proxy = VpnProxyServer::start(cfg.clone()).unwrap();
+        let proxy = VpnProxyServer::start_unauth_for_test(cfg.clone()).unwrap();
         let mut stream = connect_via_vpn(
             &cfg,
             "127.0.0.1",
@@ -11548,7 +11826,7 @@ mod tests {
             auto_optimize_route: false,
             ..VpnConfig::default()
         };
-        let proxy = VpnProxyServer::start(cfg).unwrap();
+        let proxy = VpnProxyServer::start_unauth_for_test(cfg).unwrap();
         let proxy_url = format!("http://127.0.0.1:{}", proxy.port());
         let script = r#"
 import sys, urllib.request
@@ -11615,7 +11893,7 @@ for url in targets:
             builtin: false,
         });
 
-        let proxy = VpnProxyServer::start(cfg).unwrap();
+        let proxy = VpnProxyServer::start_unauth_for_test(cfg).unwrap();
         proxy.quick_connect();
         let snap = proxy.snapshot();
         assert!(snap.enabled);
@@ -11661,7 +11939,7 @@ for url in targets:
     #[test]
     #[ignore = "requires live internet and python"]
     fn live_sync_public_region_servers_returns_tls_clean_foreign_proxies() {
-        let proxy = VpnProxyServer::start(VpnConfig {
+        let proxy = VpnProxyServer::start_unauth_for_test(VpnConfig {
             enabled: false,
             auto_optimize_route: false,
             ..VpnConfig::default()
@@ -11739,7 +12017,7 @@ with opener.open(req, timeout=15) as r:
             builtin: false,
         });
 
-        let proxy = VpnProxyServer::start(cfg.clone()).unwrap();
+        let proxy = VpnProxyServer::start_unauth_for_test(cfg.clone()).unwrap();
         proxy.wait_for_startup_optimize();
         // Force active back to dead HK server while keeping SG marked reachable in metrics.
         if let Ok(mut wcfg) = proxy.runtime.config.write() {
@@ -11940,7 +12218,7 @@ with opener.open(req, timeout=15) as r:
             password: None,
             builtin: false,
         });
-        let proxy = VpnProxyServer::start(cfg.clone()).unwrap();
+        let proxy = VpnProxyServer::start_unauth_for_test(cfg.clone()).unwrap();
         let mut client = TcpStream::connect(("127.0.0.1", proxy.port())).unwrap();
         client.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
         client
@@ -12077,7 +12355,7 @@ with opener.open(req, timeout=15) as r:
         );
 
         let (origin_port, origin_seen) = spawn_http_origin(b"OK");
-        let proxy = VpnProxyServer::start(VpnConfig::default()).unwrap();
+        let proxy = VpnProxyServer::start_unauth_for_test(VpnConfig::default()).unwrap();
         let bad_reqs = [
             format!("GET http://allowed.test@{}:{origin_port}/ HTTP/1.1\r\nHost: 127.0.0.1:{origin_port}\r\n\r\n", "127.0.0.1"),
             format!("GET http://127.0.0.1:{origin_port}/ HTTP/1.1\r\nHost: 127.0.0.1:{origin_port}\r\nHost: evil.test\r\n\r\n"),
@@ -12132,7 +12410,7 @@ with opener.open(req, timeout=15) as r:
             }
         });
 
-        let proxy = VpnProxyServer::start(VpnConfig::default()).unwrap();
+        let proxy = VpnProxyServer::start_unauth_for_test(VpnConfig::default()).unwrap();
 
         // 1) Upgrade rejected with 200 OK must close and NOT allow raw keep-alive tunnel smuggling
         let mut c1 = TcpStream::connect(("127.0.0.1", proxy.port())).unwrap();
@@ -12183,7 +12461,7 @@ with opener.open(req, timeout=15) as r:
             active_server_id: "direct-doh".to_string(),
             ..Default::default()
         };
-        let proxy = VpnProxyServer::start(cfg).unwrap();
+        let proxy = VpnProxyServer::start_unauth_for_test(cfg).unwrap();
         let mut c = TcpStream::connect(("127.0.0.1", proxy.port())).unwrap();
         c.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
         let req = format!(
@@ -12251,7 +12529,7 @@ with opener.open(req, timeout=15) as r:
             ],
             ..Default::default()
         };
-        let proxy = VpnProxyServer::start(cfg).unwrap();
+        let proxy = VpnProxyServer::start_unauth_for_test(cfg).unwrap();
         proxy.wait_for_startup_optimize();
         assert_eq!(proxy.snapshot().active_server_id, "custom-sg");
     }
@@ -12345,7 +12623,7 @@ with opener.open(req, timeout=15) as r:
             }],
             ..Default::default()
         };
-        let proxy = VpnProxyServer::start(cfg).unwrap();
+        let proxy = VpnProxyServer::start_unauth_for_test(cfg).unwrap();
         let mut c = TcpStream::connect(("127.0.0.1", proxy.port())).unwrap();
         c.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
         c.write_all(b"GET http://example.com/ HTTP/1.1\r\nHost: example.com\r\n\r\n")
@@ -12398,7 +12676,7 @@ with opener.open(req, timeout=15) as r:
             }],
             ..Default::default()
         };
-        let proxy = VpnProxyServer::start(cfg).unwrap();
+        let proxy = VpnProxyServer::start_unauth_for_test(cfg).unwrap();
         let mut c = TcpStream::connect(("127.0.0.1", proxy.port())).unwrap();
         c.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
         c.write_all(b"OPTIONS * HTTP/1.1\r\nHost: example.com\r\n\r\n")
@@ -12456,7 +12734,7 @@ with opener.open(req, timeout=15) as r:
             ..Default::default()
         };
         let start = Instant::now();
-        let proxy = VpnProxyServer::start(cfg).unwrap();
+        let proxy = VpnProxyServer::start_unauth_for_test(cfg).unwrap();
         proxy.wait_for_startup_optimize();
         let elapsed = start.elapsed();
         assert!(
@@ -12563,7 +12841,7 @@ with opener.open(req, timeout=15) as r:
             }
         });
 
-        let proxy = VpnProxyServer::start(VpnConfig::default()).unwrap();
+        let proxy = VpnProxyServer::start_unauth_for_test(VpnConfig::default()).unwrap();
 
         // 1) 2-token HTTP/0.9-style request missing version -> 400 Bad Request
         let mut c09 = TcpStream::connect(("127.0.0.1", proxy.port())).unwrap();
@@ -13021,5 +13299,155 @@ with opener.open(req, timeout=15) as r:
         assert!(!m.get("pub-bad-backup").unwrap().reachable);
         assert!(m.get("pub-good-backup").unwrap().reachable);
         assert_eq!(rt.config.read().unwrap().active_server_id, "pub-good-backup");
+    }
+
+    #[test]
+    fn test_head_has_upgrade_requires_connection_token() {
+        assert!(head_has_upgrade(
+            "GET /ws HTTP/1.1\r\nHost: example.com\r\nUpgrade: websocket\r\nConnection: keep-alive, Upgrade\r\n\r\n"
+        ));
+        assert!(!head_has_upgrade(
+            "GET / HTTP/1.1\r\nHost: example.com\r\nUpgrade: h2c\r\nConnection: keep-alive\r\n\r\n"
+        ));
+        assert!(!head_has_upgrade(
+            "GET / HTTP/1.1\r\nHost: example.com\r\nConnection: upgrade\r\n\r\n"
+        ));
+    }
+
+    #[test]
+    fn test_relay_chunked_body_trims_bws_before_semicolon() {
+        let input = b"5 ;ext=1\r\nhello\r\n0 \t;final=yes\r\n\r\n";
+        let mut reader = &input[..];
+        let mut buf = Vec::new();
+        let mut out = Vec::new();
+        let counter = AtomicU64::new(0);
+        relay_chunked_body(&mut reader, &mut buf, &mut out, &counter)
+            .expect("chunked body with BWS before semicolon should succeed");
+        assert_eq!(out, input);
+        assert_eq!(counter.load(Ordering::Relaxed), input.len() as u64);
+    }
+
+    #[test]
+    fn test_socks5_auth_rejection_0xff_and_bad_password() {
+        use std::net::TcpListener;
+
+        let make_srv = |port: u16, pass: &str| VpnServer {
+            id: "test-socks".to_string(),
+            name: "Test SOCKS".to_string(),
+            country: "SG".to_string(),
+            protocol: VpnProtocol::Socks5,
+            host: "127.0.0.1".to_string(),
+            port,
+            username: Some("user".to_string()),
+            password: Some(pass.to_string()),
+            builtin: false,
+        };
+
+        // Case 1: server rejects all auth methods with 0x05 0xFF
+        let l1 = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr1 = l1.local_addr().unwrap();
+        let h1 = std::thread::spawn(move || {
+            let (mut s, _) = l1.accept().unwrap();
+            let mut g = [0u8; 4];
+            let _ = s.read(&mut g);
+            let _ = s.write_all(&[0x05, 0xFF]);
+        });
+        let s1 = TcpStream::connect(addr1).unwrap();
+        let err1 = match connect_socks5_over(Box::new(s1), &make_srv(addr1.port(), "pass"), "example.com", 443) {
+            Ok(_) => panic!("expected auth rejection for 0x05 0xFF"),
+            Err(e) => e,
+        };
+        h1.join().unwrap();
+        assert!(
+            err1.to_lowercase().contains("auth"),
+            "unexpected error for 0xFF: {err1}"
+        );
+
+        // Case 2: server picks user/pass (0x02) and rejects credentials (0x01 0x01)
+        let l2 = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr2 = l2.local_addr().unwrap();
+        let h2 = std::thread::spawn(move || {
+            let (mut s, _) = l2.accept().unwrap();
+            let mut g = [0u8; 4];
+            let _ = s.read(&mut g);
+            let _ = s.write_all(&[0x05, 0x02]);
+            let mut a = [0u8; 64];
+            let _ = s.read(&mut a);
+            let _ = s.write_all(&[0x01, 0x01]);
+        });
+        let s2 = TcpStream::connect(addr2).unwrap();
+        let err2 = match connect_socks5_over(Box::new(s2), &make_srv(addr2.port(), "wrong"), "example.com", 443) {
+            Ok(_) => panic!("expected auth rejection for bad password"),
+            Err(e) => e,
+        };
+        h2.join().unwrap();
+        assert!(
+            err2.to_lowercase().contains("auth"),
+            "unexpected error for bad password: {err2}"
+        );
+    }
+
+    #[test]
+    fn test_localhost_proxy_requires_per_session_basic_auth() {
+        let target = TcpListener::bind("127.0.0.1:0").unwrap();
+        let target_port = target.local_addr().unwrap().port();
+        let target_handle = std::thread::spawn(move || {
+            if let Ok((mut s, _)) = target.accept() {
+                let mut req = [0u8; 2048];
+                let n = s.read(&mut req).unwrap_or(0);
+                let req_str = String::from_utf8_lossy(&req[..n]).into_owned();
+                let leaked_auth = req_str.to_ascii_lowercase().contains("proxy-authorization");
+                let body = if leaked_auth { "LEAKED" } else { "OK" };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = s.write_all(resp.as_bytes());
+            }
+        });
+
+        let proxy_a = VpnProxyServer::start(VpnConfig::default()).unwrap();
+        let proxy_b = VpnProxyServer::start(VpnConfig::default()).unwrap();
+        assert_ne!(proxy_a.proxy_auth_credentials().1, proxy_b.proxy_auth_credentials().1);
+        assert_ne!(proxy_a.proxy_auth_realm(), proxy_b.proxy_auth_realm());
+
+        // 1) Unauthenticated CONNECT is rejected with 407 and session realm
+        let mut s1 = TcpStream::connect(("127.0.0.1", proxy_a.port())).unwrap();
+        s1.write_all(format!("CONNECT 127.0.0.1:{target_port} HTTP/1.1\r\nHost: 127.0.0.1:{target_port}\r\n\r\n").as_bytes()).unwrap();
+        let mut resp1 = String::new();
+        let _ = s1.read_to_string(&mut resp1);
+        assert!(resp1.starts_with("HTTP/1.1 407 "), "expected 407, got: {resp1}");
+        assert!(resp1.contains(proxy_a.proxy_auth_realm()), "missing realm in: {resp1}");
+
+        // 2) Wrong credentials are rejected with 407
+        let mut s2 = TcpStream::connect(("127.0.0.1", proxy_a.port())).unwrap();
+        s2.write_all(
+            format!(
+                "GET http://127.0.0.1:{target_port}/test HTTP/1.1\r\nHost: 127.0.0.1:{target_port}\r\nProxy-Authorization: {}\r\n\r\n",
+                proxy_b.proxy_auth_header()
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        let mut resp2 = String::new();
+        let _ = s2.read_to_string(&mut resp2);
+        assert!(resp2.starts_with("HTTP/1.1 407 "), "expected 407 for wrong session creds, got: {resp2}");
+
+        // 3) Valid per-session credentials succeed and are stripped before forwarding upstream
+        let mut s3 = TcpStream::connect(("127.0.0.1", proxy_a.port())).unwrap();
+        s3.write_all(
+            format!(
+                "GET http://127.0.0.1:{target_port}/test HTTP/1.1\r\nHost: 127.0.0.1:{target_port}\r\nProxy-Authorization: {}\r\nConnection: close\r\n\r\n",
+                proxy_a.proxy_auth_header()
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        let mut resp3 = String::new();
+        let _ = s3.read_to_string(&mut resp3);
+        assert!(resp3.contains("HTTP/1.1 200 OK"), "expected 200 OK, got: {resp3}");
+        assert!(resp3.ends_with("OK"), "proxy credential leaked or bad body: {resp3}");
+        target_handle.join().unwrap();
     }
 }

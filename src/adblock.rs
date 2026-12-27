@@ -1038,6 +1038,7 @@ pub struct ShieldEngine {
     refreshing: AtomicBool,
     netshield_mode: AtomicU8,
     proxy_port: AtomicU16,
+    proxy_auth: RwLock<Option<String>>,
     netshield_ads_blocked: AtomicU64,
     netshield_trackers_blocked: AtomicU64,
     netshield_malware_blocked: AtomicU64,
@@ -1147,6 +1148,7 @@ impl ShieldEngine {
             refreshing: AtomicBool::new(false),
             netshield_mode: AtomicU8::new(netshield_mode_to_u8(NetShieldMode::Off)),
             proxy_port: AtomicU16::new(0),
+            proxy_auth: RwLock::new(None),
             netshield_ads_blocked: AtomicU64::new(0),
             netshield_trackers_blocked: AtomicU64::new(0),
             netshield_malware_blocked: AtomicU64::new(0),
@@ -1169,6 +1171,16 @@ impl ShieldEngine {
     pub fn proxy_port(&self) -> Option<u16> {
         let port = self.proxy_port.load(Ordering::Relaxed);
         (port != 0).then_some(port)
+    }
+
+    pub fn set_proxy_auth(&self, auth: Option<String>) {
+        if let Ok(mut guard) = self.proxy_auth.write() {
+            *guard = auth;
+        }
+    }
+
+    pub fn proxy_auth(&self) -> Option<String> {
+        self.proxy_auth.read().ok().and_then(|g| g.clone())
     }
 
     pub fn record_netshield_block(&self, category: NetShieldCategory) {
@@ -1317,7 +1329,11 @@ impl ShieldEngine {
         cmd
     }
 
-    fn fetch_url_via_system_curl(url: &str, proxy_port: Option<u16>) -> Option<String> {
+    fn fetch_url_via_system_curl(
+        url: &str,
+        proxy_port: Option<u16>,
+        proxy_auth: Option<&str>,
+    ) -> Option<String> {
         let trimmed = url.trim();
         let is_http = trimmed
             .get(..7)
@@ -1329,9 +1345,23 @@ impl ShieldEngine {
             return None;
         }
         let mut cmd = Self::build_curl_command(trimmed, proxy_port);
+        let use_stdin_auth = proxy_port.is_some_and(|p| p != 0)
+            && proxy_auth.is_some_and(|a| !a.is_empty() && !a.chars().any(|c| c.is_control() || c == '"'));
+        if use_stdin_auth {
+            cmd.args(["-K", "-"]);
+            cmd.stdin(std::process::Stdio::piped());
+        }
         cmd.stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null());
         let mut child = cmd.spawn().ok()?;
+        if use_stdin_auth {
+            if let (Some(auth), Some(mut stdin)) = (proxy_auth, child.stdin.take()) {
+                let _ = std::io::Write::write_all(
+                    &mut stdin,
+                    format!("proxy-user = \"{auth}\"\n").as_bytes(),
+                );
+            }
+        }
         let mut stdout = child.stdout.take()?;
         let mut buf = Vec::new();
         let read_ok = std::io::Read::take(&mut stdout, (MAX_FILTER_DOWNLOAD_BYTES + 1) as u64)
@@ -1408,21 +1438,26 @@ impl ShieldEngine {
                 on_updated,
             };
             let proxy_port = shield.proxy_port();
+            let proxy_auth = shield.proxy_auth();
             let next_idx = std::sync::atomic::AtomicUsize::new(0);
             let worker_count = 4.min(FILTER_LIST_URLS.len());
             let downloaded: Vec<String> = std::thread::scope(|s| {
+                let next_idx_ref = &next_idx;
+                let proxy_auth_ref = proxy_auth.as_deref();
                 let handles: Vec<_> = (0..worker_count)
                     .map(|_| {
-                        s.spawn(|| {
+                        s.spawn(move || {
                             let mut out = Vec::new();
                             loop {
-                                let i = next_idx.fetch_add(1, Ordering::Relaxed);
+                                let i = next_idx_ref.fetch_add(1, Ordering::Relaxed);
                                 if i >= FILTER_LIST_URLS.len() {
                                     break;
                                 }
-                                if let Some(text) =
-                                    Self::fetch_url_via_system_curl(FILTER_LIST_URLS[i], proxy_port)
-                                {
+                                if let Some(text) = Self::fetch_url_via_system_curl(
+                                    FILTER_LIST_URLS[i],
+                                    proxy_port,
+                                    proxy_auth_ref,
+                                ) {
                                     out.push(text);
                                 }
                             }
@@ -5175,6 +5210,7 @@ stream.example.test##.Ads
         let fetched = ShieldEngine::fetch_url_via_system_curl(
             "http://netshield-proxy-test.invalid/list.txt",
             Some(port),
+            None,
         );
         handle.join().expect("proxy thread join");
         let raw_req = rx.recv().expect("received request");
@@ -5357,8 +5393,8 @@ stream.example.test##.Ads
         let http_args = ShieldEngine::build_curl_args("http://127.0.0.1:8080/list.txt", None);
         assert!(http_args.windows(2).any(|w| w == ["--proto", "=http,https"]));
         assert!(http_args.windows(2).any(|w| w == ["--proto-redir", "=http,https"]));
-        assert!(ShieldEngine::fetch_url_via_system_curl("file:///C:/Windows/win.ini", None).is_none());
-        assert!(ShieldEngine::fetch_url_via_system_curl("https://example.com/\nfoo", None).is_none());
+        assert!(ShieldEngine::fetch_url_via_system_curl("file:///C:/Windows/win.ini", None, None).is_none());
+        assert!(ShieldEngine::fetch_url_via_system_curl("https://example.com/\nfoo", None, None).is_none());
 
         // IPv4-mapped IPv6 loopback is exempt in evaluate_url_with_context
         let engine = ShieldEngine::new();

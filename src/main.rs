@@ -86,6 +86,7 @@ use webview_hooks::{
     complete_pending_download_prompt, complete_pending_new_window_request,
     complete_pending_page_context_menu, complete_pending_permission_request,
     apply_reputation_checking_to_webview, configure_webview_and_navigate, copy_webview_image_at_point, delete_all_webview_cookies,
+    install_proxy_basic_auth_listener,
     delete_webview_cookie, delete_webview_cookies_for_domain, fetch_tab_memory_usage,
     fetch_webview_cookies, fetch_webview_extensions, fetch_webview_profile_permissions,
     harden_chrome_webview, harden_internal_webview, install_audio_listener,
@@ -2155,6 +2156,15 @@ impl BrowserController {
             install_zoom_listener(&wv, route.clone(), self.proxy.clone());
             install_focus_tracker(&wv, route.clone(), false, self.proxy.clone());
             install_process_failed_listener(&wv, route.clone(), self.proxy.clone());
+            if let Some(ref vpn_srv) = self.vpn_proxy {
+                let (user, pass) = vpn_srv.proxy_auth_credentials();
+                install_proxy_basic_auth_listener(
+                    &wv,
+                    vpn_srv.proxy_auth_realm().to_string(),
+                    user.to_string(),
+                    pass.to_string(),
+                );
+            }
             set_webview_memory_level(&wv, !is_active && !self.is_youtube_tab_keepalive(tab_id));
             let default_zoom = if is_internal_tab {
                 1.0
@@ -6706,7 +6716,7 @@ impl BrowserController {
                         let proxy_url = self
                             .vpn_proxy
                             .as_ref()
-                            .map(|p| format!("http://127.0.0.1:{}", p.port()));
+                            .map(|p| p.proxy_url_with_auth());
                         let _ = start_resumed_http_download(
                             entry,
                             self.window.id(),
@@ -9459,6 +9469,10 @@ fn init_vpn_session_context(
     let shield = Arc::new(ShieldEngine::new());
     shield.set_netshield_mode(vpn_cfg.netshield);
     shield.set_proxy_port(vpn_proxy.as_ref().map(|p| p.port()));
+    shield.set_proxy_auth(vpn_proxy.as_ref().map(|p| {
+        let (u, pw) = p.proxy_auth_credentials();
+        format!("{u}:{pw}")
+    }));
     if let Some(ref proxy_srv) = vpn_proxy {
         proxy_srv.set_netshield_checker(shield.netshield_checker());
         let vpn_ev_proxy = proxy.clone();
