@@ -395,11 +395,6 @@
     height: 34px;
     display: block;
   }
-  .vpn-header-actions {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-  }
   #vpn-menu-toggle-btn {
     width: 112px;
     height: 112px;
@@ -779,47 +774,6 @@
     background: rgba(255, 255, 255, 0.1);
     color: #ffffff;
   }
-  .vpn-region-bar {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 4px;
-    padding: 4px 10px 4px;
-  }
-  .vpn-region-chip {
-    height: 22px;
-    padding: 0 8px;
-    border-radius: 999px;
-    border: 1px solid rgba(255, 255, 255, 0.09);
-    background: rgba(255, 255, 255, 0.04);
-    color: #c5cad3;
-    font-size: 10.5px;
-    font-weight: 600;
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    cursor: pointer;
-    transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
-  }
-  .vpn-region-chip:hover {
-    background: rgba(255, 255, 255, 0.1);
-    color: #ffffff;
-  }
-  .vpn-region-chip.is-active {
-    background: rgba(30, 168, 133, 0.22);
-    border-color: rgba(34, 229, 159, 0.55);
-    color: #22e59f;
-  }
-  .vpn-region-chip:focus-visible {
-    outline: 2px solid #22e59f;
-    outline-offset: 1px;
-  }
-  .vpn-region-dot {
-    width: 5px;
-    height: 5px;
-    border-radius: 999px;
-    background: #22e59f;
-    flex: none;
-  }
   #vpn-menu-servers-list {
     max-height: 220px;
     overflow-y: auto;
@@ -847,25 +801,6 @@
   }
   .vpn-server-item.is-active:hover:not(:disabled) {
     background: rgba(30, 168, 133, 0.22);
-  }
-  .vpn-cc-pill {
-    font-size: 9.5px;
-    font-weight: 700;
-    letter-spacing: 0.03em;
-    min-width: 28px;
-    height: 20px;
-    padding: 0 5px;
-    border-radius: 5px;
-    background: rgba(255, 255, 255, 0.08);
-    color: #d1d5db;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    flex: none;
-  }
-  .vpn-server-item.is-active .vpn-cc-pill {
-    background: #1ea885;
-    color: #062119;
   }
   .vpn-server-main {
     flex: 1;
@@ -900,18 +835,6 @@
     gap: 6px;
     flex: none;
     margin-left: 6px;
-  }
-  .vpn-row-load {
-    width: 26px;
-    height: 4px;
-    border-radius: 999px;
-    background: rgba(255, 255, 255, 0.12);
-    overflow: hidden;
-  }
-  .vpn-row-load-fill {
-    height: 100%;
-    border-radius: 999px;
-    background: #22e59f;
   }
   .vpn-proto-pill {
     font-size: 9.5px;
@@ -1031,7 +954,7 @@
     font-variant-numeric: tabular-nums;
   }
   @media (prefers-reduced-motion: reduce) {
-    .vpn-hero, .vpn-hero-badge, .vpn-header-actions .btn, .vpn-server-item, .vpn-pill, .vpn-select, .vpn-port-input {
+    .vpn-hero, .vpn-hero-badge, .vpn-server-item, .vpn-pill, .vpn-select, .vpn-port-input {
       transition: none;
     }
   }
@@ -5021,16 +4944,31 @@
     const refs = root._refs;
     const enabled = Boolean(vpn.enabled);
     const hasErr = Boolean(enabled && vpn.last_error);
-    const isDirectDoh = Boolean(vpn.fallback_active || vpn.active_server_id === 'direct-doh');
+    const isKillSwitchBlocked = Boolean(hasErr && vpn.kill_switch && !vpn.fallback_active && (vpn.blocked_conns || 0) > 0);
+    const servers = Array.isArray(vpn.servers) ? vpn.servers : [];
+    const curActiveSrv = servers.find((s) => s && s.id === vpn.active_server_id) || null;
+    const isDirectDoh = Boolean(
+      vpn.fallback_active
+      || vpn.active_server_id === 'direct-doh'
+      || vpn.protocol_override === 'direct_doh'
+      || (curActiveSrv && curActiveSrv.protocol === 'direct_doh')
+    );
+    const isPlaintextPublic = Boolean(
+      curActiveSrv && String(curActiveSrv.id || '').startsWith('pub-') && curActiveSrv.protocol !== 'https'
+    );
 
     refs.hdr.classList.toggle('is-error', hasErr);
     refs.hdr.classList.toggle('is-connected', Boolean(enabled && !hasErr && !isDirectDoh));
     refs.hdr.classList.toggle('is-doh', Boolean(enabled && !hasErr && isDirectDoh));
 
     refs.titleEl.style.color = hasErr ? '#f87171' : (enabled ? (isDirectDoh ? '#e6e6e6' : '#22e59f') : '#e6e6e6');
-    refs.titleEl.textContent = hasErr
+    refs.titleEl.textContent = isKillSwitchBlocked
       ? 'Kill Switch Active'
-      : (enabled ? (isDirectDoh ? 'Protected (Direct DoH)' : 'Protected') : 'Disconnected');
+      : (hasErr
+        ? 'Connection Error'
+        : (enabled
+          ? (isDirectDoh ? 'Encrypted DNS Only (IP Not Hidden)' : (isPlaintextPublic ? 'Connected (Proxy)' : 'Protected'))
+          : 'Disconnected'));
 
     if (enabled && !hasErr) {
       if (!root._connectedSince) root._connectedSince = Date.now();
@@ -5046,14 +4984,12 @@
       ? ` · ${vpn.latency_ms} ms`
       : '';
     const srvName = vpn.active_server_name || 'No server selected';
-    const modeTag = isDirectDoh && enabled ? ' [DoH]' : '';
-    const servers = Array.isArray(vpn.servers) ? vpn.servers : [];
     const getMetric = (s, key) => (
       s && s[key] !== undefined && s[key] !== null
         ? s[key]
         : (vpn.server_metrics && vpn.server_metrics[s.id] ? vpn.server_metrics[s.id][key] : undefined)
     );
-    const activeSrvObj = servers.find((s) => s.id === vpn.active_server_id);
+    const activeSrvObj = curActiveSrv;
     const activeCcSub = activeSrvObj
       ? String(getMetric(activeSrvObj, 'country_code') || activeSrvObj.country || 'VPN').toUpperCase()
       : '';
@@ -5063,14 +4999,14 @@
     }
     const subTxt = document.createElement('span');
     subTxt.textContent = enabled
-      ? `${srvName}${modeTag}${lat}`
+      ? (isDirectDoh ? `${srvName} · Real IP visible${lat}` : `${srvName}${lat}`)
       : 'Tap to connect to fastest foreign server';
     refs.subEl.appendChild(subTxt);
     refs.epVal.textContent = activeSrvObj && activeSrvObj.host && !isDirectDoh
       ? `${activeSrvObj.host}:${activeSrvObj.port}`
       : srvName;
     const activeProtoLabel = isDirectDoh
-      ? 'Direct DoH (RFC 8484)'
+      ? 'Direct DoH (DNS only, IP not hidden)'
       : String(vpn.protocol_override || (activeSrvObj && activeSrvObj.protocol) || 'SOCKS5').toUpperCase() + (lat || '');
     refs.protoInfoVal.textContent = activeProtoLabel;
 

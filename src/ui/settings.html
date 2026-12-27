@@ -3535,7 +3535,7 @@
             ? 'Warning'
             : (vpn.enabled
               ? (isDirect
-                ? (hasLat ? `DNS Protected (DoH) · ${vpn.latency_ms} ms` : 'DNS Protected (DoH)')
+                ? (hasLat ? `DNS Only (IP Not Hidden) · ${vpn.latency_ms} ms` : 'DNS Only (IP Not Hidden)')
                 : (hasLat ? `Protected · ${vpn.latency_ms} ms` : 'Protected'))
               : 'Disconnected')));
       vpnBadge.classList.toggle('ok', Boolean(vpn.enabled && !hasErr));
@@ -3558,6 +3558,8 @@
         vpnDesc.textContent = `VPN warning: ${vpn.last_error}`;
       } else if (vpn.last_error) {
         vpnDesc.textContent = `Last error: ${vpn.last_error} · Traffic: ↑ ${fmt(vpn.tx_bytes)} / ↓ ${fmt(vpn.rx_bytes)} · WebRTC non-proxied UDP disabled.`;
+      } else if (vpn.enabled && (vpn.active_server_id === 'direct-doh' || vpn.protocol_override === 'direct_doh')) {
+        vpnDesc.textContent = `Direct DoH encrypts DNS queries only — your real IP is NOT hidden. Select a proxy/VPN server to hide your IP. · Traffic: ↑ ${fmt(vpn.tx_bytes)} / ↓ ${fmt(vpn.rx_bytes)}`;
       } else {
         vpnDesc.textContent = `Traffic: ↑ ${fmt(vpn.tx_bytes)} / ↓ ${fmt(vpn.rx_bytes)} · Blocked: ${vpn.blocked_conns || 0} · WebRTC non-proxied UDP disabled.`;
       }

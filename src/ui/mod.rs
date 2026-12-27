@@ -1756,4 +1756,14 @@ assert.strictEqual(titleNode.nodeValue, DICTS['vi-VN']['Downloads']);
         assert!(incog.newtab.greeting_name.is_empty());
         assert!(incog.newtab.notes_text.is_empty());
     }
+
+    #[test]
+    fn direct_doh_ui_explicitly_states_ip_not_hidden() {
+        assert!(CHROME_HTML.contains("DNS-over-HTTPS Only (IP Not Hidden)"));
+        assert!(BOOKMARK_POPUP_HTML.contains("Encrypted DNS Only (IP Not Hidden)"));
+        assert!(!BOOKMARK_POPUP_HTML.contains("DNS Protected (Direct DoH)"));
+        assert!(SETTINGS_HTML.contains("DNS Only (IP Not Hidden)"));
+        assert!(SETTINGS_HTML.contains("your real IP is NOT hidden"));
+        assert!(!SETTINGS_HTML.contains("DNS Protected (DoH)"));
+    }
 }

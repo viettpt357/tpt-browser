@@ -639,6 +639,12 @@
     background: #e81123;
     color: #fff;
   }
+  .win-btn.tab-search-btn {
+    width: 32px;
+    height: 28px;
+    margin-right: 4px;
+    border-radius: 7px;
+  }
 
   /* Row 2: Navigation & Privacy Toolbar (44px) */
   .toolbar {
@@ -1658,6 +1664,7 @@
       <span>Incognito</span>
     </div>
     <div class="window-controls">
+      <button class="win-btn tab-search-btn" id="btn-tab-search" title="Search tabs (Ctrl+Shift+A)" aria-label="Search tabs"><svg class="ui-svg" width="13" height="13" aria-hidden="true"><use href="#icon-down"/></svg></button>
       <button class="win-btn" id="btn-win-min" title="Minimize" aria-label="Minimize"><svg class="ui-svg" width="12" height="12" aria-hidden="true"><use href="#icon-min"/></svg></button>
       <button class="win-btn" id="btn-win-max" title="Maximize / Restore" aria-label="Maximize or Restore"><svg class="ui-svg" width="12" height="12" aria-hidden="true"><use href="#icon-max"/></svg></button>
       <button class="win-btn close" id="btn-win-close" title="Close" aria-label="Close window"><svg class="ui-svg" width="12" height="12" aria-hidden="true"><use href="#icon-close"/></svg></button>
@@ -2212,6 +2219,18 @@
     setFindCount(active, total, expectedQuery);
   };
 
+  document.getElementById('btn-tab-search').addEventListener('click', (e) => {
+    const r = e.currentTarget.getBoundingClientRect();
+    postIpc({
+      kind: 'show_bookmark_popup',
+      mode: 'tab_search',
+      target_id: null,
+      parent_folder_id: null,
+      x: r.right,
+      y: r.bottom + 4,
+      anchor_height: r.height,
+    });
+  });
   document.getElementById('btn-win-min').addEventListener('click', () => postIpc({ kind: 'window_minimize' }));
   document.getElementById('btn-win-max').addEventListener('click', () => postIpc({ kind: 'window_maximize' }));
   document.getElementById('btn-win-close').addEventListener('click', () => postIpc({ kind: 'window_close' }));
@@ -3121,15 +3140,21 @@
         vpnBtn.setAttribute('aria-label', 'Built-in VPN (Disconnected)');
       } else {
         const hasErr = Boolean(v.enabled && v.last_error);
-        const isDirectDoh = Boolean(v.fallback_active || v.active_server_id === 'direct-doh');
-        vpnBtn.classList.toggle('connected', Boolean(v.enabled && !hasErr));
-        vpnBtn.classList.toggle('doh', Boolean(v.enabled && !hasErr && isDirectDoh));
-        vpnBtn.classList.toggle('error', hasErr);
-        vpnBtn.classList.toggle('multihop', Boolean(v.enabled && v.multihop_enabled));
-
+        const isBlocked = Boolean(hasErr && v.kill_switch && !v.fallback_active && (v.blocked_conns || 0) > 0);
         const activeSrv = Array.isArray(v.servers)
           ? v.servers.find((s) => s && s.id === v.active_server_id)
           : null;
+        const isDirectDoh = Boolean(
+          v.fallback_active
+          || v.active_server_id === 'direct-doh'
+          || v.protocol_override === 'direct_doh'
+          || (activeSrv && activeSrv.protocol === 'direct_doh')
+        );
+        vpnBtn.classList.toggle('connected', Boolean(v.enabled && !hasErr));
+        vpnBtn.classList.toggle('doh', Boolean(v.enabled && !hasErr && isDirectDoh));
+        vpnBtn.classList.toggle('error', hasErr);
+        vpnBtn.classList.toggle('multihop', Boolean(v.enabled && v.multihop_enabled && !isDirectDoh));
+
         const cc = (activeSrv && (activeSrv.country_code || activeSrv.country))
           || (v.server_metrics && v.server_metrics[v.active_server_id]?.country_code)
           || '';
@@ -3142,8 +3167,8 @@
             vpnLabel.textContent = 'VPN !';
           } else if (v.enabled) {
             const parts = [];
-            if (v.multihop_enabled) parts.push('SC');
-            parts.push(v.fallback_active ? 'DoH' : (cc || 'VPN'));
+            if (v.multihop_enabled && !isDirectDoh) parts.push('SC');
+            parts.push(isDirectDoh ? 'DoH' : (cc || 'VPN'));
             if (compactLat) parts.push(compactLat);
             vpnLabel.textContent = parts.join(' · ');
           } else {
@@ -3151,16 +3176,21 @@
           }
         }
 
-        if (hasErr) {
+        if (isBlocked) {
           vpnBtn.title = `Built-in VPN Blocked: ${v.last_error}`;
+        } else if (hasErr) {
+          vpnBtn.title = `Built-in VPN Warning: ${v.last_error}`;
         } else if (v.enabled) {
           const srvName = v.active_server_name || (activeSrv && activeSrv.name) || 'Proxy';
-          const extras = [];
-          if (v.multihop_enabled) extras.push('Secure Core');
-          if (v.kill_switch !== false) extras.push('Kill Switch');
-          if (v.fallback_active) extras.push('Direct DoH');
-          const extraTxt = extras.length ? ` [${extras.join(', ')}]` : '';
-          vpnBtn.title = `Built-in VPN ON — ${srvName}${latStr ? ` (${latStr})` : ''}${extraTxt}`;
+          if (isDirectDoh) {
+            vpnBtn.title = `DNS-over-HTTPS Only (IP Not Hidden) — ${srvName}${latStr ? ` (${latStr})` : ''}`;
+          } else {
+            const extras = [];
+            if (v.multihop_enabled) extras.push('Secure Core');
+            if (v.kill_switch !== false) extras.push('Kill Switch');
+            const extraTxt = extras.length ? ` [${extras.join(', ')}]` : '';
+            vpnBtn.title = `Built-in VPN ON — ${srvName}${latStr ? ` (${latStr})` : ''}${extraTxt}`;
+          }
         } else {
           vpnBtn.title = 'Built-in VPN (Disconnected)';
         }
