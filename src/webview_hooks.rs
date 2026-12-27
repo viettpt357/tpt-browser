@@ -101,7 +101,7 @@ pub fn reparent_webview(wv: &WebView, parent_hwnd: isize) -> bool {
     true
 }
 
-pub const BROWSER_ARGS: &str = "--lang=en-US --disable-features=msWebOOUI,SpareRendererForSitePerProcess,Prerender2,OptimizationHints,Translate,AutofillServerCommunication,MediaRouter,DialMediaRouteProvider,InterestCohortFeature,PrivacySandboxSettings4,OptimizationTargetPrediction,SubresourceFilter,AttributionReportingCrossAppWeb,ConversionMeasurement,BrowsingTopics,BrowsingTopicsXHR,BrowsingTopicsDocumentAPI,InterestGroupStorage,AdInterestGroupAPI,Fledge,PrivateAggregationApi,SharedStorageAPI,PrivacySandboxAdsAPIsOverride,PrivacySandboxAdsAPIs,UiaProvider --disable-blink-features=AutomationControlled --enable-features=ThirdPartyStoragePartitioning,PartitionedCookies,SplitCacheByNetworkIsolationKey --renderer-process-limit=16 --disable-default-apps --disable-background-networking --disable-component-update --disable-domain-reliability --disable-breakpad --disable-sync --no-pings --disk-cache-size=134217728 --enable-gpu-rasterization --enable-zero-copy --disable-background-timer-throttling";
+pub const BROWSER_ARGS: &str = "--lang=en-US --disable-features=msWebOOUI,SpareRendererForSitePerProcess,Prerender2,OptimizationHints,Translate,AutofillServerCommunication,MediaRouter,DialMediaRouteProvider,InterestCohortFeature,PrivacySandboxSettings4,OptimizationTargetPrediction,SubresourceFilter,AttributionReportingCrossAppWeb,ConversionMeasurement,BrowsingTopics,BrowsingTopicsXHR,BrowsingTopicsDocumentAPI,InterestGroupStorage,AdInterestGroupAPI,Fledge,PrivateAggregationApi,SharedStorageAPI,PrivacySandboxAdsAPIsOverride,PrivacySandboxAdsAPIs,UiaProvider --disable-blink-features=AutomationControlled --enable-features=ThirdPartyStoragePartitioning,PartitionedCookies,SplitCacheByNetworkIsolationKey --renderer-process-limit=16 --disable-default-apps --disable-background-networking --disable-domain-reliability --disable-breakpad --disable-sync --no-pings --disk-cache-size=134217728 --enable-gpu-rasterization --enable-zero-copy --disable-background-timer-throttling";
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct NativeProfileOverrides<'a> {
@@ -5732,6 +5732,7 @@ mod tests {
         assert!(!BROWSER_ARGS.contains("LocalNetworkAccessChecks"));
         assert!(!BROWSER_ARGS.contains("PrivateNetworkAccessRespectPreflightResults"));
         assert!(!BROWSER_ARGS.contains("BlockInsecurePrivateNetworkRequests"));
+        assert!(!BROWSER_ARGS.contains("--disable-component-update"));
 
         let direct = build_browser_args_full(None, None, None, None, true);
         assert!(!direct.contains("--disable-quic"));
