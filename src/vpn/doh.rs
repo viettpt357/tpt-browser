@@ -106,8 +106,14 @@ pub(super) fn parse_dns_response(pkt: &[u8], expected_id: u16) -> Result<(Vec<Ip
     if (flags & 0x8000) == 0 {
         return Err("DNS packet is not a response".to_string());
     }
+    if (flags & 0x0200) != 0 {
+        return Err("DNS response truncated (TC=1)".to_string());
+    }
     let rcode = flags & 0x000F;
-    if rcode != 0 && rcode != 3 {
+    if rcode == 3 {
+        return Err("NXDOMAIN".to_string());
+    }
+    if rcode != 0 {
         return Err(format!("DNS server returned RCODE {rcode}"));
     }
     let qdcount = read_u16_be(pkt, 4)? as usize;
@@ -534,6 +540,18 @@ mod tests {
         let res = winhttp_post_dns(&format!("http://127.0.0.1:{port}/dns-query"), &[0u8; 12]);
         assert!(res.is_err(), "DoH POST must not follow HTTP redirects");
         let _ = server.join();
+    }
+
+    #[test]
+    fn test_parse_dns_response_rejects_tc_and_returns_nxdomain() {
+        // Header with QR=1, TC=1, RCODE=0
+        let tc_pkt = [0x00, 0x00, 0x82, 0x00, 0, 0, 0, 0, 0, 0, 0, 0];
+        let err = parse_dns_response(&tc_pkt, 0).unwrap_err();
+        assert!(err.contains("truncated"), "unexpected err: {err}");
+
+        // Header with QR=1, RCODE=3 (NXDOMAIN)
+        let nx_pkt = [0x00, 0x00, 0x81, 0x83, 0, 0, 0, 0, 0, 0, 0, 0];
+        assert_eq!(parse_dns_response(&nx_pkt, 0).unwrap_err(), "NXDOMAIN");
     }
 }
 

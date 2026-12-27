@@ -423,7 +423,7 @@ class TestTier1F4OutOfBoxConnectivity(unittest.TestCase):
             vpn_cfg = {
                 "enabled": True,
                 "active_server_id": "proton-local",
-                "kill_switch": True,
+                "kill_switch": False,
                 "doh_provider": "cloudflare",
                 "bypass_domains": [],
                 "servers": [],

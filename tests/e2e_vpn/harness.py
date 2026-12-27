@@ -1537,6 +1537,7 @@ class BrowserSandbox:
         env["LOCALAPPDATA"] = str(self.local_appdata)
         env["TEMP"] = str(self.tmp_dir)
         env["TMP"] = str(self.tmp_dir)
+        env["TPT_ALLOW_LOOPBACK_DOH"] = "1"
         cmd = [str(self.binary), "--incognito"]
         if extra_args:
             cmd.extend(extra_args)

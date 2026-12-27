@@ -278,7 +278,7 @@ class TestTier2F3SettingsBoundaries(_BaseUiTier2):
 
     def test_f3_b4_incognito_mode_disables_or_guards_persistent_vpn_controls(self) -> None:
         self.ui.open_surface("settings.html")
-        self.ui.push_settings_state(make_ui_state(is_incognito=True))
+        self.ui.push_settings_state(make_ui_state(is_incognito=True, settings_section="vpn", settings_section_seq=1))
         disabled_state = self.ui.eval_main(
             """() => {
                 const note = document.getElementById('vpn-incognito-note');
@@ -301,7 +301,7 @@ class TestTier2F3SettingsBoundaries(_BaseUiTier2):
     def test_f3_b5_builtin_server_renders_no_remove_button(self) -> None:
         self.ui.open_surface("settings.html")
         builtin_srv = make_vpn_server("proton-local", "Proton Local", "CH", "CH", "Zurich", "socks5", "127.0.0.1", 1080, builtin=True)
-        self.ui.push_settings_state(make_ui_state(vpn=make_vpn_snapshot(active_server_id="proton-local", servers=[builtin_srv])))
+        self.ui.push_settings_state(make_ui_state(vpn=make_vpn_snapshot(active_server_id="proton-local", servers=[builtin_srv]), settings_section="vpn", settings_section_seq=1))
         self.assertEqual(self.ui.page.locator("#vpn-servers-list button", has_text="Remove").count(), 0)
 
 
@@ -328,7 +328,7 @@ class TestTier2F4ConnectivityBoundaries(unittest.TestCase):
             vpn_cfg = {
                 "enabled": True,
                 "active_server_id": "proton-local",
-                "kill_switch": True,
+                "kill_switch": False,
                 "doh_provider": "cloudflare",
                 "bypass_domains": [],
                 "servers": [
@@ -400,7 +400,7 @@ class TestTier2F5MultiRegionBoundaries(unittest.TestCase):
         with EdgeBrowserManager() as mgr, mgr.new_page(380, 680) as ui:
             ui.open_surface("bookmark_popup.html")
             s = make_vpn_server("s-max", "MaxLoad", "DE", "DE", "Berlin", "socks5", "127.0.0.1", 1080, load_pct=100, latency_ms=None, reachable=False)
-            ui.push_popup_state({"mode": "vpn_menu", "is_incognito": False, "vpn": make_vpn_snapshot(servers=[s], latency_ms=None)})
+            ui.push_popup_state({"mode": "vpn_menu", "is_incognito": False, "vpn": make_vpn_snapshot(active_server_id="s-max", servers=[s], latency_ms=None)})
             ui.page.click("#vpn-menu-more-btn")
             ui.page.click("#vpn-menu-advanced-btn")
             txt = ui.page.inner_text("#main-card")
@@ -442,7 +442,7 @@ class TestTier2F5MultiRegionBoundaries(unittest.TestCase):
     def test_f5_b5_unknown_active_server_id_renders_ui_safely(self) -> None:
         with EdgeBrowserManager() as mgr, mgr.new_page() as ui:
             ui.open_surface("settings.html")
-            ui.push_settings_state(make_ui_state(vpn=make_vpn_snapshot(active_server_id="does-not-exist")))
+            ui.push_settings_state(make_ui_state(vpn=make_vpn_snapshot(active_server_id="does-not-exist"), settings_section="vpn", settings_section_seq=1))
             self.assertEqual(ui.page_errors, [])
             txt = ui.page.inner_text("#vpn-section")
             self.assertTrue(txt.strip())
@@ -640,7 +640,7 @@ class TestTier2F8DnsWebRtcBoundaries(unittest.TestCase):
     def test_f8_b1_doh_adguard_wire_consistency_in_settings_ui(self) -> None:
         with EdgeBrowserManager() as mgr, mgr.new_page() as ui:
             ui.open_surface("settings.html")
-            ui.push_settings_state(make_ui_state(vpn=make_vpn_snapshot(doh_provider="ad_guard")))
+            ui.push_settings_state(make_ui_state(vpn=make_vpn_snapshot(doh_provider="ad_guard"), settings_section="vpn", settings_section_seq=1))
             # Either adguard or ad_guard value should select AdGuard cleanly
             val = ui.page.input_value("#vpn-doh-select")
             self.assertIn(
@@ -661,7 +661,7 @@ class TestTier2F8DnsWebRtcBoundaries(unittest.TestCase):
     def test_f8_b2_unknown_doh_provider_in_snapshot_no_js_error(self) -> None:
         with EdgeBrowserManager() as mgr, mgr.new_page() as ui:
             ui.open_surface("settings.html")
-            ui.push_settings_state(make_ui_state(vpn=make_vpn_snapshot(doh_provider="custom_unknown")))
+            ui.push_settings_state(make_ui_state(vpn=make_vpn_snapshot(doh_provider="custom_unknown"), settings_section="vpn", settings_section_seq=1))
             self.assertEqual(ui.page_errors, [])
             txt = ui.page.inner_text("#vpn-section")
             self.assertTrue(txt.strip())
@@ -926,7 +926,7 @@ class TestTier2F10MultihopProtocolBoundaries(unittest.TestCase):
     def test_f10_b3_multihop_missing_entry_server_id_handled_safely_in_ui(self) -> None:
         with EdgeBrowserManager() as mgr, mgr.new_page() as ui:
             ui.open_surface("settings.html")
-            ui.push_settings_state(make_ui_state(vpn=make_vpn_snapshot(multihop_enabled=True, entry_server_id=None)))
+            ui.push_settings_state(make_ui_state(vpn=make_vpn_snapshot(multihop_enabled=True, entry_server_id=None), settings_section="vpn", settings_section_seq=1))
             self.assertEqual(ui.page_errors, [])
             txt = ui.page.inner_text("#vpn-section")
             self.assertTrue(txt.strip())

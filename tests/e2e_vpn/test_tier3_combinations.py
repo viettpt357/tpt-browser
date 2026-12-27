@@ -323,7 +323,7 @@ class TestTier3Combinations(unittest.TestCase):
     def test_t3_12_f3_incognito_ui_guard_plus_f11_binary_state_json_immutable(self) -> None:
         with EdgeBrowserManager() as mgr, mgr.new_page() as ui:
             ui.open_surface("settings.html")
-            ui.push_settings_state(make_ui_state(is_incognito=True))
+            ui.push_settings_state(make_ui_state(is_incognito=True, settings_section="vpn", settings_section_seq=1))
             guarded = ui.eval_main(
                 """() => {
                     const note = document.getElementById('vpn-incognito-note');
