@@ -4944,12 +4944,12 @@
     const refs = root._refs;
     const enabled = Boolean(vpn.enabled);
     const hasErr = Boolean(enabled && vpn.last_error);
+    const isFallback = Boolean(enabled && vpn.fallback_active);
     const isKillSwitchBlocked = Boolean(hasErr && vpn.kill_switch && !vpn.fallback_active && (vpn.blocked_conns || 0) > 0);
     const servers = Array.isArray(vpn.servers) ? vpn.servers : [];
     const curActiveSrv = servers.find((s) => s && s.id === vpn.active_server_id) || null;
     const isDirectDoh = Boolean(
-      vpn.fallback_active
-      || vpn.active_server_id === 'direct-doh'
+      vpn.active_server_id === 'direct-doh'
       || vpn.protocol_override === 'direct_doh'
       || (curActiveSrv && curActiveSrv.protocol === 'direct_doh')
     );
@@ -4957,18 +4957,20 @@
       curActiveSrv && String(curActiveSrv.id || '').startsWith('pub-') && curActiveSrv.protocol !== 'https'
     );
 
-    refs.hdr.classList.toggle('is-error', hasErr);
-    refs.hdr.classList.toggle('is-connected', Boolean(enabled && !hasErr && !isDirectDoh));
-    refs.hdr.classList.toggle('is-doh', Boolean(enabled && !hasErr && isDirectDoh));
+    refs.hdr.classList.toggle('is-error', Boolean(hasErr || isFallback));
+    refs.hdr.classList.toggle('is-connected', Boolean(enabled && !hasErr && !isFallback && !isDirectDoh));
+    refs.hdr.classList.toggle('is-doh', Boolean(enabled && !hasErr && !isFallback && isDirectDoh));
 
-    refs.titleEl.style.color = hasErr ? '#f87171' : (enabled ? (isDirectDoh ? '#e6e6e6' : '#22e59f') : '#e6e6e6');
-    refs.titleEl.textContent = isKillSwitchBlocked
-      ? 'Kill Switch Active'
-      : (hasErr
-        ? 'Connection Error'
-        : (enabled
-          ? (isDirectDoh ? 'Encrypted DNS Only (IP Not Hidden)' : (isPlaintextPublic ? 'Connected (Proxy)' : 'Protected'))
-          : 'Disconnected'));
+    refs.titleEl.style.color = (hasErr || isFallback) ? '#f87171' : (enabled ? (isDirectDoh ? '#e6e6e6' : '#22e59f') : '#e6e6e6');
+    refs.titleEl.textContent = isFallback
+      ? 'Fallback Active — Real IP Exposed'
+      : (isKillSwitchBlocked
+        ? 'Kill Switch Active'
+        : (hasErr
+          ? 'Connection Error'
+          : (enabled
+            ? (isDirectDoh ? 'Encrypted DNS Only (IP Not Hidden)' : (isPlaintextPublic ? 'Connected (Proxy)' : 'Protected'))
+            : 'Disconnected')));
 
     if (enabled && !hasErr) {
       if (!root._connectedSince) root._connectedSince = Date.now();
@@ -4999,7 +5001,9 @@
     }
     const subTxt = document.createElement('span');
     subTxt.textContent = enabled
-      ? (isDirectDoh ? `${srvName} · Real IP visible${lat}` : `${srvName}${lat}`)
+      ? (isFallback
+        ? 'Proxy failed with Kill Switch OFF — traffic is using your real IP'
+        : (isDirectDoh ? `${srvName} · Real IP visible${lat}` : `${srvName}${lat}`))
       : 'Tap to connect to fastest foreign server';
     refs.subEl.appendChild(subTxt);
     refs.epVal.textContent = activeSrvObj && activeSrvObj.host && !isDirectDoh

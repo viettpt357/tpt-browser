@@ -3519,16 +3519,15 @@
     }
     if (vpnBadge) {
       const hasErr = Boolean(vpn.enabled && vpn.last_error);
+      const isFallback = Boolean(vpn.enabled && vpn.fallback_active);
       const isDirect = Boolean(
-        vpn.fallback_active
-        || vpn.active_server_id === 'direct-doh'
+        vpn.active_server_id === 'direct-doh'
         || vpn.protocol_override === 'direct_doh'
       );
-      const isFallbackErr = hasErr && Boolean(vpn.fallback_active);
       const isKillSwitchBlocked = Boolean(hasErr && vpn.kill_switch && !vpn.fallback_active && (vpn.blocked_conns || 0) > 0);
       const hasLat = typeof vpn.latency_ms === 'number' && Number.isFinite(vpn.latency_ms);
-      vpnBadge.textContent = isFallbackErr
-        ? 'Fallback (DoH)'
+      vpnBadge.textContent = isFallback
+        ? 'Fallback — Real IP Exposed'
         : (isKillSwitchBlocked
           ? 'Blocked'
           : (hasErr
@@ -3538,9 +3537,9 @@
                 ? (hasLat ? `DNS Only (IP Not Hidden) · ${vpn.latency_ms} ms` : 'DNS Only (IP Not Hidden)')
                 : (hasLat ? `Protected · ${vpn.latency_ms} ms` : 'Protected'))
               : 'Disconnected')));
-      vpnBadge.classList.toggle('ok', Boolean(vpn.enabled && !hasErr));
-      vpnBadge.classList.toggle('doh', Boolean(vpn.enabled && (isFallbackErr || (!hasErr && isDirect))));
-      vpnBadge.classList.toggle('error', Boolean(hasErr && !isFallbackErr));
+      vpnBadge.classList.toggle('ok', Boolean(vpn.enabled && !hasErr && !isFallback));
+      vpnBadge.classList.toggle('doh', Boolean(vpn.enabled && !hasErr && !isFallback && isDirect));
+      vpnBadge.classList.toggle('error', Boolean(hasErr || isFallback));
     }
     if (vpnDesc) {
       const fmt = (n) => {
@@ -3550,8 +3549,8 @@
         return `${b} B`;
       };
       const isKillSwitchBlocked = Boolean(vpn.enabled && vpn.last_error && vpn.kill_switch && !vpn.fallback_active && (vpn.blocked_conns || 0) > 0);
-      if (vpn.enabled && vpn.last_error && vpn.fallback_active) {
-        vpnDesc.textContent = `Fell back to Direct DoH: ${vpn.last_error}`;
+      if (vpn.enabled && vpn.fallback_active) {
+        vpnDesc.textContent = `WARNING: Proxy failed with Kill Switch OFF — traffic fell back to your REAL IP${vpn.last_error ? ` (${vpn.last_error})` : ''}. Enable Strict Kill Switch to block direct fallback.`;
       } else if (isKillSwitchBlocked) {
         vpnDesc.textContent = `Kill Switch blocked ${vpn.blocked_conns || 0} connection(s): ${vpn.last_error}`;
       } else if (vpn.enabled && vpn.last_error) {

@@ -1766,4 +1766,14 @@ assert.strictEqual(titleNode.nodeValue, DICTS['vi-VN']['Downloads']);
         assert!(SETTINGS_HTML.contains("your real IP is NOT hidden"));
         assert!(!SETTINGS_HTML.contains("DNS Protected (DoH)"));
     }
+
+    #[test]
+    fn vpn_fallback_warns_visibly_about_real_ip_exposure() {
+        assert!(CHROME_HTML.contains("IP EXPOSED !"));
+        assert!(CHROME_HTML.contains("using your REAL IP (Kill Switch is OFF)"));
+        assert!(BOOKMARK_POPUP_HTML.contains("Fallback Active — Real IP Exposed"));
+        assert!(BOOKMARK_POPUP_HTML.contains("Proxy failed with Kill Switch OFF"));
+        assert!(SETTINGS_HTML.contains("Fallback — Real IP Exposed"));
+        assert!(SETTINGS_HTML.contains("traffic fell back to your REAL IP"));
+    }
 }

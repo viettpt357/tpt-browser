@@ -3140,20 +3140,20 @@
         vpnBtn.setAttribute('aria-label', 'Built-in VPN (Disconnected)');
       } else {
         const hasErr = Boolean(v.enabled && v.last_error);
+        const isFallback = Boolean(v.enabled && v.fallback_active);
         const isBlocked = Boolean(hasErr && v.kill_switch && !v.fallback_active && (v.blocked_conns || 0) > 0);
         const activeSrv = Array.isArray(v.servers)
           ? v.servers.find((s) => s && s.id === v.active_server_id)
           : null;
         const isDirectDoh = Boolean(
-          v.fallback_active
-          || v.active_server_id === 'direct-doh'
+          v.active_server_id === 'direct-doh'
           || v.protocol_override === 'direct_doh'
           || (activeSrv && activeSrv.protocol === 'direct_doh')
         );
-        vpnBtn.classList.toggle('connected', Boolean(v.enabled && !hasErr));
-        vpnBtn.classList.toggle('doh', Boolean(v.enabled && !hasErr && isDirectDoh));
-        vpnBtn.classList.toggle('error', hasErr);
-        vpnBtn.classList.toggle('multihop', Boolean(v.enabled && v.multihop_enabled && !isDirectDoh));
+        vpnBtn.classList.toggle('connected', Boolean(v.enabled && !hasErr && !isFallback));
+        vpnBtn.classList.toggle('doh', Boolean(v.enabled && !hasErr && !isFallback && isDirectDoh));
+        vpnBtn.classList.toggle('error', Boolean(hasErr || isFallback));
+        vpnBtn.classList.toggle('multihop', Boolean(v.enabled && !isFallback && v.multihop_enabled && !isDirectDoh));
 
         const cc = (activeSrv && (activeSrv.country_code || activeSrv.country))
           || (v.server_metrics && v.server_metrics[v.active_server_id]?.country_code)
@@ -3163,7 +3163,9 @@
         const compactLat = hasLat ? `${v.latency_ms}ms` : '';
 
         if (vpnLabel) {
-          if (hasErr) {
+          if (isFallback) {
+            vpnLabel.textContent = 'IP EXPOSED !';
+          } else if (hasErr) {
             vpnLabel.textContent = 'VPN !';
           } else if (v.enabled) {
             const parts = [];
@@ -3176,7 +3178,9 @@
           }
         }
 
-        if (isBlocked) {
+        if (isFallback) {
+          vpnBtn.title = `WARNING: VPN proxy failed — using your REAL IP (Kill Switch is OFF)${v.last_error ? `: ${v.last_error}` : ''}`;
+        } else if (isBlocked) {
           vpnBtn.title = `Built-in VPN Blocked: ${v.last_error}`;
         } else if (hasErr) {
           vpnBtn.title = `Built-in VPN Warning: ${v.last_error}`;
