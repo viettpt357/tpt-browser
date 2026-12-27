@@ -854,6 +854,60 @@ fn ipv4_from_segments(hi: u16, lo: u16) -> std::net::Ipv4Addr {
     std::net::Ipv4Addr::new((hi >> 8) as u8, hi as u8, (lo >> 8) as u8, lo as u8)
 }
 
+pub fn is_non_public_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => is_non_public_ipv4(v4),
+        std::net::IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return is_non_public_ipv4(v4);
+            }
+            let segs = v6.segments();
+            // IPv4-compatible IPv6 (::/96)
+            if segs[..6] == [0, 0, 0, 0, 0, 0] && !v6.is_unspecified() && !v6.is_loopback() {
+                return is_non_public_ipv4(ipv4_from_segments(segs[6], segs[7]));
+            }
+            // IPv4-translated IPv6 (::ffff:0:0:0/96, SIIT)
+            if segs[..6] == [0, 0, 0, 0, 0xffff, 0] {
+                return is_non_public_ipv4(ipv4_from_segments(segs[6], segs[7]));
+            }
+            // Well-known NAT64 (64:ff9b::/96)
+            if segs[..6] == [0x0064, 0xff9b, 0, 0, 0, 0]
+                && is_non_public_ipv4(ipv4_from_segments(segs[6], segs[7]))
+            {
+                return true;
+            }
+            // Local-use NAT64 (64:ff9b:1::/48)
+            if segs[0] == 0x0064 && segs[1] == 0xff9b && segs[2] == 0x0001 {
+                if segs[4] == 0 && segs[5] == 0 {
+                    if is_non_public_ipv4(ipv4_from_segments(segs[6], segs[7])) {
+                        return true;
+                    }
+                } else if (segs[4] >> 8) == 0 && segs[6] == 0 && segs[7] == 0 {
+                    let v4 = std::net::Ipv4Addr::new(
+                        (segs[3] >> 8) as u8,
+                        segs[3] as u8,
+                        segs[4] as u8,
+                        (segs[5] >> 8) as u8,
+                    );
+                    if is_non_public_ipv4(v4) {
+                        return true;
+                    }
+                }
+            }
+            // 6to4 (2002::/16)
+            if segs[0] == 0x2002 && is_non_public_ipv4(ipv4_from_segments(segs[1], segs[2])) {
+                return true;
+            }
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || (segs[0] & 0xfe00) == 0xfc00
+                || (segs[0] & 0xffc0) == 0xfe80
+                || (segs[0] & 0xffc0) == 0xfec0
+        }
+    }
+}
+
 pub fn is_local_or_private_host(raw_host: &str) -> bool {
     let trimmed = raw_host.trim().trim_end_matches('.');
     if trimmed.is_empty() || trimmed.contains('@') {
@@ -899,57 +953,7 @@ pub fn is_local_or_private_host(raw_host: &str) -> bool {
     }
     let ip_candidate = host.split('%').next().unwrap_or(&host);
     if let Ok(ip) = ip_candidate.parse::<std::net::IpAddr>() {
-        return match ip {
-            std::net::IpAddr::V4(v4) => is_non_public_ipv4(v4),
-            std::net::IpAddr::V6(v6) => {
-                if let Some(v4) = v6.to_ipv4_mapped() {
-                    return is_non_public_ipv4(v4);
-                }
-                let segs = v6.segments();
-                // IPv4-compatible IPv6 (::/96)
-                if segs[..6] == [0, 0, 0, 0, 0, 0] && !v6.is_unspecified() && !v6.is_loopback() {
-                    return is_non_public_ipv4(ipv4_from_segments(segs[6], segs[7]));
-                }
-                // IPv4-translated IPv6 (::ffff:0:0:0/96, SIIT)
-                if segs[..6] == [0, 0, 0, 0, 0xffff, 0] {
-                    return is_non_public_ipv4(ipv4_from_segments(segs[6], segs[7]));
-                }
-                // Well-known NAT64 (64:ff9b::/96)
-                if segs[..6] == [0x0064, 0xff9b, 0, 0, 0, 0]
-                    && is_non_public_ipv4(ipv4_from_segments(segs[6], segs[7]))
-                {
-                    return true;
-                }
-                // Local-use NAT64 (64:ff9b:1::/48)
-                if segs[0] == 0x0064 && segs[1] == 0xff9b && segs[2] == 0x0001 {
-                    if segs[4] == 0 && segs[5] == 0 {
-                        if is_non_public_ipv4(ipv4_from_segments(segs[6], segs[7])) {
-                            return true;
-                        }
-                    } else if (segs[4] >> 8) == 0 && segs[6] == 0 && segs[7] == 0 {
-                        let v4 = std::net::Ipv4Addr::new(
-                            (segs[3] >> 8) as u8,
-                            segs[3] as u8,
-                            segs[4] as u8,
-                            (segs[5] >> 8) as u8,
-                        );
-                        if is_non_public_ipv4(v4) {
-                            return true;
-                        }
-                    }
-                }
-                // 6to4 (2002::/16)
-                if segs[0] == 0x2002 && is_non_public_ipv4(ipv4_from_segments(segs[1], segs[2])) {
-                    return true;
-                }
-                v6.is_loopback()
-                    || v6.is_unspecified()
-                    || v6.is_multicast()
-                    || (segs[0] & 0xfe00) == 0xfc00
-                    || (segs[0] & 0xffc0) == 0xfe80
-                    || (segs[0] & 0xffc0) == 0xfec0
-            }
-        };
+        return is_non_public_ip(ip);
     }
     false
 }
@@ -986,6 +990,86 @@ pub fn should_block_local_network_request(request_url: &str, tab_host: Option<&s
         return true;
     };
     !is_local_or_private_host(page_host)
+}
+
+pub fn should_block_local_network_request_with_resolver(
+    request_url: &str,
+    tab_host: Option<&str>,
+    resolve_ips: impl FnOnce(&str) -> Vec<std::net::IpAddr>,
+) -> bool {
+    let req_host = Url::parse(request_url.trim())
+        .ok()
+        .filter(|u| matches!(u.scheme(), "http" | "https" | "ws" | "wss"))
+        .and_then(|u| u.host_str().map(str::to_string));
+    let Some(req_host) = req_host else {
+        return false;
+    };
+    if tab_host.is_some_and(is_local_or_private_host) {
+        return false;
+    }
+    if is_local_or_private_host(&req_host) {
+        return true;
+    }
+    resolve_ips(&req_host).into_iter().any(is_non_public_ip)
+}
+
+fn host_resolves_to_local_ip_cached(host: &str) -> bool {
+    use std::collections::HashMap;
+    use std::net::ToSocketAddrs;
+    use std::sync::{Mutex, OnceLock};
+    use std::time::{Duration, Instant};
+
+    const TTL: Duration = Duration::from_secs(15);
+    const MAX_ENTRIES: usize = 512;
+
+    static CACHE: OnceLock<Mutex<HashMap<String, (Instant, bool)>>> = OnceLock::new();
+    let key = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    if key.is_empty() {
+        return false;
+    }
+    let now = Instant::now();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some((ts, is_local)) = guard.get(&key) {
+            if now.duration_since(*ts) < TTL {
+                return *is_local;
+            }
+        }
+    }
+    let is_local = (key.as_str(), 80u16)
+        .to_socket_addrs()
+        .map(|addrs| addrs.into_iter().any(|a| is_non_public_ip(a.ip())))
+        .unwrap_or(false);
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() >= MAX_ENTRIES {
+            guard.retain(|_, (ts, _)| now.duration_since(*ts) < TTL);
+            if guard.len() >= MAX_ENTRIES {
+                guard.clear();
+            }
+        }
+        guard.insert(key, (now, is_local));
+    }
+    is_local
+}
+
+pub fn should_block_local_network_request_resolved(
+    request_url: &str,
+    tab_host: Option<&str>,
+) -> bool {
+    let req_host = Url::parse(request_url.trim())
+        .ok()
+        .filter(|u| matches!(u.scheme(), "http" | "https" | "ws" | "wss"))
+        .and_then(|u| u.host_str().map(str::to_string));
+    let Some(req_host) = req_host else {
+        return false;
+    };
+    if tab_host.is_some_and(is_local_or_private_host) {
+        return false;
+    }
+    if is_local_or_private_host(&req_host) {
+        return true;
+    }
+    host_resolves_to_local_ip_cached(&req_host)
 }
 
 #[cfg(test)]
@@ -1534,5 +1618,58 @@ mod tests {
         assert!(is_safe_diagnostic_edge_url("edge://gpu/#workarounds"));
         assert!(is_safe_diagnostic_edge_url("edge://media-internals/#players"));
         assert!(!is_safe_diagnostic_edge_url("edge://settings"));
+    }
+
+    #[test]
+    fn test_local_network_dns_rebinding_and_websocket_blocking() {
+        use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        // Public hostname resolving to loopback or RFC1918 is blocked for both HTTPS and WebSockets
+        assert!(should_block_local_network_request_with_resolver(
+            "https://rebind.nip.io/api",
+            Some("evil.example"),
+            |_| vec![IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1))],
+        ));
+        assert!(should_block_local_network_request_with_resolver(
+            "wss://rebind.nip.io/socket",
+            Some("evil.example"),
+            |_| vec![IpAddr::V4(Ipv4Addr::new(192, 168, 1, 1))],
+        ));
+        assert!(should_block_local_network_request_with_resolver(
+            "ws://rebind6.example/ws",
+            Some("evil.example"),
+            |_| vec![IpAddr::V6(Ipv6Addr::new(0, 0, 0, 0, 0, 0xffff, 0x0a00, 0x0001))],
+        ));
+
+        // Public hostname resolving to public IP is allowed
+        assert!(!should_block_local_network_request_with_resolver(
+            "wss://chat.example.com/ws",
+            Some("example.com"),
+            |_| vec![IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34))],
+        ));
+
+        // Local tab is allowed without calling DNS resolver
+        let calls = AtomicUsize::new(0);
+        assert!(!should_block_local_network_request_with_resolver(
+            "ws://dev.internal.example/ws",
+            Some("localhost"),
+            |_| {
+                calls.fetch_add(1, Ordering::Relaxed);
+                vec![IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1))]
+            },
+        ));
+        assert_eq!(calls.load(Ordering::Relaxed), 0);
+
+        // Literal local WebSocket from public tab is blocked without calling DNS resolver
+        assert!(should_block_local_network_request_with_resolver(
+            "ws://127.0.0.1:9222/devtools/browser",
+            Some("evil.example"),
+            |_| {
+                calls.fetch_add(1, Ordering::Relaxed);
+                vec![]
+            },
+        ));
+        assert_eq!(calls.load(Ordering::Relaxed), 0);
     }
 }

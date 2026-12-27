@@ -574,10 +574,8 @@ const BASE_INIT_SCRIPT: &str = r#"(function() {
             }
         }
     }
-    const isBaseAuthExempt = /(^|\.)(arkoselabs\.com|funcaptcha\.com|challenges\.cloudflare\.com|hcaptcha\.com|recaptcha\.net|login\.live\.com|signup\.live\.com|login\.microsoftonline\.com|accounts\.google\.com|appleid\.apple\.com|idmsa\.apple\.com)$/i.test(currentPageHost);
     if (
         blockLocalWs
-        && !isBaseAuthExempt
         && (effLoc.proto === 'http:' || effLoc.proto === 'https:' || proto === 'about:' || proto === 'blob:')
         && !isLocalNetHost(currentPageHost)
     ) {

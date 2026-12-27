@@ -21,6 +21,7 @@ use tpt_browser::tab_manager::HistoryTraversalDirection;
 use tpt_browser::ui::CookieEntry;
 use tpt_browser::url_cleaner::{
     extract_host, is_http_or_https, should_block_local_network_request,
+    should_block_local_network_request_resolved,
 };
 use tpt_browser::vpn::NetShieldCategory;
 
@@ -100,7 +101,7 @@ pub fn reparent_webview(wv: &WebView, parent_hwnd: isize) -> bool {
     true
 }
 
-pub const BROWSER_ARGS: &str = "--lang=en-US --disable-features=msWebOOUI,SpareRendererForSitePerProcess,Prerender2,OptimizationHints,Translate,AutofillServerCommunication,MediaRouter,DialMediaRouteProvider,InterestCohortFeature,PrivacySandboxSettings4,OptimizationTargetPrediction,SubresourceFilter,AttributionReportingCrossAppWeb,ConversionMeasurement,BrowsingTopics,BrowsingTopicsXHR,BrowsingTopicsDocumentAPI,InterestGroupStorage,AdInterestGroupAPI,Fledge,PrivateAggregationApi,SharedStorageAPI,PrivacySandboxAdsAPIsOverride,PrivacySandboxAdsAPIs,UiaProvider,LocalNetworkAccessChecks,PrivateNetworkAccessRespectPreflightResults,BlockInsecurePrivateNetworkRequests --disable-blink-features=AutomationControlled --enable-features=ThirdPartyStoragePartitioning,PartitionedCookies,SplitCacheByNetworkIsolationKey --renderer-process-limit=16 --disable-default-apps --disable-background-networking --disable-component-update --disable-domain-reliability --disable-breakpad --disable-sync --no-pings --disk-cache-size=134217728 --enable-gpu-rasterization --enable-zero-copy --disable-background-timer-throttling";
+pub const BROWSER_ARGS: &str = "--lang=en-US --disable-features=msWebOOUI,SpareRendererForSitePerProcess,Prerender2,OptimizationHints,Translate,AutofillServerCommunication,MediaRouter,DialMediaRouteProvider,InterestCohortFeature,PrivacySandboxSettings4,OptimizationTargetPrediction,SubresourceFilter,AttributionReportingCrossAppWeb,ConversionMeasurement,BrowsingTopics,BrowsingTopicsXHR,BrowsingTopicsDocumentAPI,InterestGroupStorage,AdInterestGroupAPI,Fledge,PrivateAggregationApi,SharedStorageAPI,PrivacySandboxAdsAPIsOverride,PrivacySandboxAdsAPIs,UiaProvider --disable-blink-features=AutomationControlled --enable-features=ThirdPartyStoragePartitioning,PartitionedCookies,SplitCacheByNetworkIsolationKey --renderer-process-limit=16 --disable-default-apps --disable-background-networking --disable-component-update --disable-domain-reliability --disable-breakpad --disable-sync --no-pings --disk-cache-size=134217728 --enable-gpu-rasterization --enable-zero-copy --disable-background-timer-throttling";
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct NativeProfileOverrides<'a> {
@@ -2402,7 +2403,7 @@ pub fn install_native_adblocker(
         };
         if block_local
             && ctx != COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT
-            && should_block_local_network_request(&uri, tab_host.as_deref())
+            && should_block_local_network_request_resolved(&uri, tab_host.as_deref())
         {
             if let Ok(resp) = unsafe {
                 env.CreateWebResourceResponse(
@@ -5728,6 +5729,9 @@ mod tests {
         assert!(BROWSER_ARGS.contains("--disable-blink-features=AutomationControlled"));
         assert!(!BROWSER_ARGS.contains("msSmartScreenProtection"));
         assert!(!BROWSER_ARGS.contains("--disable-client-side-phishing-detection"));
+        assert!(!BROWSER_ARGS.contains("LocalNetworkAccessChecks"));
+        assert!(!BROWSER_ARGS.contains("PrivateNetworkAccessRespectPreflightResults"));
+        assert!(!BROWSER_ARGS.contains("BlockInsecurePrivateNetworkRequests"));
 
         let direct = build_browser_args_full(None, None, None, None, true);
         assert!(!direct.contains("--disable-quic"));
