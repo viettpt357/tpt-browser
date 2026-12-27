@@ -21,7 +21,6 @@ use tpt_browser::tab_manager::HistoryTraversalDirection;
 use tpt_browser::ui::CookieEntry;
 use tpt_browser::url_cleaner::{
     extract_host, is_http_or_https, should_block_local_network_request,
-    should_block_local_network_request_resolved,
 };
 use tpt_browser::vpn::NetShieldCategory;
 
@@ -2481,7 +2480,7 @@ pub fn install_native_adblocker(
         };
         if block_local
             && ctx != COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT
-            && should_block_local_network_request_resolved(&uri, tab_host.as_deref())
+            && should_block_local_network_request(&uri, tab_host.as_deref())
         {
             if let Ok(resp) = unsafe {
                 env.CreateWebResourceResponse(

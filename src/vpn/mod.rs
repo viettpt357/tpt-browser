@@ -1866,53 +1866,36 @@ struct VpnRuntime {
     proxy_realm: String,
     expected_proxy_auth: String,
     require_local_auth: bool,
+    block_local_network: AtomicBool,
     #[cfg(not(test))]
     last_auto_region_sync: Mutex<Option<Instant>>,
 }
 
-fn generate_random_hex_token(num_bytes: usize) -> String {
+fn generate_random_hex_token(num_bytes: usize) -> IoResult<String> {
     let mut buf = vec![0u8; num_bytes];
     #[cfg(windows)]
     {
         use windows::Win32::Security::Cryptography::{
             BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG,
         };
-        let status = unsafe {
-            BCryptGenRandom(None, &mut buf, BCRYPT_USE_SYSTEM_PREFERRED_RNG)
-        };
-        if status.is_err() {
-            // Fallback only if CNG RNG fails unexpectedly.
-            let seed = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0)
-                ^ ((std::process::id() as u128) << 64);
-            let mut state = seed as u64 ^ (seed >> 64) as u64;
-            for b in &mut buf {
-                state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-                *b = (state >> 56) as u8;
-            }
-        }
+        unsafe { BCryptGenRandom(None, &mut buf, BCRYPT_USE_SYSTEM_PREFERRED_RNG) }
+            .ok()
+            .map_err(|e| Error::other(format!("OS CSPRNG (BCryptGenRandom) failed: {e}")))?;
     }
     #[cfg(not(windows))]
     {
-        let seed = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0)
-            ^ ((std::process::id() as u128) << 64);
-        let mut state = seed as u64 ^ (seed >> 64) as u64;
-        for b in &mut buf {
-            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-            *b = (state >> 56) as u8;
-        }
+        use std::io::Read as _;
+        let mut f = std::fs::File::open("/dev/urandom")
+            .map_err(|e| Error::other(format!("OS CSPRNG (/dev/urandom) failed: {e}")))?;
+        f.read_exact(&mut buf)
+            .map_err(|e| Error::other(format!("OS CSPRNG read failed: {e}")))?;
     }
     let mut out = String::with_capacity(num_bytes * 2);
     for b in buf {
         use std::fmt::Write;
         let _ = write!(out, "{b:02x}");
     }
-    out
+    Ok(out)
 }
 
 fn ct_eq_bytes(a: &[u8], b: &[u8]) -> bool {
@@ -1941,18 +1924,18 @@ fn extract_proxy_authorization(head_str: &str) -> Option<&str> {
 }
 
 impl VpnRuntime {
-    fn new(mut initial: VpnConfig) -> Self {
+    fn try_new(mut initial: VpnConfig) -> IoResult<Self> {
         initial.normalize();
         let gate_ready = !(initial.enabled && initial.auto_optimize_route);
         let initial_metrics = build_initial_metrics(&initial);
         let proxy_username = "tpt".to_string();
-        let proxy_password = generate_random_hex_token(24);
-        let proxy_realm = format!("TPT-Local-Proxy-{}", generate_random_hex_token(8));
+        let proxy_password = generate_random_hex_token(24)?;
+        let proxy_realm = format!("TPT-Local-Proxy-{}", generate_random_hex_token(8)?);
         let expected_proxy_auth = format!(
             "Basic {}",
             crate::storage::b64_encode(format!("{proxy_username}:{proxy_password}").as_bytes())
         );
-        Self {
+        Ok(Self {
             config: RwLock::new(initial),
             doh: DohResolver::default(),
             tx_bytes: AtomicU64::new(0),
@@ -1984,9 +1967,15 @@ impl VpnRuntime {
             proxy_realm,
             expected_proxy_auth,
             require_local_auth: true,
+            block_local_network: AtomicBool::new(true),
             #[cfg(not(test))]
             last_auto_region_sync: Mutex::new(None),
-        }
+        })
+    }
+
+    #[cfg(test)]
+    fn new(initial: VpnConfig) -> Self {
+        Self::try_new(initial).expect("OS CSPRNG available for VpnRuntime")
     }
 
     fn detected_protocol_key(server: &VpnServer, port: u16) -> (String, String, u16) {
@@ -2430,7 +2419,7 @@ impl VpnProxyServer {
     fn start_inner(initial: VpnConfig, require_local_auth: bool) -> IoResult<Self> {
         let listener = TcpListener::bind("127.0.0.1:0")?;
         let port = listener.local_addr()?.port();
-        let mut rt = VpnRuntime::new(initial);
+        let mut rt = VpnRuntime::try_new(initial)?;
         rt.require_local_auth = require_local_auth;
         let runtime = Arc::new(rt);
         runtime.local_port.store(port, Ordering::Relaxed);
@@ -2563,6 +2552,12 @@ impl VpnProxyServer {
         if let Ok(mut guard) = self.runtime.netshield_checker.write() {
             *guard = Some(checker);
         }
+    }
+
+    pub fn set_block_local_network(&self, enabled: bool) {
+        self.runtime
+            .block_local_network
+            .store(enabled, Ordering::Release);
     }
 
     pub fn set_on_state_change(&self, cb: Arc<dyn Fn() + Send + Sync>) {
@@ -5491,7 +5486,15 @@ fn handle_client(mut client: TcpStream, runtime: &Arc<VpnRuntime>) {
                             "Upstream unreachable; using Direct + DoH fallback: {msg}"
                         )));
                         runtime.notify_state_change(true);
-                        match connect_direct_with_doh_checked(&cfg, &host, port, &runtime.doh, false, self_port) {
+                        match connect_direct_with_doh_checked(
+                            &cfg,
+                            &host,
+                            port,
+                            &runtime.doh,
+                            false,
+                            self_port,
+                            runtime.block_local_network.load(Ordering::Acquire),
+                        ) {
                             Ok(s) => Box::new(DpiSplitStream::new(s)),
                             Err(_) => {
                                 let _ = client.write_all(
@@ -5504,7 +5507,8 @@ fn handle_client(mut client: TcpStream, runtime: &Arc<VpnRuntime>) {
                 }
             } else {
                 let bypassed = cfg.enabled && is_host_bypassed(&host, &cfg.bypass_domains);
-                match connect_direct_with_doh_checked(&cfg, &host, port, &runtime.doh, bypassed, self_port) {
+                let block_rebind = !bypassed && runtime.block_local_network.load(Ordering::Acquire);
+                match connect_direct_with_doh_checked(&cfg, &host, port, &runtime.doh, bypassed, self_port, block_rebind) {
                     Ok(s) => Box::new(s),
                     Err(_) => {
                         let _ = client.write_all(
@@ -5665,7 +5669,7 @@ fn handle_client(mut client: TcpStream, runtime: &Arc<VpnRuntime>) {
                                 "Upstream unreachable; using Direct + DoH fallback: {msg}"
                             )));
                             runtime.notify_state_change(true);
-                            let Ok(s) = connect_direct_with_doh_checked(&cfg, &host, port, &runtime.doh, false, self_port) else {
+                            let Ok(s) = connect_direct_with_doh_checked(&cfg, &host, port, &runtime.doh, false, self_port, runtime.block_local_network.load(Ordering::Acquire)) else {
                                 let _ = client.write_all(
                                     b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
                                 );
@@ -5706,7 +5710,7 @@ fn handle_client(mut client: TcpStream, runtime: &Arc<VpnRuntime>) {
                                 "Upstream unreachable; using Direct + DoH fallback: {msg}"
                             )));
                             runtime.notify_state_change(true);
-                            let Ok(s) = connect_direct_with_doh_checked(&cfg, &host, port, &runtime.doh, false, self_port) else {
+                            let Ok(s) = connect_direct_with_doh_checked(&cfg, &host, port, &runtime.doh, false, self_port, runtime.block_local_network.load(Ordering::Acquire)) else {
                                 let _ = client.write_all(
                                     b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
                                 );
@@ -5734,7 +5738,7 @@ fn handle_client(mut client: TcpStream, runtime: &Arc<VpnRuntime>) {
                     "No VPN server configured; using Direct + DoH fallback".to_string(),
                 ));
                 runtime.notify_state_change(true);
-                let Ok(s) = connect_direct_with_doh_checked(&cfg, &host, port, &runtime.doh, false, self_port) else {
+                let Ok(s) = connect_direct_with_doh_checked(&cfg, &host, port, &runtime.doh, false, self_port, runtime.block_local_network.load(Ordering::Acquire)) else {
                     let _ = client.write_all(
                         b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
                     );
@@ -5747,7 +5751,8 @@ fn handle_client(mut client: TcpStream, runtime: &Arc<VpnRuntime>) {
             }
         } else {
             let bypassed = cfg.enabled && is_host_bypassed(&host, &cfg.bypass_domains);
-            let Ok(s) = connect_direct_with_doh_checked(&cfg, &host, port, &runtime.doh, bypassed, self_port) else {
+            let block_rebind = !bypassed && runtime.block_local_network.load(Ordering::Acquire);
+            let Ok(s) = connect_direct_with_doh_checked(&cfg, &host, port, &runtime.doh, bypassed, self_port, block_rebind) else {
                 let _ = client.write_all(
                     b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
                 );
@@ -6695,9 +6700,10 @@ fn connect_direct_with_doh_checked(
     doh: &DohResolver,
     bypassed: bool,
     self_port: u16,
+    block_dns_rebinding: bool,
 ) -> IoResult<TcpStream> {
     let provider = effective_direct_doh_provider(cfg, bypassed);
-    connect_host_port_with_doh_checked(
+    connect_host_port_with_doh_inner(
         host,
         port,
         Duration::from_secs(10),
@@ -6705,6 +6711,7 @@ fn connect_direct_with_doh_checked(
         cfg.doh_custom_url.as_deref(),
         doh,
         self_port,
+        block_dns_rebinding,
     )
 }
 
@@ -6957,7 +6964,17 @@ fn connect_via_vpn(
         let self_port = runtime
             .map(|rt| rt.local_port.load(Ordering::Relaxed))
             .unwrap_or(0);
-        let s = connect_direct_with_doh_checked(cfg, target_host, target_port, doh, false, self_port)
+        let s = connect_direct_with_doh_checked(
+            cfg,
+            target_host,
+            target_port,
+            doh,
+            false,
+            self_port,
+            runtime
+                .map(|rt| rt.block_local_network.load(Ordering::Acquire))
+                .unwrap_or(true),
+        )
             .map_err(|e| format!("Direct DoH connect failed: {e}"))?;
         return Ok(Box::new(DpiSplitStream::new(s)));
     }
@@ -7330,6 +7347,17 @@ fn handshake_over_stream_with_auth(
     }
 }
 
+fn should_block_resolved_ip_for_host(
+    host: &str,
+    ip: IpAddr,
+    block_dns_rebinding: bool,
+) -> bool {
+    block_dns_rebinding
+        && !crate::url_cleaner::is_local_or_private_host(host)
+        && crate::url_cleaner::is_non_public_ip(ip)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn connect_host_port_with_doh_checked(
     host: &str,
     port: u16,
@@ -7338,6 +7366,29 @@ fn connect_host_port_with_doh_checked(
     doh_custom_url: Option<&str>,
     doh: &DohResolver,
     self_port: u16,
+) -> IoResult<TcpStream> {
+    connect_host_port_with_doh_inner(
+        host,
+        port,
+        timeout,
+        doh_provider,
+        doh_custom_url,
+        doh,
+        self_port,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn connect_host_port_with_doh_inner(
+    host: &str,
+    port: u16,
+    timeout: Duration,
+    doh_provider: DohProvider,
+    doh_custom_url: Option<&str>,
+    doh: &DohResolver,
+    self_port: u16,
+    block_dns_rebinding: bool,
 ) -> IoResult<TcpStream> {
     let clean = host
         .trim()
@@ -7381,6 +7432,13 @@ fn connect_host_port_with_doh_checked(
             last_err = Error::new(
                 ErrorKind::PermissionDenied,
                 "Refusing self-proxy loopback connection",
+            );
+            continue;
+        }
+        if should_block_resolved_ip_for_host(clean, addr.ip(), block_dns_rebinding) {
+            last_err = Error::new(
+                ErrorKind::PermissionDenied,
+                "Refusing DNS-rebound connection from public hostname to private/local IP",
             );
             continue;
         }
@@ -8474,6 +8532,7 @@ mod tests {
             ..Default::default()
         };
         let proxy = VpnProxyServer::start_unauth_for_test(cfg).unwrap();
+        proxy.set_block_local_network(false);
         let mut c1 = TcpStream::connect(("127.0.0.1", proxy.port())).unwrap();
         c1.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
         let req = format!(
@@ -8834,6 +8893,7 @@ mod tests {
             ..Default::default()
         };
         let proxy = VpnProxyServer::start_unauth_for_test(cfg).unwrap();
+        proxy.set_block_local_network(false);
 
         for _ in 0..2 {
             let mut c = TcpStream::connect(("127.0.0.1", proxy.port())).unwrap();
@@ -9516,6 +9576,7 @@ mod tests {
             ..Default::default()
         };
         let proxy = VpnProxyServer::start_unauth_for_test(cfg).unwrap();
+        proxy.set_block_local_network(false);
         proxy.set_netshield_checker(Arc::new(|host, _| {
             if host == "ads.test" {
                 Some(NetShieldCategory::Ad)
@@ -13500,6 +13561,76 @@ with opener.open(req, timeout=15) as r:
         assert!(resp3.contains("HTTP/1.1 200 OK"), "expected 200 OK, got: {resp3}");
         assert!(resp3.ends_with("OK"), "proxy credential leaked or bad body: {resp3}");
         target_handle.join().unwrap();
+    }
+
+    #[test]
+    fn test_dial_time_dns_rebinding_guard_checks_actual_resolved_ip() {
+        // Public hostname resolving to loopback / RFC1918 / IPv4-mapped private IP is blocked at dial time
+        assert!(should_block_resolved_ip_for_host(
+            "rebind.nip.io",
+            IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)),
+            true,
+        ));
+        assert!(should_block_resolved_ip_for_host(
+            "evil.example",
+            IpAddr::V4(Ipv4Addr::new(192, 168, 1, 1)),
+            true,
+        ));
+        assert!(should_block_resolved_ip_for_host(
+            "evil6.example",
+            IpAddr::V6(Ipv6Addr::new(0, 0, 0, 0, 0, 0xffff, 0x0a00, 0x0001)),
+            true,
+        ));
+        // Public hostname resolving to a public IP is allowed
+        assert!(!should_block_resolved_ip_for_host(
+            "example.com",
+            IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34)),
+            true,
+        ));
+        // Literal local/private hostnames are allowed when dialed directly
+        assert!(!should_block_resolved_ip_for_host(
+            "localhost",
+            IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)),
+            true,
+        ));
+        assert!(!should_block_resolved_ip_for_host(
+            "127.0.0.1",
+            IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)),
+            true,
+        ));
+        // Opting out (block_local_network = false) allows split-horizon LAN DNS
+        assert!(!should_block_resolved_ip_for_host(
+            "intranet.corp.example",
+            IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5)),
+            false,
+        ));
+
+        // End-to-end proxy test: public hostname resolving via DoH to 127.0.0.1 is rejected at dial time
+        let (origin_port, origin_hits) = spawn_http_origin(b"SECRET_LOCAL");
+        let (doh_port, _) = spawn_mock_doh_server(Ipv4Addr::new(127, 0, 0, 1));
+        let cfg = VpnConfig {
+            enabled: true,
+            kill_switch: true,
+            doh_provider: DohProvider::Custom,
+            doh_custom_url: Some(format!("http://127.0.0.1:{doh_port}/dns-query")),
+            active_server_id: "direct-doh".to_string(),
+            ..Default::default()
+        };
+        let proxy = VpnProxyServer::start(cfg).unwrap();
+        let mut c = TcpStream::connect(("127.0.0.1", proxy.port())).unwrap();
+        c.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let req = format!(
+            "CONNECT rebind.example:{origin_port} HTTP/1.1\r\nHost: rebind.example:{origin_port}\r\nProxy-Authorization: {}\r\n\r\n",
+            proxy.proxy_auth_header()
+        );
+        c.write_all(req.as_bytes()).unwrap();
+        let mut resp = String::new();
+        let _ = c.read_to_string(&mut resp);
+        assert!(
+            resp.starts_with("HTTP/1.1 502 ") || resp.starts_with("HTTP/1.1 503 "),
+            "expected 502/503 on DNS rebinding, got: {resp}"
+        );
+        assert_eq!(origin_hits.lock().unwrap().len(), 0, "loopback origin must never be dialed");
     }
 
     #[test]

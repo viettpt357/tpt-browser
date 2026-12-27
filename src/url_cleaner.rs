@@ -1013,65 +1013,6 @@ pub fn should_block_local_network_request_with_resolver(
     resolve_ips(&req_host).into_iter().any(is_non_public_ip)
 }
 
-fn host_resolves_to_local_ip_cached(host: &str) -> bool {
-    use std::collections::HashMap;
-    use std::net::ToSocketAddrs;
-    use std::sync::{Mutex, OnceLock};
-    use std::time::{Duration, Instant};
-
-    const TTL: Duration = Duration::from_secs(15);
-    const MAX_ENTRIES: usize = 512;
-
-    static CACHE: OnceLock<Mutex<HashMap<String, (Instant, bool)>>> = OnceLock::new();
-    let key = host.trim().trim_end_matches('.').to_ascii_lowercase();
-    if key.is_empty() {
-        return false;
-    }
-    let now = Instant::now();
-    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Ok(guard) = cache.lock() {
-        if let Some((ts, is_local)) = guard.get(&key) {
-            if now.duration_since(*ts) < TTL {
-                return *is_local;
-            }
-        }
-    }
-    let is_local = (key.as_str(), 80u16)
-        .to_socket_addrs()
-        .map(|addrs| addrs.into_iter().any(|a| is_non_public_ip(a.ip())))
-        .unwrap_or(false);
-    if let Ok(mut guard) = cache.lock() {
-        if guard.len() >= MAX_ENTRIES {
-            guard.retain(|_, (ts, _)| now.duration_since(*ts) < TTL);
-            if guard.len() >= MAX_ENTRIES {
-                guard.clear();
-            }
-        }
-        guard.insert(key, (now, is_local));
-    }
-    is_local
-}
-
-pub fn should_block_local_network_request_resolved(
-    request_url: &str,
-    tab_host: Option<&str>,
-) -> bool {
-    let req_host = Url::parse(request_url.trim())
-        .ok()
-        .filter(|u| matches!(u.scheme(), "http" | "https" | "ws" | "wss"))
-        .and_then(|u| u.host_str().map(str::to_string));
-    let Some(req_host) = req_host else {
-        return false;
-    };
-    if tab_host.is_some_and(is_local_or_private_host) {
-        return false;
-    }
-    if is_local_or_private_host(&req_host) {
-        return true;
-    }
-    host_resolves_to_local_ip_cached(&req_host)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

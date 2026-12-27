@@ -1032,6 +1032,13 @@ impl BrowserController {
         let shield = Arc::clone(&vpn_ctx.shield);
         let vpn_scope_id = vpn_ctx.scope_id;
         let vpn_proxy = vpn_ctx.vpn_proxy.clone();
+        if let Some(ref vpn_srv) = vpn_proxy {
+            let block_local = state
+                .read()
+                .map(|s| s.block_local_network)
+                .unwrap_or(true);
+            vpn_srv.set_block_local_network(block_local);
+        }
         let vpn_bind_error = vpn_ctx.vpn_bind_error.clone();
         let vpn_sync = vpn_ctx.sync.clone();
         let browser_args = vpn_ctx.browser_args.clone();
@@ -6346,6 +6353,9 @@ impl BrowserController {
                     st.block_local_network = enabled;
                     true
                 });
+                if let Some(ref vpn_srv) = self.vpn_proxy {
+                    vpn_srv.set_block_local_network(enabled);
+                }
                 self.sync_all_webviews_local_network();
                 self.sync_ui();
             }
