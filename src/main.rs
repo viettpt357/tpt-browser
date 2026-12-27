@@ -2160,6 +2160,7 @@ impl BrowserController {
                 let (user, pass) = vpn_srv.proxy_auth_credentials();
                 install_proxy_basic_auth_listener(
                     &wv,
+                    vpn_srv.port(),
                     vpn_srv.proxy_auth_realm().to_string(),
                     user.to_string(),
                     pass.to_string(),

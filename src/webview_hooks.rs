@@ -101,7 +101,7 @@ pub fn reparent_webview(wv: &WebView, parent_hwnd: isize) -> bool {
     true
 }
 
-pub const BROWSER_ARGS: &str = "--lang=en-US --disable-features=msWebOOUI,SpareRendererForSitePerProcess,Prerender2,OptimizationHints,Translate,AutofillServerCommunication,MediaRouter,DialMediaRouteProvider,InterestCohortFeature,PrivacySandboxSettings4,OptimizationTargetPrediction,SubresourceFilter,AttributionReportingCrossAppWeb,ConversionMeasurement,BrowsingTopics,BrowsingTopicsXHR,BrowsingTopicsDocumentAPI,InterestGroupStorage,AdInterestGroupAPI,Fledge,PrivateAggregationApi,SharedStorageAPI,PrivacySandboxAdsAPIsOverride,PrivacySandboxAdsAPIs,UiaProvider --disable-blink-features=AutomationControlled --enable-features=ThirdPartyStoragePartitioning,PartitionedCookies,SplitCacheByNetworkIsolationKey --renderer-process-limit=16 --disable-default-apps --disable-background-networking --disable-domain-reliability --disable-breakpad --disable-sync --no-pings --disk-cache-size=134217728 --enable-gpu-rasterization --enable-zero-copy --disable-background-timer-throttling";
+pub const BROWSER_ARGS: &str = "--lang=en-US --disable-features=msWebOOUI,SpareRendererForSitePerProcess,Prerender2,OptimizationHints,Translate,AutofillServerCommunication,MediaRouter,DialMediaRouteProvider,InterestCohortFeature,PrivacySandboxSettings4,OptimizationTargetPrediction,SubresourceFilter,AttributionReportingCrossAppWeb,ConversionMeasurement,BrowsingTopics,BrowsingTopicsXHR,BrowsingTopicsDocumentAPI,InterestGroupStorage,AdInterestGroupAPI,Fledge,PrivateAggregationApi,SharedStorageAPI,PrivacySandboxAdsAPIsOverride,PrivacySandboxAdsAPIs,UiaProvider --disable-blink-features=AutomationControlled --enable-features=ThirdPartyStoragePartitioning,PartitionedCookies,SplitCacheByNetworkIsolationKey --renderer-process-limit=16 --disable-default-apps --disable-domain-reliability --disable-breakpad --disable-sync --no-pings --disk-cache-size=134217728 --enable-gpu-rasterization --enable-zero-copy --disable-background-timer-throttling";
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct NativeProfileOverrides<'a> {
@@ -137,7 +137,7 @@ pub fn build_browser_args_full(
             "--disable-features=msSmartScreenProtection,",
             1,
         );
-        args.push_str(" --disable-client-side-phishing-detection");
+        args.push_str(" --disable-client-side-phishing-detection --disable-background-networking");
     }
     if let Some(lang) = locale
         .and_then(sanitize_browser_arg_value)
@@ -259,8 +259,12 @@ pub fn apply_core_security_settings(
     if let Ok(s6) = settings.cast::<ICoreWebView2Settings6>() {
         let _ = unsafe { s6.SetIsSwipeNavigationEnabled(is_web_content) };
     }
-    if let Ok(s8) = settings.cast::<ICoreWebView2Settings8>() {
-        let _ = unsafe { s8.SetIsReputationCheckingRequired(is_web_content && reputation_checking) };
+    // IsReputationCheckingRequired is shared across the entire User Data Folder in WebView2;
+    // never flip it off from chrome/internal webviews or it disables SmartScreen for web tabs.
+    if is_web_content {
+        if let Ok(s8) = settings.cast::<ICoreWebView2Settings8>() {
+            let _ = unsafe { s8.SetIsReputationCheckingRequired(reputation_checking) };
+        }
     }
     if let Ok(s4) = settings.cast::<ICoreWebView2Settings4>() {
         let _ = unsafe { s4.SetIsPasswordAutosaveEnabled(false) };
@@ -272,8 +276,35 @@ pub fn apply_core_security_settings(
     Some(settings)
 }
 
+fn is_local_proxy_auth_challenge(
+    uri: &str,
+    challenge: &str,
+    proxy_port: u16,
+    expected_realm: &str,
+) -> bool {
+    if !expected_realm.is_empty() && challenge.contains(expected_realm) {
+        return true;
+    }
+    if proxy_port == 0 {
+        return false;
+    }
+    let trimmed = uri.trim();
+    if let Ok(parsed) = url::Url::parse(trimmed) {
+        let is_loopback = matches!(parsed.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"));
+        if is_loopback && parsed.port() == Some(proxy_port) {
+            return true;
+        }
+    }
+    // WebView2 may report bare "127.0.0.1:<port>" without a scheme for CONNECT proxy challenges.
+    let expected_hp = format!("127.0.0.1:{proxy_port}");
+    trimmed.eq_ignore_ascii_case(&expected_hp)
+        || trimmed.eq_ignore_ascii_case(&format!("http://{expected_hp}"))
+        || trimmed.eq_ignore_ascii_case(&format!("http://{expected_hp}/"))
+}
+
 pub fn install_proxy_basic_auth_listener(
     wv: &WebView,
+    proxy_port: u16,
     expected_realm: String,
     username: String,
     password: String,
@@ -294,13 +325,21 @@ pub fn install_proxy_basic_auth_listener(
         let Some(args) = args else {
             return Ok(());
         };
+        let mut uri_ptr = PWSTR::null();
+        let uri = if unsafe { args.Uri(&mut uri_ptr) }.is_ok() && !uri_ptr.is_null() {
+            webview2_com::take_pwstr(uri_ptr)
+        } else {
+            String::new()
+        };
         let mut challenge_ptr = PWSTR::null();
-        if unsafe { args.Challenge(&mut challenge_ptr) }.is_err() || challenge_ptr.is_null() {
-            return Ok(());
-        }
-        let challenge = webview2_com::take_pwstr(challenge_ptr);
-        // Only answer challenges carrying our unguessable per-session localhost proxy realm.
-        if challenge.contains(&expected_realm) {
+        let challenge =
+            if unsafe { args.Challenge(&mut challenge_ptr) }.is_ok() && !challenge_ptr.is_null() {
+                webview2_com::take_pwstr(challenge_ptr)
+            } else {
+                String::new()
+            };
+        // Only answer challenges for our exact ephemeral localhost proxy port or per-session realm.
+        if is_local_proxy_auth_challenge(&uri, &challenge, proxy_port, &expected_realm) {
             if let Ok(resp) = unsafe { args.Response() } {
                 let _ = unsafe { resp.SetUserName(&HSTRING::from(username.as_str())) };
                 let _ = unsafe { resp.SetPassword(&HSTRING::from(password.as_str())) };
@@ -5808,6 +5847,7 @@ mod tests {
         assert!(BROWSER_ARGS.contains("--disable-blink-features=AutomationControlled"));
         assert!(!BROWSER_ARGS.contains("msSmartScreenProtection"));
         assert!(!BROWSER_ARGS.contains("--disable-client-side-phishing-detection"));
+        assert!(!BROWSER_ARGS.contains("--disable-background-networking"));
         assert!(!BROWSER_ARGS.contains("LocalNetworkAccessChecks"));
         assert!(!BROWSER_ARGS.contains("PrivateNetworkAccessRespectPreflightResults"));
         assert!(!BROWSER_ARGS.contains("BlockInsecurePrivateNetworkRequests"));
@@ -5818,10 +5858,43 @@ mod tests {
         assert!(!direct.contains("--force-webrtc-ip-handling-policy=disable_non_proxied_udp"));
         assert!(!direct.contains("msSmartScreenProtection"));
         assert!(!direct.contains("--disable-client-side-phishing-detection"));
+        assert!(!direct.contains("--disable-background-networking"));
 
         let opt_out = build_browser_args_full(None, None, None, None, false);
         assert!(opt_out.contains("msSmartScreenProtection"));
         assert!(opt_out.contains("--disable-client-side-phishing-detection"));
+        assert!(opt_out.contains("--disable-background-networking"));
+
+        assert!(is_local_proxy_auth_challenge(
+            "http://127.0.0.1:55331/",
+            "Basic",
+            55331,
+            "TPT-Local-Proxy-abc"
+        ));
+        assert!(is_local_proxy_auth_challenge(
+            "127.0.0.1:55331",
+            "",
+            55331,
+            "TPT-Local-Proxy-abc"
+        ));
+        assert!(is_local_proxy_auth_challenge(
+            "https://example.com/",
+            "Basic realm=\"TPT-Local-Proxy-abc\"",
+            55331,
+            "TPT-Local-Proxy-abc"
+        ));
+        assert!(!is_local_proxy_auth_challenge(
+            "https://evil.example/",
+            "Basic realm=\"Spoof\"",
+            55331,
+            "TPT-Local-Proxy-abc"
+        ));
+        assert!(!is_local_proxy_auth_challenge(
+            "http://127.0.0.1:9999/",
+            "Basic",
+            55331,
+            "TPT-Local-Proxy-abc"
+        ));
 
         let full = build_browser_args_full(
             None,
