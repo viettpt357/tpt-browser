@@ -1231,16 +1231,6 @@ impl Default for BrowserState {
     }
 }
 
-fn csv_neutralize_formula(raw: &str) -> String {
-    if raw.starts_with(['=', '+', '-', '@', '\t', '\r', '\n'])
-        || raw.trim_start().starts_with(['=', '+', '-', '@'])
-    {
-        format!("'{raw}")
-    } else {
-        raw.to_string()
-    }
-}
-
 impl BrowserState {
     pub fn normalize_homepage_url(raw: &str) -> Option<String> {
         let trimmed = raw.trim();
@@ -1534,13 +1524,13 @@ impl BrowserState {
                 continue;
             };
             let host = extract_host(&cred.origin).unwrap_or_else(|| cred.origin.clone());
-            out.push_str(&csv_escape_field(&csv_neutralize_formula(&host)));
+            out.push_str(&csv_escape_field(&host));
             out.push(',');
-            out.push_str(&csv_escape_field(&csv_neutralize_formula(&cred.origin)));
+            out.push_str(&csv_escape_field(&cred.origin));
             out.push(',');
-            out.push_str(&csv_escape_field(&csv_neutralize_formula(&cred.username)));
+            out.push_str(&csv_escape_field(&cred.username));
             out.push(',');
-            out.push_str(&csv_escape_field(&csv_neutralize_formula(&password)));
+            out.push_str(&csv_escape_field(&password));
             out.push_str("\r\n");
         }
         out
@@ -4750,18 +4740,33 @@ mod tests {
         let enc_empty = dpapi_encrypt(b"").unwrap();
         assert_eq!(dpapi_decrypt(&enc_empty).unwrap(), Vec::<u8>::new());
 
-        // CSV formula neutralization on all fields including password and leading-space formulas
+        // Credential CSV export/import must round-trip losslessly for values starting with = + - @ ' or whitespace
         let mut st = BrowserState::default();
-        st.upsert_credential(None, "https://example.com", "=HYPERLINK(\"x\")", "=cmd|'/C calc'!A0", 100)
-            .unwrap();
-        st.upsert_credential(None, "https://example.org", " =SUM(A1)", "\n+1+1", 101)
-            .unwrap();
+        let cases = [
+            ("https://eq.example", "=user", "=cmd|'/C calc'!A0"),
+            ("https://plus.example", "+admin", "+1+1=2"),
+            ("https://minus.example", "-dash", "-secret-pass"),
+            ("https://at.example", "@handle", "@p@ss!"),
+            ("https://quote.example", "'quoted", "'=literal"),
+            ("https://space.example", "=SUM(A1)", " =SUM(A1)"),
+            ("https://nl.example", "@user", "\n+1+1"),
+        ];
+        for (i, (url, user, pass)) in cases.iter().enumerate() {
+            st.upsert_credential(None, url, user, pass, 100 + i as u64)
+                .unwrap();
+        }
         let csv = st.export_credentials_csv();
-        assert!(csv.contains("'=HYPERLINK"));
-        assert!(csv.contains("'=cmd|'/C calc'!A0"));
-        assert!(csv.contains("'=SUM(A1)"));
-        assert!(csv.contains("'\n+1+1"));
-        assert_eq!(csv_neutralize_formula(" =SUM(A1)"), "' =SUM(A1)");
+        let mut imported = BrowserState::default();
+        assert_eq!(imported.import_credentials_csv(&csv, 200), cases.len());
+        for (url, user, pass) in cases {
+            let cred = imported
+                .credentials
+                .iter()
+                .find(|c| c.origin == url)
+                .expect("credential round-tripped");
+            assert_eq!(cred.username, user);
+            assert_eq!(imported.decrypt_credential(cred.id).unwrap(), pass);
+        }
 
         // HTML entity single-pass decoding prevents double-unescaping, and export drops unsafe URLs
         assert_eq!(decode_html_entities("&amp;lt;script&amp;gt;&#x27;"), "&lt;script&gt;'");
