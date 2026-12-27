@@ -475,6 +475,9 @@ pub enum IpcCommand {
     SetBlockLocalNetwork {
         enabled: bool,
     },
+    SetSmartscreenProtection {
+        enabled: bool,
+    },
     SetVpnSyncTimezone {
         enabled: bool,
     },
@@ -738,6 +741,7 @@ pub fn is_ipc_command_allowed(
                 | IpcCommand::SetStripTrackingParams { .. }
                 | IpcCommand::SetHttpsOnlyMode { .. }
                 | IpcCommand::SetBlockLocalNetwork { .. }
+                | IpcCommand::SetSmartscreenProtection { .. }
                 | IpcCommand::SetVpnSyncTimezone { .. }
                 | IpcCommand::SetFingerprintProtection { .. }
                 | IpcCommand::SetTheme { .. }
@@ -1874,6 +1878,7 @@ mod tests {
             r#"{"kind":"export_passwords_csv"}"#,
             r#"{"kind":"set_https_only_mode","enabled":true}"#,
             r#"{"kind":"set_block_local_network","enabled":false}"#,
+            r#"{"kind":"set_smartscreen_protection","enabled":false}"#,
             r#"{"kind":"set_vpn_sync_timezone","enabled":true}"#,
         ] {
             let cmd = parse_ipc_command(raw).unwrap();
@@ -2092,6 +2097,21 @@ mod tests {
                 host: "coding.uet.edu.vn".to_string(),
             }
         ));
+        let select_region =
+            parse_ipc_command(r#"{"kind":"select_vpn_region","country":"SG"}"#)
+                .expect("parse select_vpn_region");
+        assert_eq!(
+            select_region,
+            IpcCommand::SelectVpnRegion {
+                country: "SG".to_string(),
+            }
+        );
+        assert!(is_popup_ipc_command_allowed(&select_region));
+        assert!(!is_ipc_command_allowed(&select_region, Some(1), false));
+        assert!(is_ipc_command_allowed(&select_region, Some(1), true));
+        assert!(is_internal_tab_url_allowed_for_command(&select_region, SETTINGS_URL));
+        assert!(!is_internal_tab_url_allowed_for_command(&select_region, NEWTAB_URL));
+        assert!(!is_extension_popup_ipc_command_allowed(&select_region));
         // Both internal-tab IPC gates must permit OpenBackgroundTab and CopyText on eligible pages
         let bg_cmd = IpcCommand::OpenBackgroundTab {
             url: "https://example.com/".to_string(),

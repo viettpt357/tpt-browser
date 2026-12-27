@@ -100,7 +100,7 @@ pub fn reparent_webview(wv: &WebView, parent_hwnd: isize) -> bool {
     true
 }
 
-pub const BROWSER_ARGS: &str = "--lang=en-US --disable-features=msWebOOUI,msSmartScreenProtection,SpareRendererForSitePerProcess,Prerender2,OptimizationHints,Translate,AutofillServerCommunication,MediaRouter,DialMediaRouteProvider,InterestCohortFeature,PrivacySandboxSettings4,OptimizationTargetPrediction,SubresourceFilter,AttributionReportingCrossAppWeb,ConversionMeasurement,BrowsingTopics,BrowsingTopicsXHR,BrowsingTopicsDocumentAPI,InterestGroupStorage,AdInterestGroupAPI,Fledge,PrivateAggregationApi,SharedStorageAPI,PrivacySandboxAdsAPIsOverride,PrivacySandboxAdsAPIs,UiaProvider,LocalNetworkAccessChecks,PrivateNetworkAccessRespectPreflightResults,BlockInsecurePrivateNetworkRequests --disable-blink-features=AutomationControlled --enable-features=ThirdPartyStoragePartitioning,PartitionedCookies,SplitCacheByNetworkIsolationKey --renderer-process-limit=16 --disable-default-apps --disable-background-networking --disable-component-update --disable-domain-reliability --disable-breakpad --disable-sync --disable-client-side-phishing-detection --no-pings --disk-cache-size=134217728 --enable-gpu-rasterization --enable-zero-copy --disable-background-timer-throttling";
+pub const BROWSER_ARGS: &str = "--lang=en-US --disable-features=msWebOOUI,SpareRendererForSitePerProcess,Prerender2,OptimizationHints,Translate,AutofillServerCommunication,MediaRouter,DialMediaRouteProvider,InterestCohortFeature,PrivacySandboxSettings4,OptimizationTargetPrediction,SubresourceFilter,AttributionReportingCrossAppWeb,ConversionMeasurement,BrowsingTopics,BrowsingTopicsXHR,BrowsingTopicsDocumentAPI,InterestGroupStorage,AdInterestGroupAPI,Fledge,PrivateAggregationApi,SharedStorageAPI,PrivacySandboxAdsAPIsOverride,PrivacySandboxAdsAPIs,UiaProvider,LocalNetworkAccessChecks,PrivateNetworkAccessRespectPreflightResults,BlockInsecurePrivateNetworkRequests --disable-blink-features=AutomationControlled --enable-features=ThirdPartyStoragePartitioning,PartitionedCookies,SplitCacheByNetworkIsolationKey --renderer-process-limit=16 --disable-default-apps --disable-background-networking --disable-component-update --disable-domain-reliability --disable-breakpad --disable-sync --no-pings --disk-cache-size=134217728 --enable-gpu-rasterization --enable-zero-copy --disable-background-timer-throttling";
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct NativeProfileOverrides<'a> {
@@ -127,8 +127,17 @@ pub fn build_browser_args_full(
     proxy_server: Option<&str>,
     proxy_bypass_list: Option<&str>,
     doh_template: Option<&str>,
+    smartscreen_protection: bool,
 ) -> String {
     let mut args = BROWSER_ARGS.to_string();
+    if !smartscreen_protection {
+        args = args.replacen(
+            "--disable-features=",
+            "--disable-features=msSmartScreenProtection,",
+            1,
+        );
+        args.push_str(" --disable-client-side-phishing-detection");
+    }
     if let Some(lang) = locale
         .and_then(sanitize_browser_arg_value)
         .filter(|l| !l.eq_ignore_ascii_case("en-US"))
@@ -231,6 +240,7 @@ pub fn apply_core_security_settings(
     core: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2,
     zoom_enabled: bool,
     is_web_content: bool,
+    reputation_checking: bool,
 ) -> Option<webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Settings> {
     use webview2_com::Microsoft::Web::WebView2::Win32::{
         ICoreWebView2Settings4, ICoreWebView2Settings5, ICoreWebView2Settings6,
@@ -249,7 +259,7 @@ pub fn apply_core_security_settings(
         let _ = unsafe { s6.SetIsSwipeNavigationEnabled(is_web_content) };
     }
     if let Ok(s8) = settings.cast::<ICoreWebView2Settings8>() {
-        let _ = unsafe { s8.SetIsReputationCheckingRequired(false) };
+        let _ = unsafe { s8.SetIsReputationCheckingRequired(is_web_content && reputation_checking) };
     }
     if let Ok(s4) = settings.cast::<ICoreWebView2Settings4>() {
         let _ = unsafe { s4.SetIsPasswordAutosaveEnabled(false) };
@@ -261,11 +271,25 @@ pub fn apply_core_security_settings(
     Some(settings)
 }
 
+pub fn apply_reputation_checking_to_webview(wv: &WebView, enabled: bool) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Settings8;
+    use windows_core::Interface;
+    use wry::WebViewExtWindows;
+
+    if let Ok(core) = unsafe { wv.controller().CoreWebView2() } {
+        if let Ok(settings) = unsafe { core.Settings() } {
+            if let Ok(s8) = settings.cast::<ICoreWebView2Settings8>() {
+                let _ = unsafe { s8.SetIsReputationCheckingRequired(enabled) };
+            }
+        }
+    }
+}
+
 pub fn harden_chrome_webview(wv: &WebView) {
     use wry::WebViewExtWindows;
 
     if let Ok(core) = unsafe { wv.controller().CoreWebView2() } {
-        if let Some(settings) = apply_core_security_settings(&core, false, false) {
+        if let Some(settings) = apply_core_security_settings(&core, false, false, false) {
             let _ = unsafe { settings.SetAreDefaultContextMenusEnabled(false) };
             let _ = unsafe { settings.SetAreDevToolsEnabled(false) };
         }
@@ -276,7 +300,7 @@ pub fn harden_internal_webview(wv: &WebView) {
     use wry::WebViewExtWindows;
 
     if let Ok(core) = unsafe { wv.controller().CoreWebView2() } {
-        if let Some(settings) = apply_core_security_settings(&core, true, false) {
+        if let Some(settings) = apply_core_security_settings(&core, true, false, false) {
             let _ = unsafe { settings.SetAreDevToolsEnabled(false) };
         }
     }
@@ -1528,6 +1552,7 @@ fn apply_content_settings_and_navigate(
     core: webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2,
     target_url: String,
     alive: Arc<AtomicBool>,
+    reputation_checking: bool,
 ) {
     use windows_core::HSTRING;
 
@@ -1535,7 +1560,7 @@ fn apply_content_settings_and_navigate(
         return;
     }
     // Keep WebView2's native engine User-Agent so pages and Workers read identical values.
-    let _ = apply_core_security_settings(&core, true, true);
+    let _ = apply_core_security_settings(&core, true, true, reputation_checking);
     let _ = unsafe { core.Navigate(&HSTRING::from(target_url.as_str())) };
 }
 
@@ -1669,6 +1694,7 @@ pub fn configure_webview_and_navigate(
     alive: Arc<AtomicBool>,
     fp_mode: FingerprintProtection,
     session_seed: u64,
+    reputation_checking: bool,
 ) {
     use wry::WebViewExtWindows;
 
@@ -1682,7 +1708,7 @@ pub fn configure_webview_and_navigate(
         apply_native_profile_cdp_overrides(&core, &overrides);
     }
 
-    apply_content_settings_and_navigate(core, target_url, alive);
+    apply_content_settings_and_navigate(core, target_url, alive, reputation_checking);
 }
 
 /// Read the active shield exception set from incognito overrides or persistent browser state.
@@ -5700,16 +5726,25 @@ mod tests {
         assert!(BROWSER_ARGS.contains("ThirdPartyStoragePartitioning"));
         assert!(BROWSER_ARGS.contains("PartitionedCookies"));
         assert!(BROWSER_ARGS.contains("--disable-blink-features=AutomationControlled"));
+        assert!(!BROWSER_ARGS.contains("msSmartScreenProtection"));
+        assert!(!BROWSER_ARGS.contains("--disable-client-side-phishing-detection"));
 
-        let direct = build_browser_args_full(None, None, None, None);
+        let direct = build_browser_args_full(None, None, None, None, true);
         assert!(!direct.contains("--disable-quic"));
         assert!(!direct.contains("--force-webrtc-ip-handling-policy=disable_non_proxied_udp"));
+        assert!(!direct.contains("msSmartScreenProtection"));
+        assert!(!direct.contains("--disable-client-side-phishing-detection"));
+
+        let opt_out = build_browser_args_full(None, None, None, None, false);
+        assert!(opt_out.contains("msSmartScreenProtection"));
+        assert!(opt_out.contains("--disable-client-side-phishing-detection"));
 
         let full = build_browser_args_full(
             None,
             Some("http://127.0.0.1:41234"),
             Some("localhost;127.0.0.1"),
             Some("https://cloudflare-dns.com/dns-query"),
+            true,
         );
         assert!(full.contains("--disable-quic"));
         assert!(full.contains("--force-webrtc-ip-handling-policy=disable_non_proxied_udp"));
@@ -5723,6 +5758,7 @@ mod tests {
             Some("http://127.0.0.1:41234 --remote-debugging-port=9222"),
             Some("localhost\" --no-sandbox"),
             Some("https://x/dns-query --no-sandbox"),
+            true,
         );
         assert!(!injected.contains("--no-sandbox"));
         assert!(!injected.contains("--remote-debugging-port"));
@@ -5734,6 +5770,7 @@ mod tests {
             Some("--evil-flag"),
             None,
             Some("http://insecure.example/dns-query"),
+            true,
         );
         assert!(!bad_scheme_doh.contains("--proxy-server="));
         assert!(!bad_scheme_doh.contains("--dns-over-https-templates="));

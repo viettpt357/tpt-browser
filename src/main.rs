@@ -85,7 +85,7 @@ use webview_hooks::{
     capture_webview_screenshot, cleanup_window_download_ops, clear_webview_browsing_data,
     complete_pending_download_prompt, complete_pending_new_window_request,
     complete_pending_page_context_menu, complete_pending_permission_request,
-    configure_webview_and_navigate, copy_webview_image_at_point, delete_all_webview_cookies,
+    apply_reputation_checking_to_webview, configure_webview_and_navigate, copy_webview_image_at_point, delete_all_webview_cookies,
     delete_webview_cookie, delete_webview_cookies_for_domain, fetch_tab_memory_usage,
     fetch_webview_cookies, fetch_webview_extensions, fetch_webview_profile_permissions,
     harden_chrome_webview, harden_internal_webview, install_audio_listener,
@@ -872,6 +872,7 @@ struct BrowserController {
     devtools_watch_ticks: Cell<u32>,
     devtools_watcher_active: Arc<AtomicBool>,
     incognito_vpn: Option<Arc<RwLock<VpnConfig>>>,
+    incognito_vpn_sync_timezone: Option<Arc<AtomicBool>>,
     is_default_browser: bool,
     dismissed_download_id: Option<u64>,
     session_download_ids: HashSet<u64>,
@@ -1324,6 +1325,15 @@ impl BrowserController {
         }
 
         let initial_is_maximized = window.is_maximized();
+        let incognito_vpn_sync_timezone = if is_incognito {
+            let init_tz = state
+                .read()
+                .map(|s| s.vpn_sync_timezone)
+                .unwrap_or(true);
+            Some(Arc::new(AtomicBool::new(init_tz)))
+        } else {
+            None
+        };
         let mut controller = Self {
             window,
             proxy,
@@ -1385,6 +1395,7 @@ impl BrowserController {
             devtools_watch_ticks: Cell::new(0),
             devtools_watcher_active: Arc::new(AtomicBool::new(false)),
             incognito_vpn,
+            incognito_vpn_sync_timezone,
             is_default_browser: is_default_browser(),
             dismissed_download_id: None,
             session_download_ids: HashSet::new(),
@@ -2161,12 +2172,18 @@ impl BrowserController {
             if !is_internal_tab {
                 let target_url_for_dark = tab_info.url.clone();
                 if !is_managed_popup_tab {
+                    let reputation_checking = self
+                        .state
+                        .read()
+                        .map(|s| s.smartscreen_protection)
+                        .unwrap_or(true);
                     configure_webview_and_navigate(
                         &wv,
                         tab_info.url,
                         Arc::clone(&alive),
                         fp_mode,
                         tab_seed,
+                        reputation_checking,
                     );
                 }
                 if self.is_force_dark_enabled_for_url(&target_url_for_dark) {
@@ -6094,7 +6111,7 @@ impl BrowserController {
             }
             IpcCommand::SetVpnProtocolPort { protocol, port } => {
                 self.apply_vpn_mutation(|vpn| {
-                    let next_proto = Some(protocol);
+                    let next_proto = (protocol != VpnProtocol::Auto).then_some(protocol);
                     let next_port = port.filter(|&p| p > 0);
                     if vpn.protocol_override == next_proto && vpn.port_override == next_port {
                         return false;
@@ -6114,17 +6131,19 @@ impl BrowserController {
                         true
                     });
                 }
-                if let Some(proxy) = &self.vpn_proxy {
-                    spawn_vpn_bg_op(
-                        "tpt-vpn-optimize",
-                        proxy,
-                        &self.shield,
-                        &self.proxy,
-                        self.window.id(),
-                        self.vpn_scope_id,
-                        &self.vpn_sync,
-                        |p| p.optimize_route(),
-                    );
+                if auto_optimize != Some(false) {
+                    if let Some(proxy) = &self.vpn_proxy {
+                        spawn_vpn_bg_op(
+                            "tpt-vpn-optimize",
+                            proxy,
+                            &self.shield,
+                            &self.proxy,
+                            self.window.id(),
+                            self.vpn_scope_id,
+                            &self.vpn_sync,
+                            |p| p.optimize_route(),
+                        );
+                    }
                 }
             }
             IpcCommand::DiscoverVpnServers => {
@@ -6189,18 +6208,10 @@ impl BrowserController {
                     parse_and_report_vpn_server_import(&raw, self.vpn_proxy.as_deref())
                 {
                     if let Some(proxy) = &self.vpn_proxy {
-                        if self.is_incognito {
-                            if let Some(lock) = &self.incognito_vpn {
-                                if let Ok(mut vpn) = lock.write() {
-                                    merge_imported_vpn_passwords(&mut vpn, &parsed);
-                                }
-                            }
-                        } else if let Ok(mut st) = self.state.write() {
-                            merge_imported_vpn_passwords(&mut st.vpn, &parsed);
-                        }
-                        if let Ok(mut mirror) = self.vpn_sync.authoritative_mirror.lock() {
-                            merge_imported_vpn_passwords(&mut mirror, &parsed);
-                        }
+                        let is_incog = self.is_incognito;
+                        let incog_vpn = self.incognito_vpn.clone();
+                        let state = Arc::clone(&self.state);
+                        let auth_mirror = Arc::clone(&self.vpn_sync.authoritative_mirror);
                         spawn_vpn_bg_op(
                             "tpt-vpn-import",
                             proxy,
@@ -6209,8 +6220,22 @@ impl BrowserController {
                             self.window.id(),
                             self.vpn_scope_id,
                             &self.vpn_sync,
-                            move |p| {
-                                if let Err(err) = p.import_servers(&raw) {
+                            move |p| match p.import_servers(&raw) {
+                                Ok(_) => {
+                                    if is_incog {
+                                        if let Some(lock) = &incog_vpn {
+                                            if let Ok(mut vpn) = lock.write() {
+                                                merge_imported_vpn_passwords(&mut vpn, &parsed);
+                                            }
+                                        }
+                                    } else if let Ok(mut st) = state.write() {
+                                        merge_imported_vpn_passwords(&mut st.vpn, &parsed);
+                                    }
+                                    if let Ok(mut mirror) = auth_mirror.lock() {
+                                        merge_imported_vpn_passwords(&mut mirror, &parsed);
+                                    }
+                                }
+                                Err(err) => {
                                     let msg = format!("Server import failed: {err}");
                                     eprintln!("tpt-browser: {msg}");
                                     p.set_last_error(Some(msg));
@@ -6313,14 +6338,39 @@ impl BrowserController {
                 self.sync_all_webviews_local_network();
                 self.sync_ui();
             }
-            IpcCommand::SetVpnSyncTimezone { enabled } => {
+            IpcCommand::SetSmartscreenProtection { enabled } => {
                 self.mutate_persistent_state(true, |st| {
-                    if st.vpn_sync_timezone == enabled {
+                    if st.smartscreen_protection == enabled {
                         return false;
                     }
-                    st.vpn_sync_timezone = enabled;
+                    st.smartscreen_protection = enabled;
                     true
                 });
+                for (tab_id, tab_wv) in &self.content_webviews {
+                    let is_internal = self
+                        .tabs
+                        .tabs()
+                        .iter()
+                        .find(|t| t.id == *tab_id)
+                        .is_some_and(|t| is_internal_url(&t.url));
+                    if !is_internal {
+                        apply_reputation_checking_to_webview(&tab_wv.webview, enabled);
+                    }
+                }
+                self.sync_ui();
+            }
+            IpcCommand::SetVpnSyncTimezone { enabled } => {
+                if let Some(ref flag) = self.incognito_vpn_sync_timezone {
+                    flag.store(enabled, Ordering::Release);
+                } else {
+                    self.mutate_persistent_state(true, |st| {
+                        if st.vpn_sync_timezone == enabled {
+                            return false;
+                        }
+                        st.vpn_sync_timezone = enabled;
+                        true
+                    });
+                }
                 self.sync_all_webviews_timezone(true);
                 self.sync_ui();
             }
@@ -7278,11 +7328,14 @@ impl BrowserController {
     }
 
     fn active_vpn_timezone_override(&self) -> Option<&'static str> {
-        let sync_tz = self
-            .state
-            .read()
-            .map(|s| s.vpn_sync_timezone)
-            .unwrap_or(true);
+        let sync_tz = if let Some(ref flag) = self.incognito_vpn_sync_timezone {
+            flag.load(Ordering::Acquire)
+        } else {
+            self.state
+                .read()
+                .map(|s| s.vpn_sync_timezone)
+                .unwrap_or(true)
+        };
         if !sync_tz {
             return None;
         }
@@ -9376,6 +9429,7 @@ fn init_vpn_session_context(
     filters_dir: &Path,
     is_incognito: bool,
     preferred_language: Option<&str>,
+    smartscreen_protection: bool,
 ) -> VpnSessionContext {
     vpn_cfg.normalize();
     let (vpn_proxy, vpn_bind_error) = match VpnProxyServer::start(vpn_cfg.clone()) {
@@ -9400,6 +9454,7 @@ fn init_vpn_session_context(
         vpn_cfg
             .doh_provider
             .resolve_url(vpn_cfg.doh_custom_url.as_deref()),
+        smartscreen_protection,
     );
     let shield = Arc::new(ShieldEngine::new());
     shield.set_netshield_mode(vpn_cfg.netshield);
@@ -9468,10 +9523,10 @@ fn ensure_normal_vpn_ctx<'a>(
         NEXT_VPN_SCOPE_ID.fetch_add(1, Ordering::Relaxed)
     };
     let ctx = map.entry(profile_id.to_string()).or_insert_with(|| {
-        let (vpn_cfg, pref_lang) = state
+        let (vpn_cfg, pref_lang, smartscreen) = state
             .read()
-            .map(|s| (s.vpn.clone(), s.preferred_language.clone()))
-            .unwrap_or_default();
+            .map(|s| (s.vpn.clone(), s.preferred_language.clone(), s.smartscreen_protection))
+            .unwrap_or_else(|_| (VpnConfig::default(), None, true));
         newly_created_cfg = Some(vpn_cfg.clone());
         init_vpn_session_context(
             next_scope,
@@ -9480,6 +9535,7 @@ fn ensure_normal_vpn_ctx<'a>(
             filters_dir,
             false,
             pref_lang.as_deref(),
+            smartscreen,
         )
     });
     (ctx, newly_created_cfg)
@@ -9930,6 +9986,7 @@ fn main() {
     }
     let startup_vpn_cfg = loaded_state.vpn.clone();
     let startup_pref_lang = loaded_state.preferred_language.clone();
+    let startup_smartscreen = loaded_state.smartscreen_protection;
     let shared_state = Arc::new(RwLock::new(loaded_state));
     let profile_states: Rc<RefCell<HashMap<String, Arc<RwLock<BrowserState>>>>> =
         Rc::new(RefCell::new(HashMap::new()));
@@ -9949,6 +10006,7 @@ fn main() {
                 &filters_dir,
                 false,
                 startup_pref_lang.as_deref(),
+                startup_smartscreen,
             ),
         );
     }
@@ -9965,6 +10023,7 @@ fn main() {
             &filters_dir,
             true,
             startup_pref_lang.as_deref(),
+            startup_smartscreen,
         );
         &first_ctx_owned
     } else {
@@ -10198,6 +10257,13 @@ fn main() {
                 is_last_profile,
                 is_last_normal,
             );
+            let scope_id = ctrl.vpn_scope_id;
+            let still_has_scope = controllers.values().any(|other| other.vpn_scope_id == scope_id);
+            if !still_has_scope {
+                if let Some(ref p) = ctrl.vpn_proxy {
+                    p.shutdown();
+                }
+            }
         }
         if !canceled_ids.is_empty() {
             for other in controllers.values_mut() {
@@ -10522,10 +10588,10 @@ fn main() {
                         .get(&pid)
                         .cloned()
                         .unwrap_or_else(|| Arc::clone(&shared_state));
-                    let (incog_vpn_cfg, incog_pref_lang) = p_state
+                    let (incog_vpn_cfg, incog_pref_lang, incog_smartscreen) = p_state
                         .read()
-                        .map(|s| (s.vpn.clone(), s.preferred_language.clone()))
-                        .unwrap_or_default();
+                        .map(|s| (s.vpn.clone(), s.preferred_language.clone(), s.smartscreen_protection))
+                        .unwrap_or_else(|_| (VpnConfig::default(), None, true));
                     let incog_ctx = init_vpn_session_context(
                         NEXT_VPN_SCOPE_ID.fetch_add(1, Ordering::Relaxed),
                         incog_vpn_cfg.clone(),
@@ -10533,6 +10599,7 @@ fn main() {
                         &filters_dir,
                         true,
                         incog_pref_lang.as_deref(),
+                        incog_smartscreen,
                     );
                     if let Ok((id, ctrl)) = create_browser_controller(
                         event_loop_target,
@@ -10723,10 +10790,10 @@ fn main() {
                         {
                             (ctx, session, None)
                         } else {
-                            let (cfg, pref_lang) = p_state
+                            let (cfg, pref_lang, smartscreen) = p_state
                                 .read()
-                                .map(|s| (s.vpn.clone(), s.preferred_language.clone()))
-                                .unwrap_or_default();
+                                .map(|s| (s.vpn.clone(), s.preferred_language.clone(), s.smartscreen_protection))
+                                .unwrap_or_else(|_| (VpnConfig::default(), None, true));
                             let ctx = init_vpn_session_context(
                                 NEXT_VPN_SCOPE_ID.fetch_add(1, Ordering::Relaxed),
                                 cfg.clone(),
@@ -10734,6 +10801,7 @@ fn main() {
                                 &filters_dir,
                                 true,
                                 pref_lang.as_deref(),
+                                smartscreen,
                             );
                             (ctx, None, Some(cfg))
                         };
@@ -11583,7 +11651,7 @@ mod tests {
         assert!(!BROWSER_ARGS.contains("--disable-gpu"));
 
         let custom_args =
-            webview_hooks::build_browser_args_full(Some("vi-VN"), Some("http://127.0.0.1:8080"), None, None);
+            webview_hooks::build_browser_args_full(Some("vi-VN"), Some("http://127.0.0.1:8080"), None, None, true);
         assert!(custom_args.contains("--lang=vi-VN"));
         assert!(!custom_args.contains("--lang=en-US"));
         assert!(custom_args.contains("--proxy-server=http://127.0.0.1:8080"));
@@ -11593,6 +11661,7 @@ mod tests {
             Some("http://127.0.0.1:41234"),
             Some("localhost;127.0.0.1"),
             Some("https://cloudflare-dns.com/dns-query"),
+            true,
         );
         assert!(full_args.contains("--proxy-server=http://127.0.0.1:41234"));
         assert!(full_args.contains("--proxy-bypass-list=localhost;127.0.0.1"));

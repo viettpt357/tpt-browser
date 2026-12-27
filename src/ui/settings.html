@@ -1405,6 +1405,18 @@
               </div>
               <div class="setting-row">
                 <div class="setting-info">
+                  <div class="setting-name">SmartScreen &amp; phishing protection</div>
+                  <div class="setting-desc">Check visited sites and downloads for phishing and malware with Microsoft SmartScreen (restart for full effect).</div>
+                </div>
+                <div class="setting-actions">
+                  <label class="switch">
+                    <input type="checkbox" role="switch" id="smartscreen-toggle" aria-label="SmartScreen and phishing protection" />
+                    <span class="switch-track"></span>
+                  </label>
+                </div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info">
                   <div class="setting-name">Clear cookies on exit</div>
                   <div class="setting-desc">Automatically remove stored site cookies when closing the browser.</div>
                 </div>
@@ -2026,6 +2038,9 @@
   });
   document.getElementById('block-local-net-toggle').addEventListener('change', (e) => {
     postIpc({ kind: 'set_block_local_network', enabled: Boolean(e.target.checked) });
+  });
+  document.getElementById('smartscreen-toggle').addEventListener('change', (e) => {
+    postIpc({ kind: 'set_smartscreen_protection', enabled: Boolean(e.target.checked) });
   });
   document.getElementById('vpn-sync-tz-toggle').addEventListener('change', (e) => {
     postIpc({ kind: 'set_vpn_sync_timezone', enabled: Boolean(e.target.checked) });
@@ -2843,6 +2858,11 @@
       blockLocalToggle.checked = state.block_local_network !== false;
       blockLocalToggle.disabled = isIncog;
     }
+    const smartscreenToggle = document.getElementById('smartscreen-toggle');
+    if (smartscreenToggle) {
+      smartscreenToggle.checked = state.smartscreen_protection !== false;
+      smartscreenToggle.disabled = isIncog;
+    }
     const vpnTzToggle = document.getElementById('vpn-sync-tz-toggle');
     if (vpnTzToggle) {
       vpnTzToggle.checked = state.vpn_sync_timezone !== false;
@@ -3499,18 +3519,25 @@
     }
     if (vpnBadge) {
       const hasErr = Boolean(vpn.enabled && vpn.last_error);
-      const isDirect = Boolean(vpn.fallback_active || vpn.active_server_id === 'direct-doh');
+      const isDirect = Boolean(
+        vpn.fallback_active
+        || vpn.active_server_id === 'direct-doh'
+        || vpn.protocol_override === 'direct_doh'
+      );
       const isFallbackErr = hasErr && Boolean(vpn.fallback_active);
+      const isKillSwitchBlocked = Boolean(hasErr && vpn.kill_switch && !vpn.fallback_active && (vpn.blocked_conns || 0) > 0);
       const hasLat = typeof vpn.latency_ms === 'number' && Number.isFinite(vpn.latency_ms);
       vpnBadge.textContent = isFallbackErr
         ? 'Fallback (DoH)'
-        : (hasErr
+        : (isKillSwitchBlocked
           ? 'Blocked'
-          : (vpn.enabled
-            ? (isDirect
-              ? (hasLat ? `Protected (DoH) · ${vpn.latency_ms} ms` : 'Protected (DoH)')
-              : (hasLat ? `Protected · ${vpn.latency_ms} ms` : 'Protected'))
-            : 'Disconnected'));
+          : (hasErr
+            ? 'Warning'
+            : (vpn.enabled
+              ? (isDirect
+                ? (hasLat ? `DNS Protected (DoH) · ${vpn.latency_ms} ms` : 'DNS Protected (DoH)')
+                : (hasLat ? `Protected · ${vpn.latency_ms} ms` : 'Protected'))
+              : 'Disconnected')));
       vpnBadge.classList.toggle('ok', Boolean(vpn.enabled && !hasErr));
       vpnBadge.classList.toggle('doh', Boolean(vpn.enabled && (isFallbackErr || (!hasErr && isDirect))));
       vpnBadge.classList.toggle('error', Boolean(hasErr && !isFallbackErr));
@@ -3522,10 +3549,13 @@
         if (b >= 1024) return `${(b / 1024).toFixed(1)} KB`;
         return `${b} B`;
       };
+      const isKillSwitchBlocked = Boolean(vpn.enabled && vpn.last_error && vpn.kill_switch && !vpn.fallback_active && (vpn.blocked_conns || 0) > 0);
       if (vpn.enabled && vpn.last_error && vpn.fallback_active) {
         vpnDesc.textContent = `Fell back to Direct DoH: ${vpn.last_error}`;
-      } else if (vpn.enabled && vpn.last_error) {
+      } else if (isKillSwitchBlocked) {
         vpnDesc.textContent = `Kill Switch blocked ${vpn.blocked_conns || 0} connection(s): ${vpn.last_error}`;
+      } else if (vpn.enabled && vpn.last_error) {
+        vpnDesc.textContent = `VPN warning: ${vpn.last_error}`;
       } else if (vpn.last_error) {
         vpnDesc.textContent = `Last error: ${vpn.last_error} · Traffic: ↑ ${fmt(vpn.tx_bytes)} / ↓ ${fmt(vpn.rx_bytes)} · WebRTC non-proxied UDP disabled.`;
       } else {
@@ -3537,6 +3567,7 @@
       'vpn-enabled-toggle',
       'btn-vpn-quick-connect',
       'vpn-kill-switch-toggle',
+      'vpn-sync-tz-toggle',
       'vpn-netshield-select',
       'vpn-multihop-toggle',
       'vpn-entry-server-select',
@@ -3573,8 +3604,7 @@
       syncBtn.dataset.syncing = '';
       syncBtn.textContent = 'Sync Multi-Region';
     }
-    const onlineServers = servers.filter((s) => getMetric(s, 'reachable') !== false || s.id === vpn.active_server_id);
-    const filteredServers = onlineServers;
+    const filteredServers = servers.filter((s) => !String(s.id || '').startsWith('pub-') || getMetric(s, 'reachable') !== false || s.id === vpn.active_server_id);
     const srvSig = `${isIncog ? 1 : 0}|${vpn.active_server_id || ''}|${JSON.stringify(filteredServers)}|${JSON.stringify(vpn.server_metrics || {})}`;
     if (srvListEl && settingsListSigs.vpnServers !== srvSig) {
       settingsListSigs.vpnServers = srvSig;

@@ -1143,6 +1143,8 @@ pub struct BrowserState {
     #[serde(default = "default_true")]
     pub block_local_network: bool,
     #[serde(default = "default_true")]
+    pub smartscreen_protection: bool,
+    #[serde(default = "default_true")]
     pub vpn_sync_timezone: bool,
     #[serde(default)]
     pub homepage_url: Option<String>,
@@ -1213,6 +1215,7 @@ impl Default for BrowserState {
             force_dark_mode: false,
             https_only_mode: false,
             block_local_network: true,
+            smartscreen_protection: true,
             vpn_sync_timezone: true,
             homepage_url: None,
             offer_save_passwords: true,
@@ -1320,6 +1323,7 @@ impl BrowserState {
         self.strip_tracking_params = defaults.strip_tracking_params;
         self.https_only_mode = defaults.https_only_mode;
         self.block_local_network = defaults.block_local_network;
+        self.smartscreen_protection = defaults.smartscreen_protection;
         self.vpn_sync_timezone = defaults.vpn_sync_timezone;
         self.send_dnt = defaults.send_dnt;
         self.yt_nonstop_enabled = defaults.yt_nonstop_enabled;
