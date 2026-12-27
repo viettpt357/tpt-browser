@@ -1860,6 +1860,7 @@ struct VpnRuntime {
     last_notify_ms: AtomicU64,
     startup_opt_gate: (Mutex<bool>, Condvar),
     config_epoch: AtomicU64,
+    tunnel_epoch: AtomicU64,
     proxy_username: String,
     proxy_password: String,
     proxy_realm: String,
@@ -1977,6 +1978,7 @@ impl VpnRuntime {
             last_notify_ms: AtomicU64::new(0),
             startup_opt_gate: (Mutex::new(gate_ready), Condvar::new()),
             config_epoch: AtomicU64::new(0),
+            tunnel_epoch: AtomicU64::new(0),
             proxy_username,
             proxy_password,
             proxy_realm,
@@ -2579,15 +2581,25 @@ impl VpnProxyServer {
         let enabled = cfg.enabled;
         let next_active_id = cfg.active_server_id.clone();
         let updated_metrics = merge_metrics_with_config(&self.runtime, &cfg);
-        let active_changed = if let Ok(mut guard) = self.runtime.config.write() {
+        let (active_changed, route_changed) = if let Ok(mut guard) = self.runtime.config.write() {
             let changed = guard.active_server_id != next_active_id;
+            let route = guard.enabled != cfg.enabled
+                || changed
+                || guard.multihop_enabled != cfg.multihop_enabled
+                || guard.entry_server_id != cfg.entry_server_id
+                || guard.protocol_override != cfg.protocol_override
+                || guard.port_override != cfg.port_override
+                || (!guard.kill_switch && cfg.kill_switch);
             *guard = cfg;
             self.runtime.config_epoch.fetch_add(1, Ordering::Release);
-            changed
+            (changed, route)
         } else {
             self.runtime.config_epoch.fetch_add(1, Ordering::Release);
-            true
+            (true, true)
         };
+        if route_changed {
+            self.runtime.tunnel_epoch.fetch_add(1, Ordering::Release);
+        }
         if !enabled || active_changed {
             self.runtime.consecutive_failures.store(0, Ordering::Release);
             self.runtime.last_success_ms.store(0, Ordering::Release);
@@ -2913,6 +2925,7 @@ impl VpnProxyServer {
             cfg.enabled = true;
             cfg.normalize();
             self.runtime.config_epoch.fetch_add(1, Ordering::Release);
+            self.runtime.tunnel_epoch.fetch_add(1, Ordering::Release);
             best_id
         };
 
@@ -3136,6 +3149,7 @@ impl VpnProxyServer {
                     .set_error(Some("No reachable VPN server found".to_string()));
             }
             qc_epoch = Some(self.runtime.config_epoch.fetch_add(1, Ordering::Release) + 1);
+            self.runtime.tunnel_epoch.fetch_add(1, Ordering::Release);
         }
         optimize_route_internal_inner(&self.runtime, false, qc_epoch, false);
     }
@@ -4818,6 +4832,7 @@ fn optimize_route_internal_inner(
             }
             if config_mutated {
                 runtime.config_epoch.fetch_add(1, Ordering::Release);
+                runtime.tunnel_epoch.fetch_add(1, Ordering::Release);
             }
         }
 
@@ -5319,6 +5334,7 @@ fn connect_http_forwarding_with_failover(
                         wcfg.protocol_override = None;
                         wcfg.normalize();
                         runtime.config_epoch.fetch_add(1, Ordering::Release);
+                        runtime.tunnel_epoch.fetch_add(1, Ordering::Release);
                     }
                 }
                 runtime.notify_state_change(true);
@@ -5454,6 +5470,12 @@ fn handle_client(mut client: TcpStream, runtime: &Arc<VpnRuntime>) {
                     Ok(s) => {
                         runtime.record_upstream_success();
                         s
+                    }
+                    Err(msg) if is_destination_connect_error(&msg) => {
+                        let _ = client.write_all(
+                            b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        );
+                        return;
                     }
                     Err(msg) if should_hard_block_kill_switch(&cfg, runtime) => {
                         runtime.blocked_conns.fetch_add(1, Ordering::Relaxed);
@@ -5623,6 +5645,12 @@ fn handle_client(mut client: TcpStream, runtime: &Arc<VpnRuntime>) {
                                 build_origin_http_head(method, &origin_path, version, &head_str),
                             )
                         }
+                        Err(msg) if is_destination_connect_error(&msg) => {
+                            let _ = client.write_all(
+                                b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                            );
+                            return;
+                        }
                         Err(msg) if should_hard_block_kill_switch(&cfg, runtime) => {
                             runtime.blocked_conns.fetch_add(1, Ordering::Relaxed);
                             let _ = runtime.record_upstream_kill_switch_failure(msg);
@@ -5657,6 +5685,12 @@ fn handle_client(mut client: TcpStream, runtime: &Arc<VpnRuntime>) {
                                 s,
                                 build_origin_http_head(method, &origin_path, version, &head_str),
                             )
+                        }
+                        Err(msg) if is_destination_connect_error(&msg) => {
+                            let _ = client.write_all(
+                                b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                            );
+                            return;
                         }
                         Err(msg) if should_hard_block_kill_switch(&cfg, runtime) => {
                             runtime.blocked_conns.fetch_add(1, Ordering::Relaxed);
@@ -6707,6 +6741,19 @@ fn is_transient_proxy_error(err: &str) -> bool {
     .any(|pat| err.contains(pat))
 }
 
+fn is_destination_connect_error(err: &str) -> bool {
+    // RFC 1928 destination-side SOCKS5 errors (the proxy itself is alive; target host/family failed).
+    [
+        "SOCKS5 CONNECT rejected (code 3)",
+        "SOCKS5 CONNECT rejected (code 4)",
+        "SOCKS5 CONNECT rejected (code 5)",
+        "SOCKS5 CONNECT rejected (code 6)",
+        "SOCKS5 CONNECT rejected (code 8)",
+    ]
+    .iter()
+    .any(|pat| err.contains(pat))
+}
+
 fn is_definitive_protocol_rejection(proto: VpnProtocol, err: &str) -> bool {
     match proto {
         VpnProtocol::Http => err.contains("HTTP proxy rejected CONNECT"),
@@ -6951,6 +6998,7 @@ fn connect_via_vpn(
         );
         match primary_res {
             Ok(stream) => return Ok(stream),
+            Err(e) if is_destination_connect_error(&e) => return Err(e),
             Err(e) => e,
         }
     };
@@ -7037,6 +7085,7 @@ fn connect_via_vpn(
                                 wcfg.protocol_override = None;
                                 wcfg.normalize();
                                 rt.config_epoch.fetch_add(1, Ordering::Release);
+                                rt.tunnel_epoch.fetch_add(1, Ordering::Release);
                             }
                         }
                         rt.record_upstream_success();
@@ -7627,11 +7676,13 @@ fn relay_bidirectional(
     let c_sock = SOCKET(c.stream.raw_socket() as usize);
     let u_sock = SOCKET(u.stream.raw_socket() as usize);
     enable_tcp_nodelay_raw(u_sock);
+    let start_tunnel_epoch = runtime.tunnel_epoch.load(Ordering::Acquire);
     let mut last_activity = Instant::now();
     let mut buf = vec![0u8; 65_536];
 
     loop {
         if runtime.shutdown.load(Ordering::Acquire)
+            || runtime.tunnel_epoch.load(Ordering::Acquire) != start_tunnel_epoch
             || last_activity.elapsed() > IDLE_RELAY_TIMEOUT
         {
             break;
@@ -7735,7 +7786,7 @@ fn relay_bidirectional(
         TEST_WSAPOLL_ITERS.with(|c| c.set(c.get() + 1));
 
         // SAFETY: `fds[..nfds]` contains valid `WSAPOLLFD` entries with open sockets and non-zero events.
-        let polled = unsafe { WSAPoll(fds.as_mut_ptr(), nfds as u32, 1000) };
+        let polled = unsafe { WSAPoll(fds.as_mut_ptr(), nfds as u32, 250) };
         if polled < 0 {
             break;
         }
@@ -13449,5 +13500,136 @@ with opener.open(req, timeout=15) as r:
         assert!(resp3.contains("HTTP/1.1 200 OK"), "expected 200 OK, got: {resp3}");
         assert!(resp3.ends_with("OK"), "proxy credential leaked or bad body: {resp3}");
         target_handle.join().unwrap();
+    }
+
+    #[test]
+    fn test_destination_socks5_error_does_not_demote_proxy_or_trip_kill_switch() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let socks_port = listener.local_addr().unwrap().port();
+        let _socks_thread = std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                std::thread::spawn(move || {
+                    let mut s = stream;
+                    let mut g = [0u8; 4];
+                    if s.read(&mut g).is_err() {
+                        return;
+                    }
+                    let _ = s.write_all(&[0x05, 0x00]);
+                    let mut req = [0u8; 256];
+                    if s.read(&mut req).is_err() {
+                        return;
+                    }
+                    // Reply with RFC 1928 code 3 (Network unreachable, e.g. IPv6 target on IPv4-only proxy)
+                    let _ = s.write_all(&[0x05, 0x03, 0x00, 0x01, 0, 0, 0, 0, 0, 0]);
+                });
+            }
+        });
+
+        let cfg = VpnConfig {
+            enabled: true,
+            kill_switch: true,
+            active_server_id: "pub-id-test".to_string(),
+            auto_optimize_route: false,
+            bypass_domains: vec![],
+            servers: vec![VpnServer {
+                id: "pub-id-test".to_string(),
+                name: "ID Test".to_string(),
+                country: "ID".to_string(),
+                protocol: VpnProtocol::Socks5,
+                host: "127.0.0.1".to_string(),
+                port: socks_port,
+                username: None,
+                password: None,
+                builtin: false,
+            }],
+            ..VpnConfig::default()
+        };
+        let proxy = VpnProxyServer::start(cfg).unwrap();
+        {
+            let mut m = proxy.runtime.server_metrics.write().unwrap();
+            m.insert(
+                "pub-id-test".to_string(),
+                VpnServerMetrics {
+                    country_code: "ID".to_string(),
+                    reachable: true,
+                    loss_pct: 0,
+                    latency_ms: Some(42),
+                    ..VpnServerMetrics::default()
+                },
+            );
+        }
+
+        let mut client = TcpStream::connect(("127.0.0.1", proxy.port())).unwrap();
+        client.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let req = format!(
+            "CONNECT ipv6.ipleak.net:443 HTTP/1.1\r\nHost: ipv6.ipleak.net:443\r\nProxy-Authorization: {}\r\n\r\n",
+            proxy.proxy_auth_header()
+        );
+        client.write_all(req.as_bytes()).unwrap();
+        let mut resp = [0u8; 256];
+        let n = client.read(&mut resp).unwrap();
+        let resp_str = String::from_utf8_lossy(&resp[..n]);
+        assert!(resp_str.starts_with("HTTP/1.1 502"), "expected 502, got: {resp_str}");
+
+        let snap = proxy.snapshot();
+        assert_eq!(snap.blocked_conns, 0, "destination error must not trip kill switch");
+        assert!(snap.last_error.is_none(), "destination error must not set last_error: {:?}", snap.last_error);
+        let m = proxy.runtime.server_metrics.read().unwrap();
+        assert!(
+            m.get("pub-id-test").unwrap().reachable,
+            "destination error must not demote healthy public proxy"
+        );
+    }
+
+    #[test]
+    fn test_relay_bidirectional_aborts_stale_tunnel_on_route_change() {
+        let echo_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let echo_port = echo_listener.local_addr().unwrap().port();
+        let _echo_thread = std::thread::spawn(move || {
+            if let Ok((mut s, _)) = echo_listener.accept() {
+                let mut buf = [0u8; 16];
+                while let Ok(n) = s.read(&mut buf) {
+                    if n == 0 {
+                        break;
+                    }
+                }
+            }
+        });
+
+        let cfg = VpnConfig {
+            enabled: false,
+            kill_switch: true,
+            bypass_domains: vec![],
+            ..VpnConfig::default()
+        };
+        let proxy = VpnProxyServer::start(cfg.clone()).unwrap();
+        let mut client = TcpStream::connect(("127.0.0.1", proxy.port())).unwrap();
+        client.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let req = format!(
+            "CONNECT 127.0.0.1:{echo_port} HTTP/1.1\r\nHost: 127.0.0.1:{echo_port}\r\nProxy-Authorization: {}\r\n\r\n",
+            proxy.proxy_auth_header()
+        );
+        client.write_all(req.as_bytes()).unwrap();
+        let mut resp = [0u8; 128];
+        let n = client.read(&mut resp).unwrap();
+        assert!(String::from_utf8_lossy(&resp[..n]).starts_with("HTTP/1.1 200"));
+
+        // Toggle VPN ON -> must tear down the stale pre-VPN direct tunnel within ~250ms
+        let mut next_cfg = cfg;
+        next_cfg.enabled = true;
+        proxy.update_config(next_cfg);
+
+        let start = Instant::now();
+        let mut eof_buf = [0u8; 16];
+        let read_res = client.read(&mut eof_buf);
+        assert!(
+            matches!(read_res, Ok(0) | Err(_)),
+            "expected stale tunnel to close after VPN enable, got {read_res:?}"
+        );
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "stale tunnel took too long to abort: {:?}",
+            start.elapsed()
+        );
     }
 }
