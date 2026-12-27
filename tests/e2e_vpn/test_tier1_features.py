@@ -28,6 +28,7 @@ from harness import (  # noqa: E402
     MockOriginServer,
     MockSocks5Server,
     PatchrightUiPage,
+    get_unused_port as _get_unused_port,
     make_ui_state,
     make_vpn_server,
     make_vpn_snapshot,
@@ -53,7 +54,7 @@ def _find_and_trigger_control(ui: PatchrightUiPage, scope: str, kind_hint: str, 
                 ]);
                 const candidates = Array.from(
                     root.querySelectorAll('button, select, input, [role="switch"]')
-                ).filter((el) => !EXCLUDED_IDS.has(el.id || ''));
+                ).filter((el) => !EXCLUDED_IDS.has(el.id || '') && el.offsetParent !== null);
                 const matchEl = (el) => {
                     const id = el.id || '';
                     const aria = el.getAttribute('aria-label') || '';
@@ -249,6 +250,8 @@ class TestTier1F2VpnMenuPopup(_BaseUiTier1):
     def test_f2_02_vpn_menu_proton_exitlag_controls_present_and_emit_ipc(self) -> None:
         self.ui.open_surface("bookmark_popup.html", width=380, height=700)
         self.ui.push_popup_state({"mode": "vpn_menu", "is_incognito": False, "vpn": make_vpn_snapshot(enabled=True)})
+        self.ui.page.click("#vpn-menu-more-btn")
+        self.ui.page.click("#vpn-menu-advanced-btn")
         self.ui.clear_ipc()
         self.assertTrue(
             _find_and_trigger_control(self.ui, "#main-card", "quick_connect_vpn", ["quick.?connect", "fastest"]),
@@ -295,13 +298,17 @@ class TestTier1F2VpnMenuPopup(_BaseUiTier1):
         })
         body_text = self.ui.page.inner_text("#main-card")
         self.assertIn("Probe timeout after 1500ms", body_text)
+        self.ui.page.click("#vpn-menu-more-btn")
+        self.ui.page.click("#vpn-menu-advanced-btn")
         self.ui.clear_ipc()
-        self.assertTrue(_find_and_trigger_control(self.ui, "#main-card", "test_vpn_connection", ["test"]))
+        self.assertTrue(_find_and_trigger_control(self.ui, "#main-card", "test_vpn_connection", [r"\btest\b", "vpn-menu-test-btn"]))
         self.assertTrue(self.ui.ipc_of_kind("test_vpn_connection"))
 
     def test_f2_05_vpn_menu_check_ip_navigates_to_ipleak_and_settings_opens_vpn(self) -> None:
         self.ui.open_surface("bookmark_popup.html", width=360, height=640)
         self.ui.push_popup_state({"mode": "vpn_menu", "is_incognito": False, "vpn": make_vpn_snapshot(enabled=True)})
+        self.ui.page.click("#vpn-menu-more-btn")
+        self.ui.page.click("#vpn-menu-advanced-btn")
         self.ui.clear_ipc()
         self.assertTrue(_find_and_trigger_control(self.ui, "#main-card", "navigate", ["check ip", "ipleak", "leak"]))
         nav = self.ui.ipc_of_kind("navigate")
@@ -362,7 +369,7 @@ class TestTier1F3SettingsSection(_BaseUiTier1):
 
     def test_f3_03_settings_proton_exitlag_controls_present_and_emit_ipc(self) -> None:
         self.ui.open_surface("settings.html")
-        self.ui.push_settings_state(make_ui_state(vpn=make_vpn_snapshot(enabled=True)))
+        self.ui.push_settings_state(make_ui_state(vpn=make_vpn_snapshot(enabled=True), settings_section="vpn", settings_section_seq=1))
         self.ui.clear_ipc()
 
         self.assertTrue(_find_and_trigger_control(self.ui, "#vpn-section", "set_net_shield_mode", ["net.?shield"], "malware_only"))
@@ -387,6 +394,8 @@ class TestTier1F3SettingsSection(_BaseUiTier1):
         rect = self.ui.bounding_box("#vpn-section")
         self.assertIsNotNone(rect)
         assert rect is not None
+        self.assertGreater(rect["width"], 0.0, f"#vpn-section is hidden: {rect}")
+        self.assertGreater(rect["height"], 0.0, f"#vpn-section is hidden: {rect}")
         self.assertLess(rect["top"], 500.0, f"#vpn-section did not scroll into view: {rect}")
 
     def test_f3_05_settings_search_filter_shows_matching_vpn_server_items(self) -> None:
@@ -426,7 +435,7 @@ class TestTier1F4OutOfBoxConnectivity(unittest.TestCase):
 
     def test_f4_02_discover_vpn_servers_ui_control_emits_ipc(self) -> None:
         with PatchrightUiPage_ctx("settings.html") as ui:
-            ui.push_settings_state(make_ui_state())
+            ui.push_settings_state(make_ui_state(settings_section="vpn", settings_section_seq=1))
             ui.clear_ipc()
             self.assertTrue(
                 _find_and_trigger_control(ui, "#vpn-section", "discover_vpn_servers", ["discover", "detect", "scan"]),
@@ -447,11 +456,19 @@ class TestTier1F4OutOfBoxConnectivity(unittest.TestCase):
                     last_error=None,
                 ),
             })
-            txt = ui.page.inner_text("#main-card")
+            txt = ui.page.inner_text("#vpn-menu-title")
             self.assertRegex(txt, r"(?i)DoH|Direct|Protected|Fallback")
+            is_doh = ui.eval_main("() => Boolean(document.querySelector('.vpn-hero.is-doh'))")
+            self.assertTrue(is_doh, "Expected .vpn-hero.is-doh class for Direct DoH status")
 
     def test_f4_04_browser_http11_query_only_and_keepalive_subresources(self) -> None:
-        with MockOriginServer() as origin, MockSocks5Server(host_map={"assets.test": "127.0.0.1"}) as socks:
+        host_map = {
+            "assets.test": "127.0.0.1",
+            "ads.doubleclick.net": "127.0.0.1",
+            "google-analytics.com": "127.0.0.1",
+            "malware.wicar.org": "127.0.0.1",
+        }
+        with MockOriginServer() as origin, MockSocks5Server(host_map=host_map) as socks:
             vpn_cfg = {
                 "enabled": True,
                 "active_server_id": "s1",
@@ -514,6 +531,7 @@ class TestTier1F5MultiRegionAndQuickConnect(unittest.TestCase):
     def test_f5_03_quick_connect_ipc_and_ui_sync(self) -> None:
         with PatchrightUiPage_ctx("bookmark_popup.html", width=380, height=680) as ui:
             ui.push_popup_state({"mode": "vpn_menu", "is_incognito": False, "vpn": make_vpn_snapshot(enabled=False)})
+            ui.page.click("#vpn-menu-more-btn")
             ui.clear_ipc()
             self.assertTrue(_find_and_trigger_control(ui, "#main-card", "quick_connect_vpn", ["quick.?connect", "fastest"]))
             self.assertTrue(ui.ipc_of_kind("quick_connect_vpn"))
@@ -747,6 +765,8 @@ class TestTier1F8DnsDohAndWebRtc(unittest.TestCase):
     def test_f8_02_vpn_menu_leak_check_targets_ipleak_net(self) -> None:
         with PatchrightUiPage_ctx("bookmark_popup.html", width=360, height=640) as ui:
             ui.push_popup_state({"mode": "vpn_menu", "is_incognito": False, "vpn": make_vpn_snapshot(enabled=True)})
+            ui.page.click("#vpn-menu-more-btn")
+            ui.page.click("#vpn-menu-advanced-btn")
             ui.clear_ipc()
             self.assertTrue(_find_and_trigger_control(ui, "#main-card", "navigate", ["check ip", "ipleak", "leak"]))
             navs = ui.ipc_of_kind("navigate")
@@ -787,6 +807,7 @@ class TestTier1F8DnsDohAndWebRtc(unittest.TestCase):
                 self.assertTrue(ok, "WebRTC check page did not post ICE candidate report to /echo")
                 post_req = [r for r in origin.snapshot_requests() if r.path == "/echo" and r.method == "POST"][0]
                 report = json.loads(post_req.body.decode("utf-8"))
+                self.assertIsNone(report.get("error"), f"WebRTC probe errored: {report}")
                 host_cands = [c for c in report.get("candidates", []) if " typ host" in c or " typ srflx" in c]
                 self.assertEqual(host_cands, [], f"WebRTC leaked local ICE candidates: {host_cands}")
 
@@ -821,7 +842,7 @@ class TestTier1F9NetShield(unittest.TestCase):
 
     def test_f9_01_ui_netshield_mode_switch_emits_ipc(self) -> None:
         with PatchrightUiPage_ctx("settings.html") as ui:
-            ui.push_settings_state(make_ui_state())
+            ui.push_settings_state(make_ui_state(settings_section="vpn", settings_section_seq=1))
             for mode in ["malware_only", "ads_trackers_malware", "off"]:
                 ui.clear_ipc()
                 self.assertTrue(
@@ -846,7 +867,7 @@ class TestTier1F9NetShield(unittest.TestCase):
             })
             ui.page.click("#vpn-menu-more-btn")
             ui.page.click("#vpn-menu-advanced-btn")
-            txt = ui.page.inner_text("#main-card")
+            txt = ui.page.inner_text("#vpn-menu-netshield-stats")
             self.assertIn("12", txt)
             self.assertIn("7", txt)
             self.assertIn("3", txt)
@@ -868,11 +889,19 @@ class TestTier1F9NetShield(unittest.TestCase):
                 "netshield": "ads_trackers_malware",
                 "servers": [make_vpn_server("live-s", "Live", "CH", "CH", "Zurich", "socks5", socks.host, socks.port)],
             }
-            with BrowserSandbox(vpn_config=vpn_cfg) as sb:
+            shield_isolation = {
+                "disabled_shield_hosts": ["clean.test", "ads.doubleclick.net", "google-analytics.com", "malware.wicar.org"],
+                "tracking_prevention": "off",
+            }
+            with BrowserSandbox(vpn_config=vpn_cfg, state_overrides=shield_isolation) as sb:
                 sb.launch(f"http://clean.test:{origin.port}/multi-asset")
-                ok = sb.wait_for(lambda: any(r.path == "/static/app.css" for r in origin.snapshot_requests()), timeout=10.0)
-                self.assertTrue(ok, "Clean subresource did not load")
-                time.sleep(1.5)
+                ok = sb.wait_for(
+                    lambda: any(r.path == "/static/app.css" for r in origin.snapshot_requests())
+                    and any(r.path == "/probe" and "asset=2" in r.query for r in origin.snapshot_requests()),
+                    timeout=10.0,
+                )
+                self.assertTrue(ok, "Clean subresources did not complete")
+                self.assertIsNone(sb.proc.poll() if sb.proc else 0, "Browser exited unexpectedly")
                 reqs = origin.snapshot_requests()
                 blocked_hits = [r for r in reqs if r.path in ("/ads/ad.js", "/collect", "/payload.js")]
                 self.assertEqual(blocked_hits, [], f"NetShield failed to block ad/tracker/malware requests: {blocked_hits}")
@@ -900,8 +929,13 @@ class TestTier1F9NetShield(unittest.TestCase):
             }
             with BrowserSandbox(vpn_config=vpn_cfg, state_overrides=shield_isolation) as sb:
                 sb.launch(f"http://clean.test:{origin.port}/multi-asset")
-                ok = sb.wait_for(lambda: any(r.path == "/ads/ad.js" for r in origin.snapshot_requests()), timeout=10.0)
-                self.assertTrue(ok, "MalwareOnly should still allow ad script when global Shield is off or ad allowed")
+                ok = sb.wait_for(
+                    lambda: any(r.path == "/ads/ad.js" for r in origin.snapshot_requests())
+                    and any(r.path == "/probe" and "asset=2" in r.query for r in origin.snapshot_requests()),
+                    timeout=10.0,
+                )
+                self.assertTrue(ok, "MalwareOnly should allow ad script and trailing fetch subresource")
+                self.assertIsNone(sb.proc.poll() if sb.proc else 0, "Browser exited unexpectedly")
                 malware_hits = [r for r in origin.snapshot_requests() if r.path == "/payload.js"]
                 self.assertEqual(malware_hits, [], f"MalwareOnly failed to block malware payload: {malware_hits}")
 
@@ -940,16 +974,28 @@ class TestTier1F10MultiHopAndProtocolPort(unittest.TestCase):
 
     def test_f10_01_ui_multihop_toggle_and_entry_server_emit_ipc(self) -> None:
         with PatchrightUiPage_ctx("settings.html") as ui:
-            ui.push_settings_state(make_ui_state())
+            ui.push_settings_state(make_ui_state(settings_section="vpn", settings_section_seq=1))
             ui.clear_ipc()
             self.assertTrue(_find_and_trigger_control(ui, "#vpn-section", "set_vpn_multihop", ["secure.?core", "multi.?hop"]))
             evs = ui.ipc_of_kind("set_vpn_multihop")
             self.assertEqual(len(evs), 1)
-            self.assertIn("enabled", evs[0])
+            self.assertIs(evs[0].get("enabled"), True)
+            # Also verify selecting an entry server emits set_vpn_multihop with entry_server_id
+            ui.push_settings_state(
+                make_ui_state(
+                    vpn=make_vpn_snapshot(multihop_enabled=True, entry_server_id="proton-ch"),
+                    settings_section="vpn",
+                    settings_section_seq=2,
+                )
+            )
+            ui.clear_ipc()
+            ui.page.select_option("#vpn-entry-server-select", "proton-us")
+            evs2 = ui.ipc_of_kind("set_vpn_multihop")
+            self.assertTrue(evs2 and evs2[-1].get("entry_server_id") == "proton-us", f"Expected entry_server_id=proton-us, got {evs2}")
 
     def test_f10_02_ui_protocol_selection_emits_ipc(self) -> None:
         with PatchrightUiPage_ctx("settings.html") as ui:
-            ui.push_settings_state(make_ui_state())
+            ui.push_settings_state(make_ui_state(settings_section="vpn", settings_section_seq=1))
             for proto in ["auto", "socks5", "http", "https", "direct_doh"]:
                 ui.clear_ipc()
                 self.assertTrue(
@@ -1036,7 +1082,7 @@ class TestTier1F11ExitLagOptimizer(unittest.TestCase):
 
     def test_f11_01_ui_optimize_button_emits_optimize_vpn_route_ipc(self) -> None:
         with PatchrightUiPage_ctx("settings.html") as ui:
-            ui.push_settings_state(make_ui_state(vpn=make_vpn_snapshot(enabled=True)))
+            ui.push_settings_state(make_ui_state(vpn=make_vpn_snapshot(enabled=True), settings_section="vpn", settings_section_seq=1))
             ui.clear_ipc()
             self.assertTrue(_find_and_trigger_control(ui, "#vpn-section", "optimize_vpn_route", ["optimi[sz]e", "exitlag"]))
             self.assertTrue(ui.ipc_of_kind("optimize_vpn_route"))
@@ -1124,7 +1170,8 @@ class TestTier1F11ExitLagOptimizer(unittest.TestCase):
             with BrowserSandbox(vpn_config=vpn_cfg) as sb:
                 before_bytes = sb.state_path.read_bytes()
                 sb.launch(f"http://incog.test:{origin.port}/probe")
-                sb.wait_for(lambda: any(r.path == "/probe" for r in origin.snapshot_requests()), timeout=10.0)
+                ok = sb.wait_for(lambda: any(r.path == "/probe" for r in origin.snapshot_requests()), timeout=10.0)
+                self.assertTrue(ok, "Incognito probe request never reached origin")
                 sb.terminate()
                 after_bytes = sb.state_path.read_bytes()
                 self.assertEqual(before_bytes, after_bytes, "Incognito session mutated state.json on disk")
@@ -1142,23 +1189,27 @@ class PatchrightUiPage_ctx:
 
     def __enter__(self) -> PatchrightUiPage:
         self._mgr = EdgeBrowserManager()
-        self._page = self._mgr.new_page(width=self._width, height=self._height)
-        self._page.open_surface(self._surface)
-        return self._page
+        try:
+            self._page = self._mgr.new_page(width=self._width, height=self._height)
+            self._page.open_surface(self._surface)
+            return self._page
+        except BaseException:
+            if self._page is not None:
+                try:
+                    self._page.close()
+                finally:
+                    self._page = None
+            self._mgr.close()
+            raise
 
     def __exit__(self, *_: object) -> None:
-        if self._page is not None:
-            self._page.close()
-        if self._mgr is not None:
-            self._mgr.close()
-
-
-def _get_unused_port() -> int:
-    import socket
-
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", 0))
-        return int(s.getsockname()[1])
+        try:
+            if self._page is not None:
+                self._page.close()
+        finally:
+            self._page = None
+            if self._mgr is not None:
+                self._mgr.close()
 
 
 if __name__ == "__main__":

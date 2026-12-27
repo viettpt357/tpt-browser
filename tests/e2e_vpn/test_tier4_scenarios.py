@@ -26,14 +26,9 @@ from harness import (  # noqa: E402
     MockMultiHopPair,
     MockOriginServer,
     MockSocks5Server,
+    get_unused_port as _get_unused_port,
     make_vpn_server,
 )
-
-
-def _get_unused_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", 0))
-        return int(s.getsockname()[1])
 
 
 class TestTier4Scenarios(unittest.TestCase):
@@ -97,6 +92,7 @@ class TestTier4Scenarios(unittest.TestCase):
                 self.assertTrue(ok, "Scenario 2b failed: /webrtc-check did not report ICE candidates")
                 post_req = [r for r in origin.snapshot_requests() if r.path == "/echo" and r.method == "POST"][0]
                 report = json.loads(post_req.body.decode("utf-8"))
+                self.assertIsNone(report.get("error"), f"Scenario 2b WebRTC probe errored: {report}")
                 host_cands = [c for c in report.get("candidates", []) if " typ host" in c or " typ srflx" in c]
                 self.assertEqual(host_cands, [], f"Scenario 2b leaked WebRTC local ICE candidates: {host_cands}")
 
@@ -202,12 +198,19 @@ class TestTier4Scenarios(unittest.TestCase):
                 "auto_optimize_route": True,
                 "servers": [make_vpn_server("ch-1", "Proton CH", "CH", "CH", "Zurich", "socks5", socks.host, socks.port)],
             }
-            with BrowserSandbox(vpn_config=vpn_cfg) as sb:
+            shield_isolation = {
+                "disabled_shield_hosts": ["news-daily.test", "ads.doubleclick.net", "google-analytics.com", "malware.wicar.org"],
+                "tracking_prevention": "off",
+            }
+            with BrowserSandbox(vpn_config=vpn_cfg, state_overrides=shield_isolation) as sb:
                 before = sb.state_path.read_bytes()
                 sb.launch(f"http://news-daily.test:{origin.port}/multi-asset")
-                ok = sb.wait_for(lambda: any(r.path == "/static/app.css" for r in origin.snapshot_requests()), timeout=12.0)
-                self.assertTrue(ok, "Scenario 5 failed: clean page assets did not load")
-                time.sleep(1.5)
+                ok = sb.wait_for(
+                    lambda: any(r.path == "/static/app.css" for r in origin.snapshot_requests())
+                    and any(r.path == "/probe" and "asset=2" in r.query for r in origin.snapshot_requests()),
+                    timeout=12.0,
+                )
+                self.assertTrue(ok, "Scenario 5 failed: clean page assets did not complete")
                 self.assertIsNone(sb.proc.poll())
                 reqs = origin.snapshot_requests()
                 self.assertFalse(any(r.path in ("/ads/ad.js", "/collect", "/payload.js") for r in reqs), f"NetShield leaked blocked assets: {reqs}")

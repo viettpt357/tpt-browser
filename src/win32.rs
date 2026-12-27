@@ -243,7 +243,7 @@ pub fn apply_embedded_window_icon(window: &Window) {
         }
         // Resource ID 1 matches `1 ICON "icon.ico"` in src/ui/app.rc.
         let res_id = std::ptr::without_provenance::<u16>(1);
-        let big = LoadImageW(hinst, res_id, IMAGE_ICON, 32, 32, LR_SHARED);
+        let big = LoadImageW(hinst, res_id, IMAGE_ICON, 0, 0, LR_DEFAULTSIZE | LR_SHARED);
         if big != 0 {
             SendMessageW(hwnd, WM_SETICON, ICON_BIG, big);
         }
@@ -587,13 +587,20 @@ pub fn install_window_subclass(window: &Window, proxy: EventLoopProxy<UserEvent>
             return ret;
         }
         if msg == WM_ACTIVATE && dw_ref_data != 0 {
-            let ret = DefSubclassProc(hwnd, msg, wparam, lparam);
-            if (wparam & 0xFFFF) == WA_ACTIVE {
+            let restore_target = if (wparam & 0xFFFF) == WA_ACTIVE {
                 let state = &*(dw_ref_data as *const SubclassState);
-                let _ = state.proxy.send_event(UserEvent::Window {
-                    window_id: state.window_id,
-                    kind: WindowEventKind::RestoreWebviewFocus,
-                });
+                Some((state.proxy.clone(), state.window_id))
+            } else {
+                None
+            };
+            let ret = DefSubclassProc(hwnd, msg, wparam, lparam);
+            if let Some((proxy, window_id)) = restore_target {
+                if IsWindow(hwnd) != 0 {
+                    let _ = proxy.send_event(UserEvent::Window {
+                        window_id,
+                        kind: WindowEventKind::RestoreWebviewFocus,
+                    });
+                }
             }
             return ret;
         }
@@ -655,13 +662,15 @@ pub fn install_window_subclass(window: &Window, proxy: EventLoopProxy<UserEvent>
                 }
             }
         } else if msg == WM_EXITSIZEMOVE && dw_ref_data != 0 {
+            let (proxy, window_id) = {
+                let state = &*(dw_ref_data as *const SubclassState);
+                state.last_move_cursor.set((i32::MIN, i32::MIN));
+                state.was_moving.set(false);
+                (state.proxy.clone(), state.window_id)
+            };
             let ret = DefSubclassProc(hwnd, msg, wparam, lparam);
-            let state = &*(dw_ref_data as *const SubclassState);
-            state.last_move_cursor.set((i32::MIN, i32::MIN));
-            if state.was_moving.replace(false) {
-                let _ = state
-                    .proxy
-                    .send_event(UserEvent::WindowMoveFinished(state.window_id));
+            if IsWindow(hwnd) != 0 {
+                let _ = proxy.send_event(UserEvent::WindowMoveFinished(window_id));
             }
             return ret;
         }
@@ -829,13 +838,33 @@ pub fn user_downloads_dir() -> Option<PathBuf> {
         .filter(|p| p.is_dir())
 }
 
-pub fn pick_folder_dialog() -> Option<String> {
+struct ComStaGuard(bool);
+
+impl ComStaGuard {
+    fn enter() -> Self {
+        use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+        let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        Self(hr.is_ok())
+    }
+}
+
+impl Drop for ComStaGuard {
+    fn drop(&mut self) {
+        if self.0 {
+            use windows::Win32::System::Com::CoUninitialize;
+            unsafe { CoUninitialize() };
+        }
+    }
+}
+
+pub fn pick_folder_dialog(owner_hwnd: Option<isize>) -> Option<String> {
     use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
     use windows::Win32::UI::Shell::{
         FileOpenDialog, IFileOpenDialog, FOS_FORCEFILESYSTEM, FOS_NOCHANGEDIR, FOS_PATHMUSTEXIST,
         FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
     };
 
+    let _com = ComStaGuard::enter();
     unsafe {
         let dialog: IFileOpenDialog =
             CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
@@ -845,7 +874,8 @@ pub fn pick_folder_dialog() -> Option<String> {
                 opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR,
             )
             .ok()?;
-        if dialog.Show(None).is_err() {
+        let owner = owner_hwnd.map(|h| windows::Win32::Foundation::HWND(h as *mut _));
+        if dialog.Show(owner).is_err() {
             return None;
         }
         let item = dialog.GetResult().ok()?;
@@ -858,41 +888,41 @@ pub fn pick_folder_dialog() -> Option<String> {
     }
 }
 
-pub fn pick_extension_file_dialog() -> Option<String> {
-    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
-    use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
-    use windows::Win32::UI::Shell::{
-        FileOpenDialog, IFileOpenDialog, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_NOCHANGEDIR,
-        SIGDN_FILESYSPATH,
+pub fn is_process_alive(pid: u32) -> bool {
+    use windows::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED, STILL_ACTIVE};
+    use windows::Win32::System::Threading::{
+        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
     };
-    use windows_core::w;
 
+    if pid == 0 {
+        return false;
+    }
     unsafe {
-        let dialog: IFileOpenDialog =
-            CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
-        let opts = dialog.GetOptions().ok()?;
-        dialog
-            .SetOptions(opts | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | FOS_NOCHANGEDIR)
-            .ok()?;
-        let filters = [COMDLG_FILTERSPEC {
-            pszName: w!("Chrome Extensions (*.crx;*.zip)"),
-            pszSpec: w!("*.crx;*.zip"),
-        }];
-        let _ = dialog.SetFileTypes(&filters);
-        if dialog.Show(None).is_err() {
-            return None;
+        match OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
+            Ok(handle) => {
+                let mut exit_code: u32 = 0;
+                let ok = GetExitCodeProcess(handle, &mut exit_code).is_ok();
+                let _ = CloseHandle(handle);
+                ok && exit_code == STILL_ACTIVE.0 as u32
+            }
+            Err(err) => err.code() == ERROR_ACCESS_DENIED.to_hresult(),
         }
-        let item = dialog.GetResult().ok()?;
-        let pwstr = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
-        if pwstr.is_null() {
-            return None;
-        }
-        let chosen = webview2_com::take_pwstr(pwstr);
-        (!chosen.is_empty() && Path::new(&chosen).is_file()).then_some(chosen)
     }
 }
 
-pub fn pick_open_file_dialog(filter_name: &str, filter_spec: &str) -> Option<String> {
+pub fn pick_extension_file_dialog(owner_hwnd: Option<isize>) -> Option<String> {
+    pick_open_file_dialog(
+        owner_hwnd,
+        "Chrome Extensions (*.crx;*.zip)",
+        "*.crx;*.zip",
+    )
+}
+
+pub fn pick_open_file_dialog(
+    owner_hwnd: Option<isize>,
+    filter_name: &str,
+    filter_spec: &str,
+) -> Option<String> {
     use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
     use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
     use windows::Win32::UI::Shell::{
@@ -901,6 +931,7 @@ pub fn pick_open_file_dialog(filter_name: &str, filter_spec: &str) -> Option<Str
     };
     use windows_core::{HSTRING, PCWSTR};
 
+    let _com = ComStaGuard::enter();
     unsafe {
         let dialog: IFileOpenDialog =
             CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
@@ -915,7 +946,8 @@ pub fn pick_open_file_dialog(filter_name: &str, filter_spec: &str) -> Option<Str
             pszSpec: PCWSTR(spec_w.as_ptr()),
         }];
         let _ = dialog.SetFileTypes(&filters);
-        if dialog.Show(None).is_err() {
+        let owner = owner_hwnd.map(|h| windows::Win32::Foundation::HWND(h as *mut _));
+        if dialog.Show(owner).is_err() {
             return None;
         }
         let item = dialog.GetResult().ok()?;
@@ -929,6 +961,7 @@ pub fn pick_open_file_dialog(filter_name: &str, filter_spec: &str) -> Option<Str
 }
 
 pub fn pick_save_file_dialog(
+    owner_hwnd: Option<isize>,
     default_name: &str,
     filter_name: &str,
     filter_spec: &str,
@@ -941,6 +974,7 @@ pub fn pick_save_file_dialog(
     };
     use windows_core::{HSTRING, PCWSTR};
 
+    let _com = ComStaGuard::enter();
     unsafe {
         let dialog: IFileSaveDialog =
             CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER).ok()?;
@@ -957,7 +991,8 @@ pub fn pick_save_file_dialog(
         let _ = dialog.SetFileTypes(&filters);
         let def_w = HSTRING::from(default_name);
         let _ = dialog.SetFileName(PCWSTR(def_w.as_ptr()));
-        if dialog.Show(None).is_err() {
+        let owner = owner_hwnd.map(|h| windows::Win32::Foundation::HWND(h as *mut _));
+        if dialog.Show(owner).is_err() {
             return None;
         }
         let item = dialog.GetResult().ok()?;
@@ -967,6 +1002,20 @@ pub fn pick_save_file_dialog(
         }
         let chosen = webview2_com::take_pwstr(pwstr);
         (!chosen.is_empty()).then_some(chosen)
+    }
+}
+
+pub fn set_window_enabled(hwnd: isize, enabled: bool) {
+    #[cfg(target_os = "windows")]
+    unsafe {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
+        use windows::Win32::UI::WindowsAndMessaging::SetForegroundWindow;
+        let h = HWND(hwnd as *mut _);
+        let _ = EnableWindow(h, enabled);
+        if enabled {
+            let _ = SetForegroundWindow(h);
+        }
     }
 }
 
@@ -1258,7 +1307,7 @@ pub fn set_clipboard_text(text: &str) -> bool {
     }
 }
 
-fn to_wide_nul(s: &str) -> Vec<u16> {
+pub fn to_wide_nul(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
@@ -2635,6 +2684,154 @@ pub fn process_private_memory_bytes(pid: u32) -> Option<u64> {
     }
 }
 
+pub fn is_valid_window(hwnd: isize) -> bool {
+    if hwnd == 0 {
+        return false;
+    }
+    extern "system" {
+        fn IsWindow(h_wnd: isize) -> i32;
+    }
+    unsafe { IsWindow(hwnd) != 0 }
+}
+
+pub fn is_valid_visible_window(hwnd: isize) -> bool {
+    if hwnd == 0 {
+        return false;
+    }
+    extern "system" {
+        fn IsWindow(h_wnd: isize) -> i32;
+        fn IsWindowVisible(h_wnd: isize) -> i32;
+        fn IsIconic(h_wnd: isize) -> i32;
+    }
+    unsafe { IsWindow(hwnd) != 0 && IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0 }
+}
+
+pub fn set_hwnd_visible(hwnd: isize, visible: bool) {
+    if hwnd == 0 {
+        return;
+    }
+    const SW_HIDE: i32 = 0;
+    const SW_SHOWNOACTIVATE: i32 = 4;
+    extern "system" {
+        fn ShowWindow(h_wnd: isize, n_cmd_show: i32) -> i32;
+    }
+    unsafe {
+        let _ = ShowWindow(hwnd, if visible { SW_SHOWNOACTIVATE } else { SW_HIDE });
+    }
+}
+
+fn is_devtools_window_candidate(class_name: &str, title: &str) -> bool {
+    class_name == "Chrome_WidgetWin_1"
+        && title.get(..8).is_some_and(|p| p.eq_ignore_ascii_case("devtools"))
+}
+
+pub fn find_devtools_hwnd(expected_pid: Option<u32>, exclude: &[isize]) -> Option<isize> {
+    let expected_pid = expected_pid?;
+    extern "system" {
+        fn EnumWindows(
+            lp_enum_func: unsafe extern "system" fn(isize, isize) -> i32,
+            l_param: isize,
+        ) -> i32;
+        fn IsWindowVisible(h_wnd: isize) -> i32;
+        fn GetClassNameW(h_wnd: isize, lp_class_name: *mut u16, n_max_count: i32) -> i32;
+        fn GetWindowTextW(h_wnd: isize, lp_string: *mut u16, n_max_count: i32) -> i32;
+        fn GetWindowThreadProcessId(h_wnd: isize, lpdw_process_id: *mut u32) -> u32;
+    }
+
+    struct SearchState<'a> {
+        expected_pid: u32,
+        exclude: &'a [isize],
+        found: Option<isize>,
+    }
+
+    unsafe extern "system" fn enum_proc(hwnd: isize, lparam: isize) -> i32 {
+        let st = &mut *(lparam as *mut SearchState<'_>);
+        if st.exclude.contains(&hwnd) || IsWindowVisible(hwnd) == 0 {
+            return 1;
+        }
+        let mut win_pid = 0u32;
+        GetWindowThreadProcessId(hwnd, &mut win_pid);
+        if win_pid != st.expected_pid {
+            return 1;
+        }
+        let mut cls = [0u16; 64];
+        let cls_len = GetClassNameW(hwnd, cls.as_mut_ptr(), cls.len() as i32);
+        if cls_len <= 0 {
+            return 1;
+        }
+        let cls_name = String::from_utf16_lossy(&cls[..cls_len as usize]);
+        let mut title = [0u16; 128];
+        let title_len = GetWindowTextW(hwnd, title.as_mut_ptr(), title.len() as i32);
+        if title_len <= 0 {
+            return 1;
+        }
+        let t = String::from_utf16_lossy(&title[..title_len as usize]);
+        if is_devtools_window_candidate(&cls_name, &t) {
+            st.found = Some(hwnd);
+            return 0;
+        }
+        1
+    }
+
+    let mut st = SearchState {
+        expected_pid,
+        exclude,
+        found: None,
+    };
+    unsafe {
+        let _ = EnumWindows(enum_proc, (&mut st as *mut SearchState<'_>) as isize);
+    }
+    st.found
+}
+
+pub fn position_docked_devtools_hwnd(
+    hwnd: isize,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    bring_to_top: bool,
+) {
+    if hwnd == 0 || w <= 0 || h <= 0 {
+        return;
+    }
+    const SWP_NOACTIVATE: u32 = 0x0010;
+    const SWP_NOZORDER: u32 = 0x0004;
+    const HWND_TOP: isize = 0;
+    extern "system" {
+        fn SetWindowPos(
+            h_wnd: isize,
+            h_wnd_insert_after: isize,
+            x: i32,
+            y: i32,
+            cx: i32,
+            cy: i32,
+            u_flags: u32,
+        ) -> i32;
+    }
+    let flags = if bring_to_top {
+        SWP_NOACTIVATE
+    } else {
+        SWP_NOACTIVATE | SWP_NOZORDER
+    };
+    unsafe {
+        let _ = SetWindowPos(hwnd, HWND_TOP, x, y, w, h, flags);
+    }
+}
+
+pub fn close_hwnd(hwnd: isize) {
+    if hwnd == 0 {
+        return;
+    }
+    const WM_CLOSE: u32 = 0x0010;
+    extern "system" {
+        fn PostMessageW(h_wnd: isize, msg: u32, w_param: usize, l_param: isize) -> i32;
+    }
+    unsafe {
+        let _ = PostMessageW(hwnd, WM_CLOSE, 0, 0);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2782,5 +2979,16 @@ mod tests {
             validate_copydata_url_bytes(&vec![b'a'; MAX_COPYDATA_URL_BYTES + 1]),
             None
         );
+    }
+
+    #[test]
+    fn test_is_devtools_window_candidate() {
+        assert!(is_devtools_window_candidate("Chrome_WidgetWin_1", "DevTools - example.com"));
+        assert!(is_devtools_window_candidate("Chrome_WidgetWin_1", "devtools"));
+        assert!(!is_devtools_window_candidate("OtherClass", "DevTools"));
+        assert!(!is_devtools_window_candidate("Chrome_WidgetWin_1", "Example - TPT Browser"));
+        assert!(!is_devtools_window_candidate("Chrome_WidgetWin_1", "日本語テスト"));
+        assert!(!is_devtools_window_candidate("Chrome_WidgetWin_1", "あいうえお"));
+        assert_eq!(find_devtools_hwnd(None, &[]), None);
     }
 }

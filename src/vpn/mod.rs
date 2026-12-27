@@ -13,9 +13,11 @@ use windows::Win32::Foundation::{
 };
 use windows::Win32::Networking::WinHttp::{
     WINHTTP_ACCESS_TYPE_NO_PROXY, WINHTTP_FLAG_SECURE, WINHTTP_OPEN_REQUEST_FLAGS,
+    WINHTTP_OPTION_REDIRECT_POLICY, WINHTTP_OPTION_REDIRECT_POLICY_NEVER,
     WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE, WinHttpCloseHandle, WinHttpConnect,
     WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable, WinHttpQueryHeaders,
-    WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetTimeouts,
+    WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetOption,
+    WinHttpSetTimeouts,
 };
 use windows::Win32::Networking::WinSock::{
     POLLERR, POLLHUP, POLLRDNORM, POLLWRNORM, SOCKET, WSAPOLLFD, WSAPoll,
@@ -24,7 +26,8 @@ use windows::Win32::Security::Authentication::Identity::{
     AcquireCredentialsHandleW, DeleteSecurityContext, DecryptMessage, EncryptMessage,
     FreeContextBuffer, FreeCredentialsHandle, InitializeSecurityContextW,
     QueryContextAttributesW, SCHANNEL_CRED, SCHANNEL_CRED_VERSION,
-    SCH_CRED_AUTO_CRED_VALIDATION, SCH_CRED_NO_DEFAULT_CREDS, SCH_USE_STRONG_CRYPTO,
+    SCH_CRED_AUTO_CRED_VALIDATION, SCH_CRED_NO_DEFAULT_CREDS,
+    SCH_CRED_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT, SCH_USE_STRONG_CRYPTO,
     ISC_REQ_ALLOCATE_MEMORY, ISC_REQ_CONFIDENTIALITY, ISC_REQ_REPLAY_DETECT,
     ISC_REQ_SEQUENCE_DETECT, ISC_REQ_STREAM, SECBUFFER_DATA, SECBUFFER_EMPTY, SECBUFFER_EXTRA,
     SECBUFFER_STREAM_HEADER, SECBUFFER_STREAM_TRAILER, SECBUFFER_TOKEN, SECBUFFER_VERSION,
@@ -57,6 +60,7 @@ pub enum DohProvider {
     Quad9,
     Google,
     Mullvad,
+    #[serde(alias = "adguard")]
     AdGuard,
     Custom,
 }
@@ -84,7 +88,7 @@ impl DohProvider {
             "quad9" => Self::Quad9,
             "google" => Self::Google,
             "mullvad" => Self::Mullvad,
-            "adguard" => Self::AdGuard,
+            "adguard" | "ad_guard" => Self::AdGuard,
             "custom" => Self::Custom,
             _ => Self::Cloudflare,
         }
@@ -98,17 +102,108 @@ impl DohProvider {
     }
 }
 
-fn is_valid_doh_url(u: &str) -> bool {
+fn is_private_or_local_ip(ip: IpAddr) -> bool {
+    let norm = normalize_ip_addr(ip);
+    if is_link_local_metadata_ip(norm) {
+        return true;
+    }
+    match norm {
+        IpAddr::V4(v4) => {
+            v4.is_private()
+                || v4.is_loopback()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_multicast()
+                || v4.is_broadcast()
+        }
+        IpAddr::V6(v6) => {
+            let seg0 = v6.segments()[0];
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || (seg0 & 0xfe00) == 0xfc00
+                || (seg0 & 0xffc0) == 0xfe80
+        }
+    }
+}
+
+pub fn is_valid_doh_url(u: &str) -> bool {
     if u.is_empty() || u.bytes().any(|b| b.is_ascii_control() || b == b' ') {
         return false;
     }
-    let lower = u.to_ascii_lowercase();
-    if !(lower.starts_with("http://") || lower.starts_with("https://")) {
+    let Ok(parsed) = url::Url::parse(u) else {
         return false;
+    };
+    let Some(host) = parsed.host_str().filter(|h| !h.is_empty()) else {
+        return false;
+    };
+    let clean = host
+        .trim()
+        .trim_end_matches('.')
+        .trim_matches(['[', ']'])
+        .trim_end_matches('.');
+    match parsed.scheme() {
+        "https" => {
+            if is_loopback_host(clean) {
+                return false;
+            }
+            if let Ok(ip) = clean.parse::<IpAddr>() {
+                return !is_private_or_local_ip(ip);
+            }
+            true
+        }
+        #[cfg(test)]
+        "http" => is_loopback_host(clean),
+        _ => false,
     }
-    url::Url::parse(u)
-        .ok()
-        .is_some_and(|p| p.host_str().is_some_and(|h| !h.is_empty()))
+}
+
+fn is_link_local_metadata_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_link_local(),
+        IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return v4.is_link_local();
+            }
+            let segs = v6.segments();
+            // IPv4-compatible (::/96)
+            if segs[..6] == [0, 0, 0, 0, 0, 0] && !v6.is_unspecified() && !v6.is_loopback() {
+                let v4 = Ipv4Addr::new(
+                    (segs[6] >> 8) as u8,
+                    segs[6] as u8,
+                    (segs[7] >> 8) as u8,
+                    segs[7] as u8,
+                );
+                return v4.is_link_local();
+            }
+            // IPv4-translated (::ffff:0:0:0/96) and well-known NAT64 (64:ff9b::/96)
+            if segs[..6] == [0, 0, 0, 0, 0xffff, 0] || segs[..6] == [0x0064, 0xff9b, 0, 0, 0, 0] {
+                let v4 = Ipv4Addr::new(
+                    (segs[6] >> 8) as u8,
+                    segs[6] as u8,
+                    (segs[7] >> 8) as u8,
+                    segs[7] as u8,
+                );
+                return v4.is_link_local();
+            }
+            // IPv6 link-local (fe80::/10) or AWS IMDSv2 IPv6 (fd00:ec2::254)
+            (segs[0] & 0xffc0) == 0xfe80
+                || v6 == Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254)
+        }
+    }
+}
+
+fn is_link_local_metadata_host(host: &str) -> bool {
+    let trimmed = host
+        .trim()
+        .trim_end_matches('.')
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.');
+    let without_zone = trimmed.split('%').next().unwrap_or(trimmed);
+    without_zone
+        .parse::<IpAddr>()
+        .is_ok_and(is_link_local_metadata_ip)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -128,7 +223,8 @@ pub enum NetShieldCategory {
     Malware,
 }
 
-pub type NetShieldChecker = Arc<dyn Fn(&str) -> Option<NetShieldCategory> + Send + Sync>;
+pub type NetShieldChecker =
+    Arc<dyn Fn(&str, NetShieldMode) -> Option<NetShieldCategory> + Send + Sync>;
 
 mod vpn_password_serde {
     use serde::{Deserialize, Deserializer, Serializer};
@@ -435,7 +531,9 @@ fn default_active_server_id() -> String {
 fn default_bypass_domains() -> Vec<String> {
     vec![
         "localhost".to_string(),
+        "*.localhost".to_string(),
         "127.0.0.1".to_string(),
+        "::1".to_string(),
         "*.local".to_string(),
     ]
 }
@@ -613,6 +711,8 @@ impl VpnConfig {
             .filter(|id| !id.is_empty() && (self.servers.is_empty() || self.servers.iter().any(|s| s.id == *id)))
             .map(ToString::to_string);
 
+        self.server_meta
+            .retain(|id, _| self.servers.iter().any(|s| &s.id == id));
         let builtin_meta = default_server_meta();
         for srv in &self.servers {
             self.server_meta.entry(srv.id.clone()).or_insert_with(|| {
@@ -780,7 +880,7 @@ pub struct DiscoveryCandidate {
 }
 
 const NO_LATENCY: u64 = u64::MAX;
-const IDLE_RELAY_TIMEOUT: Duration = Duration::from_secs(90);
+const IDLE_RELAY_TIMEOUT: Duration = Duration::from_secs(300);
 
 struct CachedDnsEntry {
     addrs: Vec<IpAddr>,
@@ -1102,18 +1202,30 @@ impl<S: TunnelStream> Drop for SchannelStream<S> {
 }
 
 impl<S: TunnelStream> SchannelStream<S> {
+    #[cfg(test)]
     fn connect(inner: S, host: &str) -> Result<Self, String> {
+        Self::connect_with_timeout(inner, host, Duration::from_secs(6))
+    }
+
+    fn connect_with_timeout(inner: S, host: &str, timeout: Duration) -> Result<Self, String> {
         if host.chars().any(|c| c.is_control()) {
             return Err("SChannel target host is invalid".to_string());
         }
-        let clean_host = host.trim().trim_matches(['[', ']']);
+        let clean_host = host
+            .trim()
+            .trim_matches(['[', ']'])
+            .trim_end_matches('.');
         if clean_host.is_empty() {
             return Err("SChannel target host cannot be empty".to_string());
         }
+        const SP_PROT_TLS1_2_CLIENT: u32 = 0x0000_0800;
+        const SP_PROT_TLS1_3_CLIENT: u32 = 0x0000_2000;
         let cred_data = SCHANNEL_CRED {
             dwVersion: SCHANNEL_CRED_VERSION,
+            grbitEnabledProtocols: SP_PROT_TLS1_2_CLIENT | SP_PROT_TLS1_3_CLIENT,
             dwFlags: SCH_CRED_NO_DEFAULT_CREDS
                 | SCH_CRED_AUTO_CRED_VALIDATION
+                | SCH_CRED_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT
                 | SCH_USE_STRONG_CRYPTO,
             ..Default::default()
         };
@@ -1148,7 +1260,7 @@ impl<S: TunnelStream> SchannelStream<S> {
             enc_out_pos: 0,
             eof: false,
         };
-        stream.run_handshake(true)?;
+        stream.run_handshake_with_timeout(true, timeout)?;
         // SAFETY: Handshake completed so `stream.ctx` is valid.
         unsafe {
             QueryContextAttributesW(
@@ -1190,6 +1302,34 @@ impl<S: TunnelStream> SchannelStream<S> {
         Ok(())
     }
 
+    fn flush_enc_out_for_handshake(
+        &mut self,
+        nonblocking_mode: bool,
+        deadline: Instant,
+    ) -> IoResult<()> {
+        while self.enc_out_pos < self.enc_out.len() {
+            match self.inner.write(&self.enc_out[self.enc_out_pos..]) {
+                Ok(0) => return Err(Error::new(ErrorKind::WriteZero, "TLS handshake flush zero")),
+                Ok(n) => self.enc_out_pos += n,
+                Err(e) if nonblocking_mode && e.kind() == ErrorKind::WouldBlock => {
+                    self.wait_socket_ready(true, deadline)?;
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        self.enc_out.clear();
+        self.enc_out_pos = 0;
+        loop {
+            match self.inner.flush() {
+                Ok(()) => return Ok(()),
+                Err(e) if nonblocking_mode && e.kind() == ErrorKind::WouldBlock => {
+                    self.wait_socket_ready(true, deadline)?;
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
     fn write_all_for_handshake(
         &mut self,
         mut data: &[u8],
@@ -1206,7 +1346,15 @@ impl<S: TunnelStream> SchannelStream<S> {
                 Err(e) => return Err(e),
             }
         }
-        Ok(())
+        loop {
+            match self.inner.flush() {
+                Ok(()) => return Ok(()),
+                Err(e) if nonblocking_mode && e.kind() == ErrorKind::WouldBlock => {
+                    self.wait_socket_ready(true, deadline)?;
+                }
+                Err(e) => return Err(e),
+            }
+        }
     }
 
     fn read_for_handshake(
@@ -1227,15 +1375,31 @@ impl<S: TunnelStream> SchannelStream<S> {
     }
 
     fn run_handshake(&mut self, initial: bool) -> Result<(), String> {
+        self.run_handshake_with_timeout(initial, Duration::from_secs(6))
+    }
+
+    fn run_handshake_with_timeout(&mut self, initial: bool, timeout: Duration) -> Result<(), String> {
         let req_flags = ISC_REQ_SEQUENCE_DETECT
             | ISC_REQ_REPLAY_DETECT
             | ISC_REQ_CONFIDENTIALITY
             | ISC_REQ_ALLOCATE_MEMORY
             | ISC_REQ_STREAM;
-        let mut first = initial;
+        let mut first = true;
         let nonblocking_mode = !initial;
-        let deadline = Instant::now() + Duration::from_secs(6);
+        let deadline = Instant::now() + timeout.max(Duration::from_millis(50));
+        if !initial {
+            self.flush_enc_out_for_handshake(nonblocking_mode, deadline)
+                .map_err(|e| format!("TLS renegotiate flush failed: {e}"))?;
+        }
         loop {
+            let now = Instant::now();
+            if now >= deadline {
+                return Err("TLS handshake timed out".to_string());
+            }
+            if !nonblocking_mode {
+                let remaining = deadline.saturating_duration_since(now).max(Duration::from_millis(1));
+                let _ = self.inner.set_io_timeouts(Some(remaining));
+            }
             let enc_in_len = u32::try_from(self.enc_in.len())
                 .map_err(|_| "TLS handshake buffer overflow".to_string())?;
             let mut in_bufs = [
@@ -1480,6 +1644,15 @@ impl<S: TunnelStream> SchannelStream<S> {
                 }
                 self.run_handshake(false)
                     .map_err(|e| Error::other(format!("TLS renegotiate failed: {e}")))?;
+                // SAFETY: Renegotiated `self.ctx` is valid; refresh stream sizes for new cipher.
+                unsafe {
+                    QueryContextAttributesW(
+                        &self.ctx,
+                        SECPKG_ATTR_STREAM_SIZES,
+                        (&mut self.sizes as *mut SecPkgContext_StreamSizes).cast(),
+                    )
+                }
+                .map_err(|e| Error::other(format!("SChannel QueryContextAttributesW failed: {e}")))?;
             } else {
                 return Err(Error::other(format!(
                     "SChannel DecryptMessage failed (0x{:08X})",
@@ -1515,6 +1688,12 @@ impl<S: TunnelStream> Read for SchannelStream<S> {
             let n = self.inner.read(&mut tmp)?;
             if n == 0 {
                 self.eof = true;
+                if !self.enc_in.is_empty() {
+                    return Err(Error::new(
+                        ErrorKind::UnexpectedEof,
+                        "TLS peer closed with truncated record",
+                    ));
+                }
                 return Ok(0);
             }
             if self.enc_in.len().saturating_add(n) > 512 * 1024 {
@@ -1633,7 +1812,7 @@ impl<S: TunnelStream> TunnelStream for SchannelStream<S> {
         self.enc_out_pos < self.enc_out.len() || self.inner.has_pending_write()
     }
     fn shutdown_write(&mut self) -> IoResult<()> {
-        let _ = self.flush_encrypted_out();
+        let _ = self.flush_enc_out_for_handshake(true, Instant::now() + Duration::from_millis(250));
         self.inner.shutdown_write()
     }
 }
@@ -1654,6 +1833,7 @@ struct VpnRuntime {
     shutdown: AtomicBool,
     consecutive_failures: AtomicU32,
     last_success_ms: AtomicU64,
+    ever_connected: AtomicBool,
     local_port: AtomicU16,
     active_conns: std::sync::atomic::AtomicUsize,
     last_error: Mutex<Option<String>>,
@@ -1665,8 +1845,6 @@ struct VpnRuntime {
     last_notify_ms: AtomicU64,
     startup_opt_gate: (Mutex<bool>, Condvar),
     config_epoch: AtomicU64,
-    #[cfg(not(test))]
-    replenish_in_flight: AtomicBool,
     #[cfg(not(test))]
     last_auto_region_sync: Mutex<Option<Instant>>,
 }
@@ -1690,6 +1868,7 @@ impl VpnRuntime {
             shutdown: AtomicBool::new(false),
             consecutive_failures: AtomicU32::new(0),
             last_success_ms: AtomicU64::new(0),
+            ever_connected: AtomicBool::new(false),
             local_port: AtomicU16::new(0),
             active_conns: std::sync::atomic::AtomicUsize::new(0),
             last_error: Mutex::new(None),
@@ -1701,8 +1880,6 @@ impl VpnRuntime {
             last_notify_ms: AtomicU64::new(0),
             startup_opt_gate: (Mutex::new(gate_ready), Condvar::new()),
             config_epoch: AtomicU64::new(0),
-            #[cfg(not(test))]
-            replenish_in_flight: AtomicBool::new(false),
             #[cfg(not(test))]
             last_auto_region_sync: Mutex::new(None),
         }
@@ -1758,6 +1935,7 @@ impl VpnRuntime {
     fn record_upstream_success(&self) {
         self.consecutive_failures.store(0, Ordering::Release);
         self.last_success_ms.store(epoch_ms(), Ordering::Release);
+        self.ever_connected.store(true, Ordering::Release);
         self.fallback_active.store(false, Ordering::Relaxed);
         let had_err = self
             .last_error
@@ -1879,13 +2057,15 @@ fn sync_public_region_servers_internal(
     runtime: &Arc<VpnRuntime>,
     self_port: u16,
 ) -> Result<usize, String> {
-    const PROXYSCRAPE_URL: &str = "https://api.proxyscrape.com/v4/free-proxy-list/get?request=display_proxies&proxy_format=protocolipport&format=json&timeout=2000";
+    const PROXYSCRAPE_URL: &str = "https://api.proxyscrape.com/v4/free-proxy-list/get?request=display_proxies&proxy_format=protocolipport&format=json&timeout=1200";
     const GEONODE_URL: &str = "https://proxylist.geonode.com/api/proxy-list?limit=100&page=1&sort_by=lastChecked&sort_type=desc&protocols=socks5%2Chttp";
 
     let mut candidates = winhttp_get_text(PROXYSCRAPE_URL, 1_500_000)
         .map(|body| parse_public_region_proxies(&body, 6, 80))
         .unwrap_or_default();
+    let mut geonode_fetched = false;
     if candidates.len() < 40 {
+        geonode_fetched = true;
         if let Ok(body) = winhttp_get_text(GEONODE_URL, 1_500_000) {
             let mut seen: HashSet<(String, u16)> = candidates
                 .iter()
@@ -1898,34 +2078,69 @@ fn sync_public_region_servers_internal(
             }
         }
     }
+    let attempted: HashSet<(String, u16)> = candidates
+        .iter()
+        .map(|c| (c.host.clone(), c.port))
+        .collect();
     if candidates.is_empty() {
         return Err("No public multi-region proxy servers were returned".to_string());
     }
 
     let probe_batch = |batch: Vec<DiscoveryCandidate>| -> Vec<(DiscoveryCandidate, u64)> {
-        let handles: Vec<_> = batch
-            .into_iter()
-            .filter(|c| !(is_loopback_host(&c.host) && c.port == self_port) && c.port > 0)
-            .map(|cand| {
-                std::thread::spawn(move || {
-                    let rtt = probe_remote_tunnel_candidate(&cand);
-                    (cand, rtt)
+        let queue: Arc<Mutex<std::collections::VecDeque<DiscoveryCandidate>>> = Arc::new(
+            Mutex::new(
+                batch
+                    .into_iter()
+                    .filter(|c| !(is_loopback_host(&c.host) && c.port == self_port) && c.port > 0)
+                    .collect(),
+            ),
+        );
+        let results: Arc<Mutex<Vec<(DiscoveryCandidate, u64)>>> = Arc::new(Mutex::new(Vec::new()));
+        let worker_count = queue.lock().map(|q| q.len()).unwrap_or(0).min(20);
+        let mut handles = Vec::with_capacity(worker_count);
+        for _ in 0..worker_count {
+            let q = Arc::clone(&queue);
+            let res = Arc::clone(&results);
+            let rt_flag = Arc::clone(runtime);
+            if let Ok(h) = std::thread::Builder::new()
+                .name("tpt-vpn-probe".to_string())
+                .spawn(move || loop {
+                    if rt_flag.shutdown.load(Ordering::Acquire) {
+                        break;
+                    }
+                    let cand = q.lock().ok().and_then(|mut g| g.pop_front());
+                    let Some(cand) = cand else { break };
+                    if let Some(rtt) = probe_remote_tunnel_candidate(&cand) {
+                        if let Ok(mut out) = res.lock() {
+                            out.push((cand, rtt));
+                        }
+                    }
                 })
-            })
-            .collect();
-        handles
-            .into_iter()
-            .filter_map(|h| match h.join() {
-                Ok((cand, Some(rtt))) => Some((cand, rtt)),
-                _ => None,
-            })
-            .collect()
+            {
+                handles.push(h);
+            }
+        }
+        for h in handles {
+            let _ = h.join();
+        }
+        Arc::try_unwrap(results)
+            .ok()
+            .and_then(|m| m.into_inner().ok())
+            .unwrap_or_default()
     };
 
+    if runtime.shutdown.load(Ordering::Acquire) {
+        return Err("VPN server shutting down".to_string());
+    }
     let mut probed = probe_batch(candidates);
-    if probed.is_empty() {
+    if !geonode_fetched && probed.len() < 12 && !runtime.shutdown.load(Ordering::Acquire) {
         if let Ok(body) = winhttp_get_text(GEONODE_URL, 1_500_000) {
-            probed = probe_batch(parse_public_region_proxies(&body, 6, 80));
+            let mut seen = attempted;
+            let extra: Vec<DiscoveryCandidate> = parse_public_region_proxies(&body, 6, 80)
+                .into_iter()
+                .filter(|c| seen.insert((c.host.clone(), c.port)))
+                .collect();
+            probed.extend(probe_batch(extra));
         }
     }
     probed.sort_by_key(|(cand, rtt)| {
@@ -1933,13 +2148,13 @@ fn sync_public_region_servers_internal(
         rtt.saturating_add(http_penalty)
     });
 
-    let mut live = Vec::new();
+    let mut live: Vec<(DiscoveryCandidate, u64)> = Vec::new();
     let mut per_country: HashMap<String, usize> = HashMap::new();
-    for (cand, _) in probed {
+    for (cand, rtt) in probed {
         let cnt = per_country.entry(cand.country_code.clone()).or_insert(0);
         if *cnt < 4 && live.len() < 32 {
             *cnt += 1;
-            live.push(cand);
+            live.push((cand, rtt));
         }
     }
     if live.is_empty() {
@@ -1947,8 +2162,9 @@ fn sync_public_region_servers_internal(
     }
 
     let live_count = live.len();
-    let live_ids: HashSet<String> = live.iter().map(|c| c.id.clone()).collect();
-    if let Ok(mut cfg) = runtime.config.write() {
+    let live_ids: HashSet<String> = live.iter().map(|(c, _)| c.id.clone()).collect();
+    let mut measured_rtts: HashMap<String, u64> = HashMap::with_capacity(live_count);
+    let updated_cfg = if let Ok(mut cfg) = runtime.config.write() {
         let active_id = cfg.active_server_id.clone();
         cfg.servers.retain(|s| {
             !s.id.starts_with("pub-") || s.id == active_id || live_ids.contains(&s.id)
@@ -1956,7 +2172,8 @@ fn sync_public_region_servers_internal(
         cfg.server_meta.retain(|id, _| {
             !id.starts_with("pub-") || id == &active_id || live_ids.contains(id)
         });
-        for cand in live {
+        for (cand, rtt) in live {
+            measured_rtts.insert(cand.id.clone(), rtt);
             if cfg
                 .servers
                 .iter()
@@ -1989,11 +2206,26 @@ fn sync_public_region_servers_internal(
         }
         cfg.normalize();
         runtime.config_epoch.fetch_add(1, Ordering::Release);
+        Some(cfg.clone())
+    } else {
+        None
+    };
+    if let Some(cfg) = updated_cfg {
+        let mut merged = merge_metrics_with_config(runtime, &cfg);
+        for (id, rtt) in measured_rtts {
+            if let Some(m) = merged.get_mut(&id) {
+                m.reachable = true;
+                m.latency_ms = Some(rtt);
+                m.route_score = Some(rtt);
+            }
+        }
+        if let Ok(mut mguard) = runtime.server_metrics.write() {
+            *mguard = merged;
+        }
     }
     if let Ok(mut guard) = runtime.last_error.lock() {
         *guard = None;
     }
-    probe_all_servers_internal(runtime);
     runtime.notify_state_change(true);
     Ok(live_count)
 }
@@ -2010,7 +2242,7 @@ fn maybe_replenish_public_regions(runtime: &Arc<VpnRuntime>, self_port: u16) {
             .config
             .read()
             .map(|cfg| {
-                if !cfg.enabled || !cfg.auto_optimize_route {
+                if !cfg.enabled || !cfg.auto_optimize_route || cfg.kill_switch {
                     return false;
                 }
                 let using_public_or_fallback = cfg.active_server_id.starts_with("pub-")
@@ -2047,14 +2279,14 @@ fn maybe_replenish_public_regions(runtime: &Arc<VpnRuntime>, self_port: u16) {
         return;
     }
     if let Ok(mut last) = runtime.last_auto_region_sync.lock() {
-        if last.is_some_and(|t| t.elapsed() < Duration::from_secs(120)) {
+        if last.is_some_and(|t| t.elapsed() < Duration::from_secs(45)) {
             return;
         }
         *last = Some(Instant::now());
     }
     if sync_public_region_servers_internal(runtime, self_port).is_ok() {
         let epoch = runtime.config_epoch.load(Ordering::Acquire);
-        optimize_route_internal_with_epoch(runtime, epoch);
+        optimize_route_internal_inner(runtime, false, Some(epoch), false);
     }
 }
 
@@ -2098,7 +2330,7 @@ impl VpnProxyServer {
                     let prev_conns = accept_rt
                         .active_conns
                         .fetch_add(1, Ordering::AcqRel);
-                    if prev_conns >= 256 {
+                    if prev_conns >= 512 {
                         accept_rt.active_conns.fetch_sub(1, Ordering::Release);
                         drop(stream);
                         continue;
@@ -2140,7 +2372,7 @@ impl VpnProxyServer {
                         let should_opt = opt_rt
                             .config
                             .read()
-                            .map(|c| c.enabled && c.auto_optimize_route)
+                            .map(|c| c.enabled && c.auto_optimize_route && !c.kill_switch)
                             .unwrap_or(false);
                         if should_opt {
                             let epoch = opt_rt.config_epoch.load(Ordering::Acquire);
@@ -2220,6 +2452,9 @@ impl VpnProxyServer {
         if !enabled || active_changed {
             self.runtime.consecutive_failures.store(0, Ordering::Release);
             self.runtime.last_success_ms.store(0, Ordering::Release);
+        }
+        if !enabled {
+            self.runtime.ever_connected.store(false, Ordering::Release);
         }
         self.runtime.clear_detected_protocols();
         if let Ok(mut m_guard) = self.runtime.server_metrics.write() {
@@ -2475,24 +2710,16 @@ impl VpnProxyServer {
                 None
             };
             let sink_port = _probe_sink.as_ref().map(|s| s.port).unwrap_or(0);
-            let handles: Vec<_> = region_servers
-                .iter()
-                .cloned()
-                .map(|srv| {
-                    let c = cfg_snap.clone();
-                    let rt = Arc::clone(&self.runtime);
-                    std::thread::spawn(move || {
-                        let m = probe_server_samples(&c, &srv, &rt.doh, 1, sink_port, Some(&rt));
-                        (srv.id, m)
-                    })
-                })
-                .collect();
-            let mut fresh = Vec::new();
-            for h in handles {
-                if let Ok((id, m)) = h.join() {
-                    metrics_snap.insert(id.clone(), m.clone());
-                    fresh.push((id, m));
-                }
+            let fresh = probe_servers_bounded(
+                &self.runtime,
+                &cfg_snap,
+                &region_servers,
+                1,
+                sink_port,
+                None,
+            );
+            for (id, m) in &fresh {
+                metrics_snap.insert(id.clone(), m.clone());
             }
             if let Ok(mut guard) = self.runtime.server_metrics.write() {
                 for (id, m) in fresh {
@@ -2589,6 +2816,7 @@ impl VpnProxyServer {
     }
 
     pub fn quick_connect(&self) {
+        #[cfg(not(test))]
         let _ = self.discover_local_servers_inner(false);
         probe_all_servers_internal(&self.runtime);
 
@@ -3068,24 +3296,66 @@ fn parse_candidate_socket_addr(host: &str, port: u16) -> Option<SocketAddr> {
     format!("{host}:{port}").parse::<SocketAddr>().ok()
 }
 
-fn probe_discovery_candidate(cand: &DiscoveryCandidate) -> bool {
-    let Some(addr) = parse_candidate_socket_addr(&cand.host, cand.port) else {
-        return false;
-    };
+fn probe_socks5_addr(addr: SocketAddr) -> bool {
     let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(150)) else {
         return false;
     };
     let _ = stream.set_read_timeout(Some(Duration::from_millis(150)));
     let _ = stream.set_write_timeout(Some(Duration::from_millis(150)));
+    if stream.write_all(&[0x05, 0x01, 0x00]).is_err() {
+        return false;
+    }
+    let mut reply = [0u8; 2];
+    stream.read_exact(&mut reply).is_ok() && reply[0] == 0x05 && reply[1] != 0xFF
+}
+
+fn probe_http_connect_reply(stream: &mut dyn TunnelStream) -> bool {
+    if stream
+        .write_all(b"CONNECT invalid.invalid:443 HTTP/1.1\r\nHost: invalid.invalid:443\r\n\r\n")
+        .is_err()
+    {
+        return false;
+    }
+    let mut reply = [0u8; 24];
+    let Ok(n) = stream.read(&mut reply) else {
+        return false;
+    };
+    let head = std::str::from_utf8(&reply[..n]).unwrap_or("");
+    head.starts_with("HTTP/1.") && (head.contains(" 200") || head.contains(" 407"))
+}
+
+fn probe_http_proxy_addr(addr: SocketAddr) -> bool {
+    let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(150)) else {
+        return false;
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(150)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(150)));
+    probe_http_connect_reply(&mut stream)
+}
+
+fn probe_https_proxy_addr(addr: SocketAddr, host: &str) -> bool {
+    let Ok(stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(200)) else {
+        return false;
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(250)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(250)));
+    let Ok(mut tls) = SchannelStream::connect_with_timeout(stream, host, Duration::from_millis(250))
+    else {
+        return false;
+    };
+    probe_http_connect_reply(&mut tls)
+}
+
+fn probe_discovery_candidate(cand: &DiscoveryCandidate) -> bool {
+    let Some(addr) = parse_candidate_socket_addr(&cand.host, cand.port) else {
+        return false;
+    };
     match cand.protocol {
-        VpnProtocol::Socks5 => {
-            if stream.write_all(&[0x05, 0x01, 0x00]).is_err() {
-                return false;
-            }
-            let mut reply = [0u8; 2];
-            stream.read_exact(&mut reply).is_ok() && reply[0] == 0x05
-        }
-        _ => true,
+        VpnProtocol::Socks5 => probe_socks5_addr(addr),
+        VpnProtocol::Http => probe_http_proxy_addr(addr),
+        VpnProtocol::Https => probe_https_proxy_addr(addr, &cand.host),
+        VpnProtocol::Auto => probe_socks5_addr(addr) || probe_http_proxy_addr(addr),
+        VpnProtocol::DirectDoh => false,
     }
 }
 
@@ -3095,7 +3365,15 @@ const TLS_VERIFY_PROBE_PORT: u16 = 443;
 /// Rejects TLS-intercepting (MITM) or broken-cert proxies by requiring a valid
 /// Windows Root CA + hostname SChannel handshake and HTTP response through the tunnel.
 fn verify_tunneled_tls_integrity(stream: Box<dyn TunnelStream>) -> bool {
-    let Ok(mut tls) = SchannelStream::connect(stream, TLS_VERIFY_PROBE_HOST) else {
+    verify_tunneled_tls_integrity_with_timeout(stream, Duration::from_secs(2))
+}
+
+fn verify_tunneled_tls_integrity_with_timeout(
+    stream: Box<dyn TunnelStream>,
+    timeout: Duration,
+) -> bool {
+    let Ok(mut tls) = SchannelStream::connect_with_timeout(stream, TLS_VERIFY_PROBE_HOST, timeout)
+    else {
         return false;
     };
     let req = format!(
@@ -3123,7 +3401,7 @@ fn probe_remote_tunnel_candidate(cand: &DiscoveryCandidate) -> Option<u64> {
     let timeout = if is_local {
         Duration::from_millis(1500)
     } else {
-        Duration::from_millis(2500)
+        Duration::from_millis(2000)
     };
     let mut stream = TcpStream::connect_timeout(&addr, timeout).ok()?;
     let _ = stream.set_nodelay(true);
@@ -3183,7 +3461,14 @@ fn probe_remote_tunnel_candidate(cand: &DiscoveryCandidate) -> Option<u64> {
         };
         verify_tunneled_tls_integrity(tunneled)
     };
-    ok.then(|| started.elapsed().as_millis().max(1) as u64)
+    if !ok {
+        return None;
+    }
+    let rtt = started.elapsed().as_millis().max(1) as u64;
+    if !is_local && rtt > 1800 {
+        return None;
+    }
+    Some(rtt)
 }
 
 fn read_windows_ie_proxy_candidates(self_port: u16) -> Vec<DiscoveryCandidate> {
@@ -3444,10 +3729,15 @@ pub fn parse_server_import(raw: &str) -> Result<Vec<(VpnServer, VpnServerMeta)>,
         if port == 0 {
             return Err(format!("Proxy URI '{item}' has port 0"));
         }
-        let username = (!parsed.username().is_empty()).then(|| parsed.username().to_string());
-        let password = parsed.password().map(ToString::to_string);
+        let username = (!parsed.username().is_empty())
+            .then(|| percent_decode_uri_component(parsed.username()));
+        let password = parsed.password().map(percent_decode_uri_component);
 
-        let frag = parsed.fragment().unwrap_or("").trim();
+        let frag_decoded = parsed
+            .fragment()
+            .map(percent_decode_uri_component)
+            .unwrap_or_default();
+        let frag = frag_decoded.trim();
         let (country_code, city, name) = if !frag.is_empty() {
             let parts: Vec<&str> = frag.split('|').map(str::trim).collect();
             match parts.as_slice() {
@@ -3553,6 +3843,7 @@ fn probe_proxy_protocol_over(
     server: &VpnServer,
     proto: VpnProtocol,
     sink_port: u16,
+    allow_plaintext_auth: bool,
 ) -> ProbeOutcome {
     match proto {
         VpnProtocol::DirectDoh => ProbeOutcome::Ok,
@@ -3599,12 +3890,15 @@ fn probe_proxy_protocol_over(
             }
             ProbeOutcome::Ok
         }
-        VpnProtocol::Http => probe_http_connect_over(stream, server, sink_port),
+        VpnProtocol::Http => probe_http_connect_over(stream, server, sink_port, allow_plaintext_auth),
         VpnProtocol::Https => {
-            let Ok(tls) = SchannelStream::connect(stream, &server.host) else {
-                return ProbeOutcome::Failed;
-            };
-            probe_http_connect_over(Box::new(tls), server, sink_port)
+            match SchannelStream::connect_with_timeout(stream, &server.host, Duration::from_millis(1800)) {
+                Ok(tls) => probe_http_connect_over(Box::new(tls), server, sink_port, true),
+                Err(e) if is_definitive_protocol_rejection(VpnProtocol::Https, &e) => {
+                    ProbeOutcome::ProtocolRejected
+                }
+                Err(_) => ProbeOutcome::Failed,
+            }
         }
     }
 }
@@ -3613,6 +3907,7 @@ fn probe_http_connect_over(
     mut stream: Box<dyn TunnelStream>,
     server: &VpnServer,
     sink_port: u16,
+    send_auth: bool,
 ) -> ProbeOutcome {
     let remote = !is_loopback_host(&server.host);
     let target = if remote {
@@ -3621,10 +3916,12 @@ fn probe_http_connect_over(
         format!("127.0.0.1:{sink_port}")
     };
     let mut req = format!("CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n");
-    if let Some(auth) =
-        basic_proxy_auth_header(server.username.as_deref(), server.password.as_deref())
-    {
-        req.push_str(&format!("Proxy-Authorization: {auth}\r\n"));
+    if send_auth {
+        if let Some(auth) =
+            basic_proxy_auth_header(server.username.as_deref(), server.password.as_deref())
+        {
+            req.push_str(&format!("Proxy-Authorization: {auth}\r\n"));
+        }
     }
     req.push_str("Connection: close\r\n\r\n");
     if stream.write_all(req.as_bytes()).is_err() || stream.flush().is_err() {
@@ -3662,7 +3959,7 @@ fn probe_http_connect_over(
         } else {
             ProbeOutcome::Failed
         }
-    } else if (100..600).contains(&code) {
+    } else if (200..300).contains(&code) {
         ProbeOutcome::Ok
     } else {
         ProbeOutcome::Failed
@@ -3745,6 +4042,10 @@ fn probe_server_samples_with_timeout(
         None
     };
 
+    let server_doh_provider = effective_direct_doh_provider(cfg, false);
+    let self_port = runtime
+        .map(|rt| rt.local_port.load(Ordering::Relaxed))
+        .unwrap_or(0);
     let mut rtts = Vec::with_capacity(samples);
     for _ in 0..samples {
         if runtime.is_some_and(|rt| rt.shutdown.load(Ordering::Acquire)) {
@@ -3753,18 +4054,19 @@ fn probe_server_samples_with_timeout(
         if proto == VpnProtocol::Auto {
             if let Some(dp) = detected_proto {
                 let start = Instant::now();
-                let outcome = match connect_host_port_with_doh(
+                let outcome = match connect_host_port_with_doh_checked(
                     &probe_host,
                     probe_port,
                     timeout,
-                    cfg.doh_provider,
+                    server_doh_provider,
                     cfg.doh_custom_url.as_deref(),
                     doh,
+                    self_port,
                 ) {
                     Ok(stream) => {
                         let _ = stream.set_read_timeout(Some(timeout));
                         let _ = stream.set_write_timeout(Some(timeout));
-                        probe_proxy_protocol_over(Box::new(stream), server, dp, sink_port)
+                        probe_proxy_protocol_over(Box::new(stream), server, dp, sink_port, true)
                     }
                     Err(_) => ProbeOutcome::Failed,
                 };
@@ -3783,32 +4085,64 @@ fn probe_server_samples_with_timeout(
                 }
             }
 
-            let try_order = if probe_port == 443 || probe_port == 8443 {
-                [VpnProtocol::Https, VpnProtocol::Socks5, VpnProtocol::Http]
-            } else {
-                [VpnProtocol::Socks5, VpnProtocol::Http, VpnProtocol::Https]
-            };
+            let try_order = auto_try_order(probe_port);
             for cand_p in try_order {
                 let start = Instant::now();
-                let Ok(stream) = connect_host_port_with_doh(
+                let Ok(stream) = connect_host_port_with_doh_checked(
                     &probe_host,
                     probe_port,
                     timeout,
-                    cfg.doh_provider,
+                    server_doh_provider,
                     cfg.doh_custom_url.as_deref(),
                     doh,
+                    self_port,
                 ) else {
                     break;
                 };
                 let _ = stream.set_read_timeout(Some(timeout));
                 let _ = stream.set_write_timeout(Some(timeout));
-                match probe_proxy_protocol_over(Box::new(stream), server, cand_p, sink_port) {
+                match probe_proxy_protocol_over(
+                    Box::new(stream),
+                    server,
+                    cand_p,
+                    sink_port,
+                    cand_p != VpnProtocol::Http,
+                ) {
                     ProbeOutcome::Ok => {
                         detected_proto = Some(cand_p);
                         rtts.push(start.elapsed().as_millis().max(1) as u64);
                         break;
                     }
                     ProbeOutcome::ProtocolRejected => {
+                        if cand_p == VpnProtocol::Http
+                            && server.username.as_deref().is_some_and(|u| !u.is_empty())
+                        {
+                            // Peer confirmed HTTP proxy via 407; retry once with credentials.
+                            if let Ok(auth_stream) = connect_host_port_with_doh_checked(
+                                &probe_host,
+                                probe_port,
+                                timeout,
+                                server_doh_provider,
+                                cfg.doh_custom_url.as_deref(),
+                                doh,
+                                self_port,
+                            ) {
+                                let _ = auth_stream.set_read_timeout(Some(timeout));
+                                let _ = auth_stream.set_write_timeout(Some(timeout));
+                                if probe_proxy_protocol_over(
+                                    Box::new(auth_stream),
+                                    server,
+                                    VpnProtocol::Http,
+                                    sink_port,
+                                    true,
+                                ) == ProbeOutcome::Ok
+                                {
+                                    detected_proto = Some(VpnProtocol::Http);
+                                    rtts.push(start.elapsed().as_millis().max(1) as u64);
+                                    break;
+                                }
+                            }
+                        }
                         detected_proto = Some(cand_p);
                         break;
                     }
@@ -3817,18 +4151,19 @@ fn probe_server_samples_with_timeout(
             }
         } else {
             let start = Instant::now();
-            let ok = match connect_host_port_with_doh(
+            let ok = match connect_host_port_with_doh_checked(
                 &probe_host,
                 probe_port,
                 timeout,
-                cfg.doh_provider,
+                server_doh_provider,
                 cfg.doh_custom_url.as_deref(),
                 doh,
+                self_port,
             ) {
                 Ok(stream) => {
                     let _ = stream.set_read_timeout(Some(timeout));
                     let _ = stream.set_write_timeout(Some(timeout));
-                    probe_proxy_protocol_over(Box::new(stream), server, proto, sink_port)
+                    probe_proxy_protocol_over(Box::new(stream), server, proto, sink_port, true)
                         == ProbeOutcome::Ok
                 }
                 Err(_) => false,
@@ -3915,34 +4250,16 @@ fn probe_all_servers_internal_with_budget(
         None
     };
     let sink_port = _probe_sink.as_ref().map(|s| s.port).unwrap_or(0);
-    let handles: Vec<_> = cfg
-        .servers
-        .iter()
-        .cloned()
-        .map(|srv| {
-            let cfg_c = cfg.clone();
-            let rt_c = Arc::clone(runtime);
-            std::thread::spawn(move || {
-                let m = probe_server_samples_with_timeout(
-                    &cfg_c,
-                    &srv,
-                    &rt_c.doh,
-                    samples,
-                    sink_port,
-                    Some(&rt_c),
-                    remote_timeout,
-                );
-                (srv.id, m)
-            })
-        })
-        .collect();
-
-    let mut next_metrics = BTreeMap::new();
-    for h in handles {
-        if let Ok((id, m)) = h.join() {
-            next_metrics.insert(id, m);
-        }
-    }
+    let next_metrics: BTreeMap<String, VpnServerMetrics> = probe_servers_bounded(
+        runtime,
+        &cfg,
+        &cfg.servers,
+        samples,
+        sink_port,
+        Some(remote_timeout),
+    )
+    .into_iter()
+    .collect();
     if runtime.shutdown.load(Ordering::Acquire)
         || runtime.config_epoch.load(Ordering::Acquire) != probe_epoch
     {
@@ -3956,18 +4273,29 @@ fn probe_all_servers_internal_with_budget(
     }
 }
 
-fn is_unconfigured_builtin_localhost_preset(cfg: &VpnConfig, server: &VpnServer) -> bool {
-    server.builtin
-        && is_loopback_host(&server.host)
-        && effective_protocol(cfg, server) != VpnProtocol::DirectDoh
-        && cfg.servers.iter().all(|s| s.builtin)
+fn percent_decode_uri_component(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(h), Some(l)) = (
+                (bytes[i + 1] as char).to_digit(16),
+                (bytes[i + 2] as char).to_digit(16),
+            ) {
+                out.push(((h << 4) | l) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
 }
 
-fn should_hard_block_kill_switch(cfg: &VpnConfig) -> bool {
+fn should_hard_block_kill_switch(cfg: &VpnConfig, _runtime: &VpnRuntime) -> bool {
     cfg.kill_switch
-        && !cfg
-            .active_server()
-            .is_some_and(|s| is_unconfigured_builtin_localhost_preset(cfg, s))
 }
 
 fn optimize_route_internal(runtime: &Arc<VpnRuntime>) {
@@ -4048,7 +4376,15 @@ fn optimize_route_internal_inner(
                     .collect();
                 if sc.is_empty() { entries.clone() } else { sc }
             };
-            let preferred_exits: Vec<VpnServer> = {
+            let mut preferred_entries = preferred_entries;
+            preferred_entries.sort_by_key(|s| {
+                metrics
+                    .get(&s.id)
+                    .and_then(|m| m.route_score)
+                    .unwrap_or(u64::MAX)
+            });
+            preferred_entries.truncate(4);
+            let mut preferred_exits: Vec<VpnServer> = {
                 let non_sc: Vec<VpnServer> = entries
                     .iter()
                     .filter(|s| !is_sc_entry(s))
@@ -4056,6 +4392,13 @@ fn optimize_route_internal_inner(
                     .collect();
                 if non_sc.is_empty() { entries.clone() } else { non_sc }
             };
+            preferred_exits.sort_by_key(|s| {
+                metrics
+                    .get(&s.id)
+                    .and_then(|m| m.route_score)
+                    .unwrap_or(u64::MAX)
+            });
+            preferred_exits.truncate(4);
             let mut list = Vec::new();
             for entry in &preferred_entries {
                 for exit in &preferred_exits {
@@ -4096,7 +4439,22 @@ fn optimize_route_internal_inner(
         };
         let sink_port = _probe_sink.as_ref().map(|s| s.port).unwrap_or(0);
 
+        let mhop_deadline = Instant::now()
+            + if startup_budget {
+                Duration::from_secs(4)
+            } else {
+                Duration::from_secs(12)
+            };
         for (entry, exit) in &pairs {
+            if Instant::now() >= mhop_deadline {
+                break;
+            }
+            if runtime.shutdown.load(Ordering::Acquire)
+                || expected_epoch
+                    .is_some_and(|epoch| runtime.config_epoch.load(Ordering::Acquire) != epoch)
+            {
+                return;
+            }
             let entry_proto = effective_protocol(&cfg_snapshot, entry);
             let entry_port = effective_port(&cfg_snapshot, entry);
             let exit_proto = effective_protocol(&cfg_snapshot, exit);
@@ -4137,7 +4495,7 @@ fn optimize_route_internal_inner(
                     entry_port,
                     &exit.host,
                     exit_port,
-                    cfg_snapshot.doh_provider,
+                    effective_direct_doh_provider(&cfg_snapshot, false),
                     cfg_snapshot.doh_custom_url.as_deref(),
                     &runtime.doh,
                     mhop_timeout,
@@ -4146,7 +4504,14 @@ fn optimize_route_internal_inner(
                     break;
                 };
                 let _ = entry_stream.set_io_timeouts(Some(mhop_io_timeout));
-                match probe_proxy_protocol_over(entry_stream, exit, cand, sink_port) {
+                let allow_plaintext_auth = exit_proto != VpnProtocol::Auto || cand != VpnProtocol::Http;
+                match probe_proxy_protocol_over(
+                    entry_stream,
+                    exit,
+                    cand,
+                    sink_port,
+                    allow_plaintext_auth,
+                ) {
                     ProbeOutcome::Ok => {
                         if exit_proto == VpnProtocol::Auto {
                             runtime.set_detected_protocol(exit, exit_port, cand);
@@ -4235,13 +4600,10 @@ fn optimize_route_internal_inner(
                 }
             } else {
                 let current_active = cfg.active_server();
-                let current_is_unconfigured_builtin = current_active
-                    .is_some_and(|s| is_unconfigured_builtin_localhost_preset(&cfg, s));
                 let locked_region: Option<String> = current_active
                     .filter(|s| {
                         s.id.starts_with("pub-")
                             && effective_protocol(&cfg, s) != VpnProtocol::DirectDoh
-                            && !is_unconfigured_builtin_localhost_preset(&cfg, s)
                     })
                     .map(|s| server_country_code(&cfg, s).to_string())
                     .filter(|cc| !cc.is_empty());
@@ -4293,8 +4655,8 @@ fn optimize_route_internal_inner(
                         cfg.normalize();
                         config_mutated = true;
                     }
-                } else if (locked_region.is_none() || current_is_unconfigured_builtin)
-                    && (!cfg.kill_switch || current_is_unconfigured_builtin)
+                } else if locked_region.is_none()
+                    && !cfg.kill_switch
                     && !current_metric.as_ref().map(|m| m.reachable).unwrap_or(false)
                     && cfg.servers.iter().any(|s| s.id == "direct-doh")
                 {
@@ -4544,7 +4906,7 @@ fn check_netshield(runtime: &Arc<VpnRuntime>, cfg: &VpnConfig, host: &str) -> bo
         .trim_matches(['[', ']'])
         .trim_end_matches('.')
         .to_ascii_lowercase();
-    let Some(cat) = checker(&clean) else {
+    let Some(cat) = checker(&clean, cfg.netshield) else {
         return false;
     };
     let blocked = match (cfg.netshield, cat) {
@@ -4595,29 +4957,56 @@ enum HttpExchangeOutcome {
     },
 }
 
-fn spawn_pub_replenish_if_needed(runtime: &Arc<VpnRuntime>, server_id: &str) {
-    #[cfg(not(test))]
-    if server_id.starts_with("pub-")
-        && runtime
-            .replenish_in_flight
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
-    {
-        let rt_clone = Arc::clone(runtime);
-        let self_port = runtime.local_port.load(Ordering::Relaxed);
-        if std::thread::Builder::new()
-            .name("tpt-vpn-replenish".to_string())
-            .spawn(move || {
-                maybe_replenish_public_regions(&rt_clone, self_port);
-                rt_clone.replenish_in_flight.store(false, Ordering::Release);
+fn probe_servers_bounded(
+    runtime: &Arc<VpnRuntime>,
+    cfg: &VpnConfig,
+    servers: &[VpnServer],
+    samples: usize,
+    sink_port: u16,
+    remote_timeout: Option<Duration>,
+) -> Vec<(String, VpnServerMetrics)> {
+    let queue: Arc<Mutex<std::collections::VecDeque<VpnServer>>> =
+        Arc::new(Mutex::new(servers.iter().cloned().collect()));
+    let results: Arc<Mutex<Vec<(String, VpnServerMetrics)>>> = Arc::new(Mutex::new(Vec::new()));
+    let worker_count = servers.len().min(12);
+    let mut handles = Vec::with_capacity(worker_count);
+    for _ in 0..worker_count {
+        let q = Arc::clone(&queue);
+        let res = Arc::clone(&results);
+        let cfg_c = cfg.clone();
+        let rt_c = Arc::clone(runtime);
+        if let Ok(h) = std::thread::Builder::new()
+            .name("tpt-vpn-probe".to_string())
+            .spawn(move || loop {
+                let srv = q.lock().ok().and_then(|mut g| g.pop_front());
+                let Some(srv) = srv else { break };
+                let m = match remote_timeout {
+                    Some(timeout) => probe_server_samples_with_timeout(
+                        &cfg_c,
+                        &srv,
+                        &rt_c.doh,
+                        samples,
+                        sink_port,
+                        Some(&rt_c),
+                        timeout,
+                    ),
+                    None => probe_server_samples(&cfg_c, &srv, &rt_c.doh, samples, sink_port, Some(&rt_c)),
+                };
+                if let Ok(mut out) = res.lock() {
+                    out.push((srv.id, m));
+                }
             })
-            .is_err()
         {
-            runtime.replenish_in_flight.store(false, Ordering::Release);
+            handles.push(h);
         }
     }
-    #[cfg(test)]
-    let _ = (runtime, server_id);
+    for h in handles {
+        let _ = h.join();
+    }
+    Arc::try_unwrap(results)
+        .ok()
+        .and_then(|m| m.into_inner().ok())
+        .unwrap_or_default()
 }
 
 enum HttpForwardUpstream {
@@ -4646,13 +5035,16 @@ fn connect_http_forwarding_with_failover(
     } else {
         Duration::from_secs(10)
     };
-    let mut first_err = match connect_host_port_with_doh(
+    let server_doh_provider = effective_direct_doh_provider(cfg, false);
+    let self_port = runtime.local_port.load(Ordering::Relaxed);
+    let mut first_err = match connect_host_port_with_doh_checked(
         &server.host,
         srv_port,
         timeout,
-        cfg.doh_provider,
+        server_doh_provider,
         cfg.doh_custom_url.as_deref(),
         doh,
+        self_port,
     ) {
         Ok(s) => {
             return Ok(HttpForwardUpstream::HttpProxy {
@@ -4667,13 +5059,14 @@ fn connect_http_forwarding_with_failover(
 
     if is_transient_proxy_error(&first_err) {
         std::thread::sleep(Duration::from_millis(150));
-        match connect_host_port_with_doh(
+        match connect_host_port_with_doh_checked(
             &server.host,
             srv_port,
             Duration::from_secs(4),
-            cfg.doh_provider,
+            server_doh_provider,
             cfg.doh_custom_url.as_deref(),
             doh,
+            self_port,
         ) {
             Ok(s) => {
                 return Ok(HttpForwardUpstream::HttpProxy {
@@ -4726,13 +5119,14 @@ fn connect_http_forwarding_with_failover(
             };
             let b_http_fwd = b_proto == VpnProtocol::Http || b_cached == Some(VpnProtocol::Http);
             let res: Result<HttpForwardUpstream, String> = if b_http_fwd {
-                connect_host_port_with_doh(
+                connect_host_port_with_doh_checked(
                     &backup.host,
                     b_port,
                     Duration::from_secs(4),
-                    cfg.doh_provider,
+                    server_doh_provider,
                     cfg.doh_custom_url.as_deref(),
                     doh,
+                    self_port,
                 )
                 .map(|s| HttpForwardUpstream::HttpProxy {
                     stream: Box::new(s),
@@ -4748,7 +5142,7 @@ fn connect_http_forwarding_with_failover(
                     b_port,
                     target_host,
                     target_port,
-                    cfg.doh_provider,
+                    server_doh_provider,
                     cfg.doh_custom_url.as_deref(),
                     doh,
                     Duration::from_secs(4),
@@ -4855,7 +5249,9 @@ fn handle_client(mut client: TcpStream, runtime: &Arc<VpnRuntime>) {
                 return;
             };
             let self_port = runtime.local_port.load(Ordering::Relaxed);
-            if self_port != 0 && port == self_port && is_loopback_host(&host) {
+            if (self_port != 0 && port == self_port && is_loopback_host(&host))
+                || is_link_local_metadata_host(&host)
+            {
                 let _ = client.write_all(
                     b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
                 );
@@ -4885,31 +5281,9 @@ fn handle_client(mut client: TcpStream, runtime: &Arc<VpnRuntime>) {
                         runtime.record_upstream_success();
                         s
                     }
-                    Err(msg) if should_hard_block_kill_switch(&cfg) => {
+                    Err(msg) if should_hard_block_kill_switch(&cfg, runtime) => {
                         runtime.blocked_conns.fetch_add(1, Ordering::Relaxed);
-                        let tripped = runtime.record_upstream_kill_switch_failure(msg);
-                        #[cfg(not(test))]
-                        if tripped
-                            && cfg.active_server_id.starts_with("pub-")
-                            && runtime
-                                .replenish_in_flight
-                                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-                                .is_ok()
-                        {
-                            let rt_clone = Arc::clone(runtime);
-                            let self_port = runtime.local_port.load(Ordering::Relaxed);
-                            if std::thread::Builder::new()
-                                .name("tpt-vpn-replenish".to_string())
-                                .spawn(move || {
-                                    maybe_replenish_public_regions(&rt_clone, self_port);
-                                    rt_clone.replenish_in_flight.store(false, Ordering::Release);
-                                })
-                                .is_err()
-                            {
-                                runtime.replenish_in_flight.store(false, Ordering::Release);
-                            }
-                        }
-                        let _ = tripped;
+                        let _ = runtime.record_upstream_kill_switch_failure(msg);
                         let _ = client.write_all(
                             b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
                         );
@@ -4921,7 +5295,7 @@ fn handle_client(mut client: TcpStream, runtime: &Arc<VpnRuntime>) {
                             "Upstream unreachable; using Direct + DoH fallback: {msg}"
                         )));
                         runtime.notify_state_change(true);
-                        match connect_direct_with_doh(&cfg, &host, port, &runtime.doh) {
+                        match connect_direct_with_doh_checked(&cfg, &host, port, &runtime.doh, false, self_port) {
                             Ok(s) => Box::new(DpiSplitStream::new(s)),
                             Err(_) => {
                                 let _ = client.write_all(
@@ -4933,7 +5307,8 @@ fn handle_client(mut client: TcpStream, runtime: &Arc<VpnRuntime>) {
                     }
                 }
             } else {
-                match connect_direct_with_doh(&cfg, &host, port, &runtime.doh) {
+                let bypassed = cfg.enabled && is_host_bypassed(&host, &cfg.bypass_domains);
+                match connect_direct_with_doh_checked(&cfg, &host, port, &runtime.doh, bypassed, self_port) {
                     Ok(s) => Box::new(s),
                     Err(_) => {
                         let _ = client.write_all(
@@ -4961,7 +5336,9 @@ fn handle_client(mut client: TcpStream, runtime: &Arc<VpnRuntime>) {
             return;
         };
         let self_port = runtime.local_port.load(Ordering::Relaxed);
-        if self_port != 0 && port == self_port && is_loopback_host(&host) {
+        if (self_port != 0 && port == self_port && is_loopback_host(&host))
+            || is_link_local_metadata_host(&host)
+        {
             let _ = client.write_all(
                 b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
             );
@@ -5072,12 +5449,9 @@ fn handle_client(mut client: TcpStream, runtime: &Arc<VpnRuntime>) {
                                 build_origin_http_head(method, &origin_path, version, &head_str),
                             )
                         }
-                        Err(msg) if should_hard_block_kill_switch(&cfg) => {
+                        Err(msg) if should_hard_block_kill_switch(&cfg, runtime) => {
                             runtime.blocked_conns.fetch_add(1, Ordering::Relaxed);
-                            let tripped = runtime.record_upstream_kill_switch_failure(msg);
-                            if tripped {
-                                spawn_pub_replenish_if_needed(runtime, &cfg.active_server_id);
-                            }
+                            let _ = runtime.record_upstream_kill_switch_failure(msg);
                             let _ = client.write_all(
                                 b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
                             );
@@ -5089,7 +5463,7 @@ fn handle_client(mut client: TcpStream, runtime: &Arc<VpnRuntime>) {
                                 "Upstream unreachable; using Direct + DoH fallback: {msg}"
                             )));
                             runtime.notify_state_change(true);
-                            let Ok(s) = connect_direct_with_doh(&cfg, &host, port, &runtime.doh) else {
+                            let Ok(s) = connect_direct_with_doh_checked(&cfg, &host, port, &runtime.doh, false, self_port) else {
                                 let _ = client.write_all(
                                     b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
                                 );
@@ -5110,38 +5484,9 @@ fn handle_client(mut client: TcpStream, runtime: &Arc<VpnRuntime>) {
                                 build_origin_http_head(method, &origin_path, version, &head_str),
                             )
                         }
-                        Err(msg) if should_hard_block_kill_switch(&cfg) => {
+                        Err(msg) if should_hard_block_kill_switch(&cfg, runtime) => {
                             runtime.blocked_conns.fetch_add(1, Ordering::Relaxed);
-                            let tripped = runtime.record_upstream_kill_switch_failure(msg);
-                            #[cfg(not(test))]
-                            if tripped
-                                && cfg.active_server_id.starts_with("pub-")
-                                && runtime
-                                    .replenish_in_flight
-                                    .compare_exchange(
-                                        false,
-                                        true,
-                                        Ordering::AcqRel,
-                                        Ordering::Acquire,
-                                    )
-                                    .is_ok()
-                            {
-                                let rt_clone = Arc::clone(runtime);
-                                let self_port = runtime.local_port.load(Ordering::Relaxed);
-                                if std::thread::Builder::new()
-                                    .name("tpt-vpn-replenish".to_string())
-                                    .spawn(move || {
-                                        maybe_replenish_public_regions(&rt_clone, self_port);
-                                        rt_clone
-                                            .replenish_in_flight
-                                            .store(false, Ordering::Release);
-                                    })
-                                    .is_err()
-                                {
-                                    runtime.replenish_in_flight.store(false, Ordering::Release);
-                                }
-                            }
-                            let _ = tripped;
+                            let _ = runtime.record_upstream_kill_switch_failure(msg);
                             let _ = client.write_all(
                                 b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
                             );
@@ -5153,7 +5498,7 @@ fn handle_client(mut client: TcpStream, runtime: &Arc<VpnRuntime>) {
                                 "Upstream unreachable; using Direct + DoH fallback: {msg}"
                             )));
                             runtime.notify_state_change(true);
-                            let Ok(s) = connect_direct_with_doh(&cfg, &host, port, &runtime.doh) else {
+                            let Ok(s) = connect_direct_with_doh_checked(&cfg, &host, port, &runtime.doh, false, self_port) else {
                                 let _ = client.write_all(
                                     b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
                                 );
@@ -5181,7 +5526,7 @@ fn handle_client(mut client: TcpStream, runtime: &Arc<VpnRuntime>) {
                     "No VPN server configured; using Direct + DoH fallback".to_string(),
                 ));
                 runtime.notify_state_change(true);
-                let Ok(s) = connect_direct_with_doh(&cfg, &host, port, &runtime.doh) else {
+                let Ok(s) = connect_direct_with_doh_checked(&cfg, &host, port, &runtime.doh, false, self_port) else {
                     let _ = client.write_all(
                         b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
                     );
@@ -5193,7 +5538,8 @@ fn handle_client(mut client: TcpStream, runtime: &Arc<VpnRuntime>) {
                 )
             }
         } else {
-            let Ok(s) = connect_direct_with_doh(&cfg, &host, port, &runtime.doh) else {
+            let bypassed = cfg.enabled && is_host_bypassed(&host, &cfg.bypass_domains);
+            let Ok(s) = connect_direct_with_doh_checked(&cfg, &host, port, &runtime.doh, bypassed, self_port) else {
                 let _ = client.write_all(
                     b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
                 );
@@ -5229,12 +5575,9 @@ fn handle_client(mut client: TcpStream, runtime: &Arc<VpnRuntime>) {
                         "HTTP proxy {} ({}:{}) closed during Upgrade",
                         srv.name, srv.host, srv_port
                     );
-                    let tripped = runtime.record_upstream_kill_switch_failure(msg);
-                    if should_hard_block_kill_switch(&cfg) {
+                    let _ = runtime.record_upstream_kill_switch_failure(msg);
+                    if should_hard_block_kill_switch(&cfg, runtime) {
                         runtime.blocked_conns.fetch_add(1, Ordering::Relaxed);
-                        if tripped {
-                            spawn_pub_replenish_if_needed(runtime, &srv.id);
-                        }
                         let _ = client.write_all(
                             b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
                         );
@@ -5341,12 +5684,9 @@ fn handle_client(mut client: TcpStream, runtime: &Arc<VpnRuntime>) {
                                 "HTTP proxy {} ({}:{}) closed before response",
                                 srv.name, srv.host, srv_port
                             );
-                            let tripped = runtime.record_upstream_kill_switch_failure(msg);
-                            if should_hard_block_kill_switch(&cfg) {
+                            let _ = runtime.record_upstream_kill_switch_failure(msg);
+                            if should_hard_block_kill_switch(&cfg, runtime) {
                                 runtime.blocked_conns.fetch_add(1, Ordering::Relaxed);
-                                if tripped {
-                                    spawn_pub_replenish_if_needed(runtime, &srv.id);
-                                }
                                 let _ = client.write_all(
                                     b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
                                 );
@@ -5955,10 +6295,19 @@ fn head_has_upgrade(raw_head: &str) -> bool {
     })
 }
 
-fn build_origin_http_head(method: &str, origin_path: &str, version: &str, raw_head: &str) -> String {
+fn build_http_head(
+    method: &str,
+    target: &str,
+    version: &str,
+    raw_head: &str,
+    proxy_auth: Option<String>,
+) -> String {
     let upgrade = head_has_upgrade(raw_head);
     let chunked = has_chunked_transfer_encoding(raw_head);
-    let mut out = format!("{method} {origin_path} {version}\r\n");
+    let mut out = format!("{method} {target} {version}\r\n");
+    if let Some(auth) = proxy_auth {
+        out.push_str(&format!("Proxy-Authorization: {auth}\r\n"));
+    }
     for line in raw_head.split("\r\n").skip(1) {
         if line.is_empty() {
             continue;
@@ -5983,6 +6332,10 @@ fn build_origin_http_head(method: &str, origin_path: &str, version: &str, raw_he
     out
 }
 
+fn build_origin_http_head(method: &str, origin_path: &str, version: &str, raw_head: &str) -> String {
+    build_http_head(method, origin_path, version, raw_head, None)
+}
+
 fn build_forwarded_http_head(
     method: &str,
     target: &str,
@@ -5991,54 +6344,55 @@ fn build_forwarded_http_head(
     username: Option<&str>,
     password: Option<&str>,
 ) -> String {
-    let upgrade = head_has_upgrade(raw_head);
-    let chunked = has_chunked_transfer_encoding(raw_head);
-    let mut out = format!("{method} {target} {version}\r\n");
-    if let Some(auth) = basic_proxy_auth_header(username, password) {
-        out.push_str(&format!("Proxy-Authorization: {auth}\r\n"));
-    }
-    for line in raw_head.split("\r\n").skip(1) {
-        if line.is_empty() {
-            continue;
-        }
-        if let Some((key, _)) = line.split_once(':') {
-            if key.eq_ignore_ascii_case("proxy-authorization")
-                || key.eq_ignore_ascii_case("proxy-connection")
-                || key.eq_ignore_ascii_case("keep-alive")
-                || (!upgrade && key.eq_ignore_ascii_case("connection"))
-                || (chunked && key.eq_ignore_ascii_case("content-length"))
-            {
-                continue;
-            }
-        }
-        out.push_str(line);
-        out.push_str("\r\n");
-    }
-    if !upgrade {
-        out.push_str("Connection: close\r\n");
-    }
-    out.push_str("\r\n");
-    out
+    build_http_head(
+        method,
+        target,
+        version,
+        raw_head,
+        basic_proxy_auth_header(username, password),
+    )
 }
 
-fn connect_direct_with_doh(
+fn effective_direct_doh_provider(cfg: &VpnConfig, bypassed: bool) -> DohProvider {
+    if bypassed {
+        if cfg.doh_provider == DohProvider::Custom {
+            DohProvider::Custom
+        } else {
+            DohProvider::System
+        }
+    } else if cfg.enabled && cfg.doh_provider == DohProvider::System {
+        DohProvider::Cloudflare
+    } else {
+        cfg.doh_provider
+    }
+}
+
+fn should_use_system_dns_for_host(
+    clean_host: &str,
+    doh_provider: DohProvider,
+    bypassed: bool,
+) -> bool {
+    doh_provider == DohProvider::System
+        || (bypassed && clean_host.to_ascii_lowercase().ends_with(".local"))
+}
+
+fn connect_direct_with_doh_checked(
     cfg: &VpnConfig,
     host: &str,
     port: u16,
     doh: &DohResolver,
+    bypassed: bool,
+    self_port: u16,
 ) -> IoResult<TcpStream> {
-    let provider = if cfg.enabled && cfg.doh_provider == DohProvider::System {
-        DohProvider::Cloudflare
-    } else {
-        cfg.doh_provider
-    };
-    connect_host_port_with_doh(
+    let provider = effective_direct_doh_provider(cfg, bypassed);
+    connect_host_port_with_doh_checked(
         host,
         port,
         Duration::from_secs(10),
         provider,
         cfg.doh_custom_url.as_deref(),
         doh,
+        self_port,
     )
 }
 
@@ -6077,7 +6431,16 @@ fn is_transient_proxy_error(err: &str) -> bool {
 
 fn is_definitive_protocol_rejection(proto: VpnProtocol, err: &str) -> bool {
     match proto {
-        VpnProtocol::Http | VpnProtocol::Https => err.contains("HTTP proxy rejected CONNECT"),
+        VpnProtocol::Http => err.contains("HTTP proxy rejected CONNECT"),
+        VpnProtocol::Https => {
+            err.contains("HTTP proxy rejected CONNECT")
+                || err.contains("0x80090325")
+                || err.contains("0x80090322")
+                || err.contains("0x80090328")
+                || err.contains("0x800B0101")
+                || err.contains("0x800B0109")
+                || err.contains("0x800B010F")
+        }
         VpnProtocol::Socks5 => {
             err.contains("SOCKS5 authentication rejected")
                 || err.contains("SOCKS5 server rejected authentication methods")
@@ -6123,6 +6486,7 @@ fn connect_via_vpn(
             return Err("Multi-hop entry server cannot use Direct DoH".to_string());
         }
         let entry_port = effective_port(cfg, entry);
+        let server_doh_provider = effective_direct_doh_provider(cfg, false);
         if exit_proto == VpnProtocol::Auto {
             let cached = runtime.and_then(|rt| rt.get_detected_protocol(exit, exit_port));
             let mut last_err = String::new();
@@ -6133,7 +6497,7 @@ fn connect_via_vpn(
                     entry_port,
                     &exit.host,
                     exit_port,
-                    cfg.doh_provider,
+                    server_doh_provider,
                     cfg.doh_custom_url.as_deref(),
                     doh,
                     Duration::from_secs(6),
@@ -6168,7 +6532,7 @@ fn connect_via_vpn(
                     entry_port,
                     &exit.host,
                     exit_port,
-                    cfg.doh_provider,
+                    server_doh_provider,
                     cfg.doh_custom_url.as_deref(),
                     doh,
                     Duration::from_secs(6),
@@ -6180,7 +6544,15 @@ fn connect_via_vpn(
                     Duration::from_secs(6)
                 };
                 let _ = entry_stream.set_io_timeouts(Some(cand_timeout));
-                match handshake_over_stream(entry_stream, exit, p, target_host, target_port) {
+                let send_http_auth = p != VpnProtocol::Http;
+                match handshake_over_stream_with_auth(
+                    entry_stream,
+                    exit,
+                    p,
+                    target_host,
+                    target_port,
+                    send_http_auth,
+                ) {
                     Ok(exit_stream) => {
                         let _ = exit_stream.set_io_timeouts(None);
                         if let Some(rt) = runtime {
@@ -6189,6 +6561,36 @@ fn connect_via_vpn(
                         return Ok(exit_stream);
                     }
                     Err(e) => {
+                        if p == VpnProtocol::Http
+                            && e.contains("status 407")
+                            && exit.username.as_deref().is_some_and(|u| !u.is_empty())
+                        {
+                            if let Some(rt) = runtime {
+                                rt.set_detected_protocol(exit, exit_port, VpnProtocol::Http);
+                            }
+                            let auth_entry = connect_via_server_with_timeout_inner(
+                                entry,
+                                entry_proto,
+                                entry_port,
+                                &exit.host,
+                                exit_port,
+                                server_doh_provider,
+                                cfg.doh_custom_url.as_deref(),
+                                doh,
+                                Duration::from_secs(6),
+                                runtime,
+                            )?;
+                            let _ = auth_entry.set_io_timeouts(Some(Duration::from_secs(6)));
+                            let exit_stream = handshake_over_stream(
+                                auth_entry,
+                                exit,
+                                VpnProtocol::Http,
+                                target_host,
+                                target_port,
+                            )?;
+                            let _ = exit_stream.set_io_timeouts(None);
+                            return Ok(exit_stream);
+                        }
                         if is_definitive_protocol_rejection(p, &e) {
                             if let Some(rt) = runtime {
                                 rt.set_detected_protocol(exit, exit_port, p);
@@ -6208,7 +6610,7 @@ fn connect_via_vpn(
             entry_port,
             &exit.host,
             exit_port,
-            cfg.doh_provider,
+            server_doh_provider,
             cfg.doh_custom_url.as_deref(),
             doh,
             Duration::from_secs(6),
@@ -6227,34 +6629,58 @@ fn connect_via_vpn(
     }
 
     if exit_proto == VpnProtocol::DirectDoh {
-        let s = connect_direct_with_doh(cfg, target_host, target_port, doh)
+        let self_port = runtime
+            .map(|rt| rt.local_port.load(Ordering::Relaxed))
+            .unwrap_or(0);
+        let s = connect_direct_with_doh_checked(cfg, target_host, target_port, doh, false, self_port)
             .map_err(|e| format!("Direct DoH connect failed: {e}"))?;
         return Ok(Box::new(DpiSplitStream::new(s)));
     }
 
-    let primary_timeout = if exit.id.starts_with("pub-") {
-        Duration::from_secs(5)
+    let server_doh_provider = effective_direct_doh_provider(cfg, false);
+    let is_pub_exit = exit.id.starts_with("pub-");
+    let metrics_snap = if is_pub_exit {
+        runtime
+            .and_then(|rt| rt.server_metrics.read().ok().map(|g| g.clone()))
+            .unwrap_or_default()
+    } else {
+        BTreeMap::new()
+    };
+    let primary_already_unreachable = is_pub_exit
+        && cfg.auto_optimize_route
+        && metrics_snap
+            .get(&exit.id)
+            .is_some_and(|m| !m.reachable && m.loss_pct >= 100);
+    let primary_timeout = if is_pub_exit {
+        Duration::from_secs(3)
     } else {
         Duration::from_secs(6)
     };
-    let primary_res = connect_via_server_with_timeout_inner(
-        exit,
-        exit_proto,
-        exit_port,
-        target_host,
-        target_port,
-        cfg.doh_provider,
-        cfg.doh_custom_url.as_deref(),
-        doh,
-        primary_timeout,
-        runtime,
-    );
-    let mut first_err = match primary_res {
-        Ok(stream) => return Ok(stream),
-        Err(e) => e,
+    let mut first_err = if primary_already_unreachable {
+        "Active public VPN node marked unreachable".to_string()
+    } else {
+        let primary_res = connect_via_server_with_timeout_inner(
+            exit,
+            exit_proto,
+            exit_port,
+            target_host,
+            target_port,
+            server_doh_provider,
+            cfg.doh_custom_url.as_deref(),
+            doh,
+            primary_timeout,
+            runtime,
+        );
+        match primary_res {
+            Ok(stream) => return Ok(stream),
+            Err(e) => e,
+        }
     };
 
-    if !first_err.contains("unreachable") && is_transient_proxy_error(&first_err) {
+    let allow_transient_retry = !is_pub_exit
+        || (!primary_already_unreachable
+            && runtime.is_none_or(|rt| rt.consecutive_failures.load(Ordering::Acquire) == 0));
+    if allow_transient_retry && !primary_already_unreachable && is_transient_proxy_error(&first_err) {
         std::thread::sleep(Duration::from_millis(150));
         match connect_via_server_with_timeout_inner(
             exit,
@@ -6262,10 +6688,10 @@ fn connect_via_vpn(
             exit_port,
             target_host,
             target_port,
-            cfg.doh_provider,
+            server_doh_provider,
             cfg.doh_custom_url.as_deref(),
             doh,
-            Duration::from_secs(4),
+            Duration::from_millis(2500),
             runtime,
         ) {
             Ok(stream) => return Ok(stream),
@@ -6274,13 +6700,10 @@ fn connect_via_vpn(
     }
 
     // Automatic same-region failover when a public proxy node drops offline:
-    // try backups strictly within the same selected region, and only demote the
-    // active node if a backup succeeds or the failure is sustained/non-transient.
-    if exit.id.starts_with("pub-") {
+    // only try reachable backups strictly within the same selected region (max 2),
+    // and mark failed backups unreachable immediately so concurrent sockets skip them.
+    if is_pub_exit {
         let exit_cc = server_country_code(cfg, exit);
-        let metrics_snap = runtime
-            .and_then(|rt| rt.server_metrics.read().ok().map(|g| g.clone()))
-            .unwrap_or_default();
         let mut backups: Vec<(&VpnServer, bool, u64)> = cfg
             .servers
             .iter()
@@ -6288,6 +6711,9 @@ fn connect_via_vpn(
                 s.id != exit.id
                     && s.id.starts_with("pub-")
                     && server_country_code(cfg, s).eq_ignore_ascii_case(exit_cc)
+                    && !metrics_snap
+                        .get(&s.id)
+                        .is_some_and(|x| !x.reachable && x.loss_pct >= 100)
             })
             .map(|s| {
                 let m = metrics_snap.get(&s.id);
@@ -6297,41 +6723,59 @@ fn connect_via_vpn(
             })
             .collect();
         backups.sort_by_key(|(_, reachable, lat)| (!*reachable, *lat));
+        let backups: Vec<&VpnServer> = backups.into_iter().take(2).map(|(s, _, _)| s).collect();
 
-        for (backup, _, _) in backups {
+        for backup in backups {
             let b_proto = effective_protocol(cfg, backup);
             let b_port = effective_port(cfg, backup);
-            if let Ok(stream) = connect_via_server_with_timeout_inner(
+            match connect_via_server_with_timeout_inner(
                 backup,
                 b_proto,
                 b_port,
                 target_host,
                 target_port,
-                cfg.doh_provider,
+                server_doh_provider,
                 cfg.doh_custom_url.as_deref(),
                 doh,
-                Duration::from_secs(4),
+                Duration::from_millis(2500),
                 runtime,
             ) {
-                if let Some(rt) = runtime {
-                    if let Ok(mut mguard) = rt.server_metrics.write() {
-                        if let Some(m) = mguard.get_mut(&exit.id) {
-                            m.reachable = false;
+                Ok(stream) => {
+                    if let Some(rt) = runtime {
+                        if let Ok(mut mguard) = rt.server_metrics.write() {
+                            if let Some(m) = mguard.get_mut(&exit.id) {
+                                m.reachable = false;
+                                m.loss_pct = 100;
+                            }
+                            if let Some(bm) = mguard.get_mut(&backup.id) {
+                                bm.reachable = true;
+                                bm.loss_pct = 0;
+                            }
                         }
-                    }
-                    if let Ok(mut wcfg) = rt.config.write() {
-                        if wcfg.active_server_id == exit.id {
-                            wcfg.active_server_id = backup.id.clone();
-                            wcfg.port_override = None;
-                            wcfg.protocol_override = None;
-                            wcfg.normalize();
-                            rt.config_epoch.fetch_add(1, Ordering::Release);
+                        if let Ok(mut wcfg) = rt.config.write() {
+                            if wcfg.active_server_id == exit.id {
+                                wcfg.active_server_id = backup.id.clone();
+                                wcfg.port_override = None;
+                                wcfg.protocol_override = None;
+                                wcfg.normalize();
+                                rt.config_epoch.fetch_add(1, Ordering::Release);
+                            }
                         }
+                        rt.record_upstream_success();
+                        rt.notify_state_change(true);
                     }
-                    rt.record_upstream_success();
-                    rt.notify_state_change(true);
+                    return Ok(stream);
                 }
-                return Ok(stream);
+                Err(_) => {
+                    if let Some(rt) = runtime {
+                        if let Ok(mut mguard) = rt.server_metrics.write() {
+                            if let Some(m) = mguard.get_mut(&backup.id) {
+                                m.reachable = false;
+                                m.loss_pct = 100;
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -6343,6 +6787,7 @@ fn connect_via_vpn(
                 if let Ok(mut mguard) = rt.server_metrics.write() {
                     if let Some(m) = mguard.get_mut(&exit.id) {
                         m.reachable = false;
+                        m.loss_pct = 100;
                     }
                 }
             }
@@ -6365,6 +6810,9 @@ fn connect_via_server_with_timeout_inner(
     handshake_timeout: Duration,
     runtime: Option<&VpnRuntime>,
 ) -> Result<Box<dyn TunnelStream>, String> {
+    let self_port = runtime
+        .map(|rt| rt.local_port.load(Ordering::Relaxed))
+        .unwrap_or(0);
     let tcp_timeout = if is_loopback_host(&server.host) {
         handshake_timeout.min(Duration::from_millis(800))
     } else {
@@ -6376,13 +6824,14 @@ fn connect_via_server_with_timeout_inner(
         let mut last_err = String::new();
 
         if let Some(cached_p) = cached {
-            let tcp = connect_host_port_with_doh(
+            let tcp = connect_host_port_with_doh_checked(
                 &server.host,
                 port,
                 tcp_timeout,
                 doh_provider,
                 doh_custom_url,
                 doh,
+                self_port,
             )
             .map_err(|e| {
                 format!("VPN {} unreachable ({}:{}): {e}", server.name, server.host, port)
@@ -6411,13 +6860,14 @@ fn connect_via_server_with_timeout_inner(
             .filter(|&p| Some(p) != cached)
             .collect();
         for (idx, p) in candidates.iter().copied().enumerate() {
-            let tcp = match connect_host_port_with_doh(
+            let tcp = match connect_host_port_with_doh_checked(
                 &server.host,
                 port,
                 tcp_timeout,
                 doh_provider,
                 doh_custom_url,
                 doh,
+                self_port,
             ) {
                 Ok(s) => s,
                 Err(e) => {
@@ -6434,7 +6884,15 @@ fn connect_via_server_with_timeout_inner(
             };
             let _ = tcp.set_read_timeout(Some(cand_timeout));
             let _ = tcp.set_write_timeout(Some(cand_timeout));
-            match handshake_over_stream(Box::new(tcp), server, p, target_host, target_port) {
+            let send_http_auth = p != VpnProtocol::Http;
+            match handshake_over_stream_with_auth(
+                Box::new(tcp),
+                server,
+                p,
+                target_host,
+                target_port,
+                send_http_auth,
+            ) {
                 Ok(s) => {
                     let _ = s.set_io_timeouts(None);
                     if let Some(rt) = runtime {
@@ -6443,6 +6901,40 @@ fn connect_via_server_with_timeout_inner(
                     return Ok(s);
                 }
                 Err(e) => {
+                    if p == VpnProtocol::Http
+                        && e.contains("status 407")
+                        && server.username.as_deref().is_some_and(|u| !u.is_empty())
+                    {
+                        if let Some(rt) = runtime {
+                            rt.set_detected_protocol(server, port, VpnProtocol::Http);
+                        }
+                        let auth_tcp = connect_host_port_with_doh_checked(
+                            &server.host,
+                            port,
+                            tcp_timeout,
+                            doh_provider,
+                            doh_custom_url,
+                            doh,
+                            self_port,
+                        )
+                        .map_err(|err| {
+                            format!(
+                                "VPN {} unreachable ({}:{}): {err}",
+                                server.name, server.host, port
+                            )
+                        })?;
+                        let _ = auth_tcp.set_read_timeout(Some(handshake_timeout));
+                        let _ = auth_tcp.set_write_timeout(Some(handshake_timeout));
+                        let s = handshake_over_stream(
+                            Box::new(auth_tcp),
+                            server,
+                            VpnProtocol::Http,
+                            target_host,
+                            target_port,
+                        )?;
+                        let _ = s.set_io_timeouts(None);
+                        return Ok(s);
+                    }
                     if is_definitive_protocol_rejection(p, &e) {
                         if let Some(rt) = runtime {
                             rt.set_detected_protocol(server, port, p);
@@ -6456,13 +6948,14 @@ fn connect_via_server_with_timeout_inner(
         return Err(last_err);
     }
 
-    let tcp = connect_host_port_with_doh(
+    let tcp = connect_host_port_with_doh_checked(
         &server.host,
         port,
         tcp_timeout,
         doh_provider,
         doh_custom_url,
         doh,
+        self_port,
     )
     .map_err(|e| format!("VPN {} unreachable ({}:{}): {e}", server.name, server.host, port))?;
     let _ = tcp.set_read_timeout(Some(handshake_timeout));
@@ -6479,12 +6972,29 @@ fn handshake_over_stream(
     target_host: &str,
     target_port: u16,
 ) -> Result<Box<dyn TunnelStream>, String> {
+    handshake_over_stream_with_auth(stream, server, proto, target_host, target_port, true)
+}
+
+fn handshake_over_stream_with_auth(
+    stream: Box<dyn TunnelStream>,
+    server: &VpnServer,
+    proto: VpnProtocol,
+    target_host: &str,
+    target_port: u16,
+    send_http_auth: bool,
+) -> Result<Box<dyn TunnelStream>, String> {
     match proto {
         VpnProtocol::Socks5 => connect_socks5_over(stream, server, target_host, target_port),
-        VpnProtocol::Http => connect_http_connect_over(stream, server, target_host, target_port),
+        VpnProtocol::Http => {
+            connect_http_connect_over_with_auth(stream, server, target_host, target_port, send_http_auth)
+        }
         VpnProtocol::Https => {
-            let tls = SchannelStream::connect(stream, &server.host)?;
-            connect_http_connect_over(Box::new(tls), server, target_host, target_port)
+            let tls = SchannelStream::connect_with_timeout(
+                stream,
+                &server.host,
+                Duration::from_secs(4),
+            )?;
+            connect_http_connect_over_with_auth(Box::new(tls), server, target_host, target_port, true)
         }
         VpnProtocol::Auto => {
             connect_socks5_over(stream, server, target_host, target_port)
@@ -6493,13 +7003,14 @@ fn handshake_over_stream(
     }
 }
 
-fn connect_host_port_with_doh(
+fn connect_host_port_with_doh_checked(
     host: &str,
     port: u16,
     timeout: Duration,
     doh_provider: DohProvider,
     doh_custom_url: Option<&str>,
     doh: &DohResolver,
+    self_port: u16,
 ) -> IoResult<TcpStream> {
     let clean = host
         .trim()
@@ -6515,7 +7026,7 @@ fn connect_host_port_with_doh(
             SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port),
             SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), port),
         ]
-    } else if doh_provider == DohProvider::System {
+    } else if should_use_system_dns_for_host(clean, doh_provider, false) {
         (clean, port).to_socket_addrs()?.collect()
     } else {
         let ips = doh
@@ -6528,7 +7039,24 @@ fn connect_host_port_with_doh(
         ErrorKind::AddrNotAvailable,
         "DNS resolution returned no addresses",
     );
-    for addr in addrs {
+    for addr in addrs.into_iter().take(4) {
+        if is_link_local_metadata_ip(addr.ip()) {
+            last_err = Error::new(
+                ErrorKind::PermissionDenied,
+                "Refusing connection to link-local metadata address",
+            );
+            continue;
+        }
+        if self_port != 0
+            && addr.port() == self_port
+            && normalize_ip_addr(addr.ip()).is_loopback()
+        {
+            last_err = Error::new(
+                ErrorKind::PermissionDenied,
+                "Refusing self-proxy loopback connection",
+            );
+            continue;
+        }
         match TcpStream::connect_timeout(&addr, timeout) {
             Ok(stream) => {
                 let _ = stream.set_nodelay(true);
@@ -6618,7 +7146,7 @@ fn connect_socks5_over(
     }
     match method_resp[1] {
         0x00 => {}
-        0x02 => {
+        0x02 if has_auth => {
             let user = server.username.as_deref().unwrap_or("");
             let pass = server.password.as_deref().unwrap_or("");
             let u_bytes = user.as_bytes();
@@ -6678,11 +7206,12 @@ fn connect_socks5_over(
     Ok(stream)
 }
 
-fn connect_http_connect_over(
+fn connect_http_connect_over_with_auth(
     mut stream: Box<dyn TunnelStream>,
     server: &VpnServer,
     target_host: &str,
     target_port: u16,
+    send_auth: bool,
 ) -> Result<Box<dyn TunnelStream>, String> {
     let clean_target = target_host.trim().trim_matches(['[', ']']);
     if clean_target.is_empty()
@@ -6698,8 +7227,12 @@ fn connect_http_connect_over(
         format!("{clean_target}:{target_port}")
     };
     let mut req = format!("CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n");
-    if let Some(auth) = basic_proxy_auth_header(server.username.as_deref(), server.password.as_deref()) {
-        req.push_str(&format!("Proxy-Authorization: {auth}\r\n"));
+    if send_auth {
+        if let Some(auth) =
+            basic_proxy_auth_header(server.username.as_deref(), server.password.as_deref())
+        {
+            req.push_str(&format!("Proxy-Authorization: {auth}\r\n"));
+        }
     }
     req.push_str("\r\n");
     stream
@@ -6727,23 +7260,7 @@ fn connect_http_connect_over(
 fn basic_proxy_auth_header(username: Option<&str>, password: Option<&str>) -> Option<String> {
     let user = username.filter(|u| !u.is_empty())?;
     let creds = format!("{user}:{}", password.unwrap_or(""));
-    Some(format!("Basic {}", base64_encode(creds.as_bytes())))
-}
-
-fn base64_encode(input: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
-    for chunk in input.chunks(3) {
-        let b0 = chunk[0] as usize;
-        let b1 = chunk.get(1).copied().unwrap_or(0) as usize;
-        let b2 = chunk.get(2).copied().unwrap_or(0) as usize;
-        let triple = (b0 << 16) | (b1 << 8) | b2;
-        out.push(TABLE[(triple >> 18) & 0x3f] as char);
-        out.push(TABLE[(triple >> 12) & 0x3f] as char);
-        out.push(if chunk.len() > 1 { TABLE[(triple >> 6) & 0x3f] as char } else { '=' });
-        out.push(if chunk.len() > 2 { TABLE[triple & 0x3f] as char } else { '=' });
-    }
-    out
+    Some(format!("Basic {}", crate::storage::b64_encode(creds.as_bytes())))
 }
 
 struct RelayHalf {
@@ -6776,6 +7293,9 @@ impl RelayHalf {
         }
         self.pending_out.clear();
         self.pending_pos = 0;
+        if self.pending_out.capacity() > 65_536 {
+            self.pending_out.shrink_to(65_536);
+        }
         match self.stream.flush() {
             Ok(()) => Ok(true),
             Err(e) if e.kind() == ErrorKind::WouldBlock => Ok(false),
@@ -6793,6 +7313,15 @@ thread_local! {
     static TEST_WSAPOLL_ITERS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
+fn enable_tcp_nodelay_raw(sock: SOCKET) {
+    use windows::Win32::Networking::WinSock::{setsockopt, IPPROTO_TCP, TCP_NODELAY};
+    let one: i32 = 1;
+    let bytes = one.to_ne_bytes();
+    unsafe {
+        let _ = setsockopt(sock, IPPROTO_TCP.0, TCP_NODELAY, Some(&bytes));
+    }
+}
+
 fn relay_bidirectional(
     client: TcpStream,
     upstream: Box<dyn TunnelStream>,
@@ -6800,6 +7329,7 @@ fn relay_bidirectional(
     runtime: &Arc<VpnRuntime>,
 ) -> u64 {
     let mut rx_from_upstream = 0u64;
+    let _ = client.set_nodelay(true);
     let mut c = RelayHalf::new(Box::new(client));
     let mut u = RelayHalf::new(upstream);
 
@@ -6818,8 +7348,9 @@ fn relay_bidirectional(
 
     let c_sock = SOCKET(c.stream.raw_socket() as usize);
     let u_sock = SOCKET(u.stream.raw_socket() as usize);
+    enable_tcp_nodelay_raw(u_sock);
     let mut last_activity = Instant::now();
-    let mut buf = vec![0u8; 65536];
+    let mut buf = vec![0u8; 65_536];
 
     loop {
         if runtime.shutdown.load(Ordering::Acquire)
@@ -6968,7 +7499,11 @@ fn relay_bidirectional(
                     runtime.tx_bytes.fetch_add(n as u64, Ordering::Relaxed);
                     u.pending_out.extend_from_slice(&buf[..n]);
                 }
-                Err(e) if e.kind() == ErrorKind::WouldBlock => {}
+                Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                    if (c_rev.0 & (POLLHUP.0 | POLLERR.0)) == 0 {
+                        handled_event = true;
+                    }
+                }
                 Err(_) => break,
             }
         }
@@ -6991,7 +7526,11 @@ fn relay_bidirectional(
                     runtime.rx_bytes.fetch_add(n as u64, Ordering::Relaxed);
                     c.pending_out.extend_from_slice(&buf[..n]);
                 }
-                Err(e) if e.kind() == ErrorKind::WouldBlock => {}
+                Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                    if (u_rev.0 & (POLLHUP.0 | POLLERR.0)) == 0 {
+                        handled_event = true;
+                    }
+                }
                 Err(_) => break,
             }
         }
@@ -7156,6 +7695,11 @@ mod tests {
                     }
                     let target_port = u16::from_be_bytes(pbuf);
                     seen_i.lock().unwrap().push((target_host.clone(), target_port));
+
+                    if target_host == "1.1.1.1" && target_port == 443 {
+                        let _ = client.write_all(&[0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0]);
+                        return;
+                    }
 
                     let connect_host = if target_host.ends_with(".test") {
                         "127.0.0.1"
@@ -7488,6 +8032,29 @@ mod tests {
         assert_eq!(parsed_json.len(), 1);
         assert_eq!(parsed_json[0].1.load_pct, 15);
         assert!(parse_server_import("not a valid uri").is_err());
+    }
+
+    #[test]
+    fn loopback_proxy_blocks_link_local_metadata_requests() {
+        let proxy = VpnProxyServer::start(VpnConfig::default()).unwrap();
+        let proxy_addr = format!("127.0.0.1:{}", proxy.port());
+        for req in [
+            "CONNECT 169.254.169.254:80 HTTP/1.1\r\nHost: 169.254.169.254:80\r\n\r\n",
+            "GET http://169.254.169.254/latest/meta-data/ HTTP/1.1\r\nHost: 169.254.169.254\r\n\r\n",
+        ] {
+            let mut client = TcpStream::connect(&proxy_addr).unwrap();
+            client
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            client.write_all(req.as_bytes()).unwrap();
+            let mut resp = [0u8; 256];
+            let n = client.read(&mut resp).unwrap();
+            let head = String::from_utf8_lossy(&resp[..n]);
+            assert!(
+                head.contains("403 Forbidden"),
+                "expected 403 Forbidden for {req:?}, got {head:?}"
+            );
+        }
     }
 
     #[test]
@@ -7969,9 +8536,14 @@ mod tests {
         proxy.set_on_state_change(Arc::new(move || {
             cb_c.fetch_add(1, Ordering::Relaxed);
         }));
-        proxy.set_netshield_checker(Arc::new(|host| {
+        proxy.set_netshield_checker(Arc::new(|host, mode| {
+            if mode == NetShieldMode::Off {
+                return None;
+            }
             if host.contains("malware") {
                 Some(NetShieldCategory::Malware)
+            } else if mode == NetShieldMode::MalwareOnly {
+                None
             } else if host.contains("ads") {
                 Some(NetShieldCategory::Ad)
             } else if host.contains("track") {
@@ -8615,7 +9187,7 @@ mod tests {
             ..Default::default()
         };
         let proxy = VpnProxyServer::start(cfg).unwrap();
-        proxy.set_netshield_checker(Arc::new(|host| {
+        proxy.set_netshield_checker(Arc::new(|host, _| {
             if host == "ads.test" {
                 Some(NetShieldCategory::Ad)
             } else {
@@ -9222,12 +9794,12 @@ mod tests {
         c1.write_all(req.as_bytes()).unwrap();
         let resp = read_http_response_msg(&mut c1);
         assert!(
-            String::from_utf8_lossy(&resp).contains("BUILTIN_OK"),
-            "expected builtin preset fallback to reach origin, got: {}",
+            String::from_utf8_lossy(&resp).contains("503 Service Unavailable"),
+            "expected kill_switch to block even dead builtin preset, got: {}",
             String::from_utf8_lossy(&resp)
         );
-        assert_eq!(origin_seen.lock().unwrap().len(), 1);
-        assert_eq!(builtin_proxy.snapshot().blocked_conns, 0);
+        assert_eq!(origin_seen.lock().unwrap().len(), 0);
+        assert_eq!(builtin_proxy.snapshot().blocked_conns, 1);
 
         // Custom (builtin=false) dead server with kill_switch=true and empty bypass_domains must return 503 for 127.0.0.2.
         let custom_cfg = VpnConfig {
@@ -9260,7 +9832,7 @@ mod tests {
             "expected 503 kill switch block for dead custom server, got: {}",
             String::from_utf8_lossy(&buf[..n2])
         );
-        assert_eq!(origin_seen.lock().unwrap().len(), 1);
+        assert_eq!(origin_seen.lock().unwrap().len(), 0);
         assert_eq!(custom_proxy.snapshot().blocked_conns, 1);
     }
 
@@ -10780,7 +11352,10 @@ mod tests {
             password: None,
             builtin: false,
         };
-        assert!(connect_http_connect_over(Box::new(up_stream), &srv, "example.com", 443).is_err());
+        assert!(
+            connect_http_connect_over_with_auth(Box::new(up_stream), &srv, "example.com", 443, true)
+                .is_err()
+        );
     }
 
     #[test]
@@ -10964,7 +11539,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore]
+    #[ignore = "requires live internet and python"]
     fn live_vietnam_blocked_sites_via_direct_doh_proxy() {
         let cfg = VpnConfig {
             enabled: true,
@@ -11084,7 +11659,7 @@ for url in targets:
     }
 
     #[test]
-    #[ignore]
+    #[ignore = "requires live internet and python"]
     fn live_sync_public_region_servers_returns_tls_clean_foreign_proxies() {
         let proxy = VpnProxyServer::start(VpnConfig {
             enabled: false,
@@ -11836,6 +12411,19 @@ with opener.open(req, timeout=15) as r:
     #[test]
     fn startup_auto_optimize_finishes_before_5s_gate_with_blackholed_remote_server() {
         let (live_port, _) = spawn_mock_socks5(None, 0);
+        // Local loopback blackhole: accepts TCP connections and stalls without responding.
+        let blackhole_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let blackhole_port = blackhole_listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let mut held = Vec::new();
+            while let Ok((stream, _)) = blackhole_listener.accept() {
+                held.push(stream);
+                if held.len() >= 16 {
+                    break;
+                }
+            }
+            std::thread::sleep(Duration::from_secs(6));
+        });
         let cfg = VpnConfig {
             enabled: true,
             kill_switch: true,
@@ -11847,8 +12435,8 @@ with opener.open(req, timeout=15) as r:
                     name: "Blackhole Remote".to_string(),
                     country: "DE".to_string(),
                     protocol: VpnProtocol::Socks5,
-                    host: "192.0.2.1".to_string(),
-                    port: 1080,
+                    host: "127.0.0.1".to_string(),
+                    port: blackhole_port,
                     username: None,
                     password: None,
                     builtin: false,
@@ -12037,5 +12625,401 @@ with opener.open(req, timeout=15) as r:
         };
         valid_cfg.normalize();
         assert_eq!(valid_cfg.entry_server_id.as_deref(), Some("tor-local"));
+    }
+
+    #[test]
+    fn bypassed_and_dot_local_hosts_use_system_dns() {
+        let cfg = VpnConfig {
+            enabled: true,
+            doh_provider: DohProvider::Cloudflare,
+            ..Default::default()
+        };
+        assert_eq!(
+            effective_direct_doh_provider(&cfg, true),
+            DohProvider::System
+        );
+        assert_eq!(
+            effective_direct_doh_provider(&cfg, false),
+            DohProvider::Cloudflare
+        );
+        let custom_cfg = VpnConfig {
+            enabled: true,
+            doh_provider: DohProvider::Custom,
+            ..Default::default()
+        };
+        assert_eq!(
+            effective_direct_doh_provider(&custom_cfg, true),
+            DohProvider::Custom
+        );
+        assert!(!should_use_system_dns_for_host(
+            "printer.local",
+            DohProvider::Cloudflare,
+            false,
+        ));
+        assert!(should_use_system_dns_for_host(
+            "printer.local",
+            DohProvider::Cloudflare,
+            true,
+        ));
+        assert!(should_use_system_dns_for_host(
+            "MyNas.LOCAL",
+            DohProvider::Google,
+            true,
+        ));
+        assert!(!should_use_system_dns_for_host(
+            "example.com",
+            DohProvider::Cloudflare,
+            false,
+        ));
+    }
+
+    #[test]
+    fn loopback_http_connect_probe_rejects_non_2xx_local_server() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            if let Ok((mut s, _)) = listener.accept() {
+                let mut buf = [0u8; 1024];
+                let _ = s.read(&mut buf);
+                let _ = s.write_all(
+                    b"HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+            }
+        });
+        let stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+        let server = VpnServer {
+            id: "test-local".to_string(),
+            name: "Test".to_string(),
+            country: "US".to_string(),
+            host: "127.0.0.1".to_string(),
+            port,
+            protocol: VpnProtocol::Http,
+            username: None,
+            password: None,
+            builtin: false,
+        };
+        let outcome = probe_http_connect_over(Box::new(stream), &server, port, true);
+        assert!(matches!(outcome, ProbeOutcome::Failed));
+    }
+
+    #[test]
+    fn schannel_handshake_flush_drains_partial_writes_and_wouldblock() {
+        struct ShortWriteStream {
+            inner: TcpStream,
+            calls: usize,
+        }
+        impl Read for ShortWriteStream {
+            fn read(&mut self, buf: &mut [u8]) -> IoResult<usize> {
+                self.inner.read(buf)
+            }
+        }
+        impl Write for ShortWriteStream {
+            fn write(&mut self, buf: &[u8]) -> IoResult<usize> {
+                self.calls += 1;
+                if self.calls % 2 == 1 {
+                    return Err(Error::new(ErrorKind::WouldBlock, "simulated EWOULDBLOCK"));
+                }
+                let n = buf.len().min(3);
+                self.inner.write(&buf[..n])
+            }
+            fn flush(&mut self) -> IoResult<()> {
+                self.inner.flush()
+            }
+        }
+        impl TunnelStream for ShortWriteStream {
+            fn raw_socket(&self) -> u64 {
+                self.inner.raw_socket()
+            }
+            fn set_nonblocking(&self, nb: bool) -> IoResult<()> {
+                self.inner.set_nonblocking(nb)
+            }
+            fn set_io_timeouts(&self, t: Option<Duration>) -> IoResult<()> {
+                self.inner.set_io_timeouts(t)
+            }
+            fn has_buffered_read(&self) -> bool {
+                false
+            }
+            fn has_pending_write(&self) -> bool {
+                false
+            }
+            fn shutdown_write(&mut self) -> IoResult<()> {
+                self.inner.shutdown_write()
+            }
+        }
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let client = TcpStream::connect(addr).unwrap();
+        let (mut server, _) = listener.accept().unwrap();
+        let _ = server.set_read_timeout(Some(Duration::from_secs(2)));
+
+        let mut tls = SchannelStream {
+            inner: ShortWriteStream {
+                inner: client,
+                calls: 0,
+            },
+            cred: SecHandle::default(),
+            ctx: SecHandle::default(),
+            has_ctx: false,
+            sizes: SecPkgContext_StreamSizes::default(),
+            target_w: to_wide_null("localhost"),
+            enc_in: Vec::new(),
+            dec_in: Vec::new(),
+            dec_pos: 0,
+            enc_out: b"QUEUED_DATA".to_vec(),
+            enc_out_pos: 0,
+            eof: false,
+        };
+        let deadline = Instant::now() + Duration::from_secs(3);
+        tls.flush_enc_out_for_handshake(true, deadline).unwrap();
+        assert!(tls.enc_out.is_empty());
+        assert_eq!(tls.enc_out_pos, 0);
+        tls.write_all_for_handshake(b"+TOKEN", true, deadline)
+            .unwrap();
+        drop(tls);
+
+        let mut got = Vec::new();
+        server.read_to_end(&mut got).unwrap();
+        assert_eq!(got, b"QUEUED_DATA+TOKEN");
+    }
+
+    #[test]
+    fn parse_server_import_percent_decodes_credentials_and_fragment() {
+        let imported = parse_server_import(
+            "socks5://user%40mail.com:p%3Ass%2F1+ok@1.2.3.4:1080#US|New%20York|My%20VPN",
+        )
+        .expect("import should succeed");
+        assert_eq!(imported.len(), 1);
+        let (srv, meta) = &imported[0];
+        assert_eq!(srv.username.as_deref(), Some("user@mail.com"));
+        assert_eq!(srv.password.as_deref(), Some("p:ss/1+ok"));
+        assert_eq!(srv.name, "My VPN");
+        assert_eq!(meta.country_code, "US");
+        assert_eq!(meta.city, "New York");
+    }
+
+    #[test]
+    fn normalize_prunes_orphaned_server_meta_and_kill_switch_blocks_after_connect_or_multihop() {
+        let mut cfg = VpnConfig::default();
+        cfg.server_meta
+            .insert("deleted-pub-node".to_string(), VpnServerMeta::default());
+        cfg.normalize();
+        assert!(!cfg.server_meta.contains_key("deleted-pub-node"));
+
+        cfg.enabled = true;
+        cfg.kill_switch = true;
+        cfg.active_server_id = "proton-local".to_string();
+        cfg.normalize();
+
+        let rt = VpnRuntime::new(cfg.clone());
+        // Kill switch is ALWAYS honored unconditionally, even on fresh unconfigured builtin presets
+        assert!(should_hard_block_kill_switch(&cfg, &rt));
+
+        let mut ks_off = cfg.clone();
+        ks_off.kill_switch = false;
+        assert!(!should_hard_block_kill_switch(&ks_off, &rt));
+
+        // Multi-hop also honors kill switch
+        let mut mh_cfg = cfg.clone();
+        mh_cfg.multihop_enabled = true;
+        assert!(should_hard_block_kill_switch(&mh_cfg, &rt));
+
+        // Once the local daemon succeeded at least once, switching presets while enabled keeps hard-blocking
+        rt.record_upstream_success();
+        assert!(should_hard_block_kill_switch(&cfg, &rt));
+        rt.last_success_ms.store(0, Ordering::Release);
+        assert!(should_hard_block_kill_switch(&cfg, &rt));
+    }
+
+    #[test]
+    fn test_doh_url_https_and_metadata_ip_block() {
+        assert!(!is_valid_doh_url("http://dns.example/dns-query"));
+        assert!(is_valid_doh_url("https://dns.example/dns-query"));
+        assert!(is_valid_doh_url("https://1.1.1.1/dns-query"));
+        assert!(is_valid_doh_url("http://127.0.0.1:8053/dns-query"));
+        assert!(!is_valid_doh_url("https://127.0.0.1/dns-query"));
+        assert!(!is_valid_doh_url("https://localhost/dns-query"));
+        assert!(!is_valid_doh_url("https://10.0.0.1/dns-query"));
+        assert!(!is_valid_doh_url("https://169.254.169.254/dns-query"));
+        assert!(!is_valid_doh_url("https://[::ffff:169.254.169.254]/dns-query"));
+        assert!(!is_valid_doh_url("https://[::1]/dns-query"));
+        assert!(is_link_local_metadata_host("169.254.169.254"));
+        assert!(is_link_local_metadata_host("169.254.169.254."));
+        assert!(is_link_local_metadata_host("::ffff:169.254.169.254"));
+        assert!(is_link_local_metadata_host("[::169.254.169.254]"));
+        assert!(is_link_local_metadata_host("[::ffff:0:169.254.169.254]"));
+        assert!(is_link_local_metadata_host("[64:ff9b::169.254.169.254]"));
+        assert!(is_link_local_metadata_host("[fe80::1%eth0]"));
+        assert!(is_link_local_metadata_host("[fd00:ec2::254]"));
+        assert!(!is_link_local_metadata_host("1.1.1.1"));
+        assert!(!is_link_local_metadata_host("127.0.0.1"));
+
+        // AdGuard wire round-trip
+        assert_eq!(DohProvider::from_wire("adguard"), DohProvider::AdGuard);
+        assert_eq!(DohProvider::from_wire("ad_guard"), DohProvider::AdGuard);
+        let serialized = serde_json::to_string(&DohProvider::AdGuard).unwrap();
+        assert_eq!(
+            DohProvider::from_wire(serialized.trim_matches('"')),
+            DohProvider::AdGuard
+        );
+
+        // Auto HTTPS must treat TLS handshake failures as definitive (never downgrade to plaintext)
+        assert!(is_definitive_protocol_rejection(
+            VpnProtocol::Https,
+            "SChannel TLS handshake failed (HRESULT 0x80090325)"
+        ));
+
+        // Self-loop and link-local metadata IP blocked at resolved SocketAddr check
+        let doh = DohResolver::default();
+        let meta_err = connect_host_port_with_doh_checked(
+            "169.254.169.254.",
+            80,
+            Duration::from_millis(200),
+            DohProvider::System,
+            None,
+            &doh,
+            0,
+        )
+        .unwrap_err();
+        assert_eq!(meta_err.kind(), ErrorKind::PermissionDenied);
+        let loop_err = connect_host_port_with_doh_checked(
+            "localhost",
+            41234,
+            Duration::from_millis(200),
+            DohProvider::System,
+            None,
+            &doh,
+            41234,
+        )
+        .unwrap_err();
+        assert_eq!(loop_err.kind(), ErrorKind::PermissionDenied);
+        let mapped_loop_err = connect_host_port_with_doh_checked(
+            "::ffff:127.0.0.1",
+            41234,
+            Duration::from_millis(200),
+            DohProvider::System,
+            None,
+            &doh,
+            41234,
+        )
+        .unwrap_err();
+        assert_eq!(mapped_loop_err.kind(), ErrorKind::PermissionDenied);
+        let mapped_meta_err = connect_host_port_with_doh_checked(
+            "::ffff:169.254.169.254",
+            80,
+            Duration::from_millis(200),
+            DohProvider::System,
+            None,
+            &doh,
+            0,
+        )
+        .unwrap_err();
+        assert_eq!(mapped_meta_err.kind(), ErrorKind::PermissionDenied);
+    }
+
+    #[test]
+    fn test_probe_discovery_candidate_auto_and_strict_probes() {
+        let spawn_once = |reply: &'static [u8]| -> u16 {
+            let l = TcpListener::bind("127.0.0.1:0").unwrap();
+            let p = l.local_addr().unwrap().port();
+            std::thread::spawn(move || {
+                if let Ok((mut s, _)) = l.accept() {
+                    let mut buf = [0u8; 256];
+                    let _ = s.read(&mut buf);
+                    let _ = s.write_all(reply);
+                    let _ = s.flush();
+                }
+            });
+            p
+        };
+        let mk = |port: u16, protocol: VpnProtocol| DiscoveryCandidate {
+            id: "t".to_string(),
+            name: "t".to_string(),
+            country: "US".to_string(),
+            country_code: "US".to_string(),
+            city: String::new(),
+            host: "127.0.0.1".to_string(),
+            port,
+            protocol,
+            secure_core_entry: false,
+        };
+        // Auto accepts SOCKS5 0x05 0x00
+        let s5_ok = spawn_once(&[0x05, 0x00]);
+        assert!(probe_discovery_candidate(&mk(s5_ok, VpnProtocol::Auto)));
+        // SOCKS5 rejects 0x05 0xFF (no acceptable methods)
+        let s5_rej = spawn_once(&[0x05, 0xFF]);
+        assert!(!probe_discovery_candidate(&mk(s5_rej, VpnProtocol::Socks5)));
+        // HTTP accepts 200 and 407, rejects 403 dev server
+        let http_ok = spawn_once(b"HTTP/1.1 200 Connection Established\r\n\r\n");
+        assert!(probe_discovery_candidate(&mk(http_ok, VpnProtocol::Http)));
+        let http_403 = spawn_once(b"HTTP/1.1 403 Forbidden\r\n\r\n");
+        assert!(!probe_discovery_candidate(&mk(http_403, VpnProtocol::Http)));
+    }
+
+    #[test]
+    fn connect_via_vpn_skips_unreachable_pub_backups_and_marks_failed_backup() {
+        let echo_port = spawn_echo_server();
+        let (live_port, _) = spawn_mock_socks5(None, 0);
+        let dead_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let dead_port = dead_listener.local_addr().unwrap().port();
+        drop(dead_listener);
+
+        let make_srv = |id: &str, port: u16| VpnServer {
+            id: id.to_string(),
+            name: id.to_string(),
+            country: "SG".to_string(),
+            protocol: VpnProtocol::Socks5,
+            host: "127.0.0.1".to_string(),
+            port,
+            username: None,
+            password: None,
+            builtin: false,
+        };
+        let cfg = VpnConfig {
+            enabled: true,
+            kill_switch: true,
+            active_server_id: "pub-primary".to_string(),
+            servers: vec![
+                make_srv("pub-primary", dead_port),
+                make_srv("pub-bad-backup", dead_port),
+                make_srv("pub-good-backup", live_port),
+                make_srv("pub-unreach-backup", dead_port),
+            ],
+            ..VpnConfig::default()
+        };
+        let rt = VpnRuntime::new(cfg.clone());
+        {
+            let mut m = rt.server_metrics.write().unwrap();
+            for (id, reach, lat) in [
+                ("pub-primary", false, 50),
+                ("pub-bad-backup", true, 10),
+                ("pub-good-backup", true, 20),
+                ("pub-unreach-backup", false, 5),
+            ] {
+                m.insert(
+                    id.to_string(),
+                    VpnServerMetrics {
+                        country_code: "SG".to_string(),
+                        reachable: reach,
+                        loss_pct: if reach { 0 } else { 100 },
+                        latency_ms: Some(lat),
+                        ..VpnServerMetrics::default()
+                    },
+                );
+            }
+        }
+        let doh = DohResolver::default();
+        let mut stream = connect_via_vpn(&cfg, "127.0.0.1", echo_port, &doh, Some(&rt))
+            .expect("should fail over to pub-good-backup");
+        stream.write_all(b"ok").unwrap();
+        let mut buf = [0u8; 2];
+        stream.read_exact(&mut buf).unwrap();
+        assert_eq!(&buf, b"ok");
+
+        let m = rt.server_metrics.read().unwrap();
+        assert!(!m.get("pub-bad-backup").unwrap().reachable);
+        assert!(m.get("pub-good-backup").unwrap().reachable);
+        assert_eq!(rt.config.read().unwrap().active_server_id, "pub-good-backup");
     }
 }

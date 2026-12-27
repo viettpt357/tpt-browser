@@ -37,57 +37,24 @@ pub(super) fn normalize_discovery_host(host: &str) -> String {
 
 pub(super) fn is_valid_public_proxy_host(host: &str) -> bool {
     let clean = normalize_discovery_host(host);
-    if clean.is_empty() || clean.len() > 253 || is_loopback_host(&clean) {
+    if clean.is_empty()
+        || clean.len() > 253
+        || is_loopback_host(&clean)
+        || crate::url_cleaner::is_local_or_private_host(&clean)
+    {
         return false;
     }
-    if let Ok(ip) = clean.parse::<IpAddr>() {
-        return match ip {
-            IpAddr::V4(v4) => {
-                !v4.is_loopback()
-                    && !v4.is_unspecified()
-                    && v4.octets()[0] != 0
-                    && !v4.is_private()
-                    && !v4.is_link_local()
-                    && !v4.is_multicast()
-                    && !v4.is_broadcast()
-                    && !(v4.octets()[0] == 100 && (v4.octets()[1] & 0xC0) == 64)
-            }
-            IpAddr::V6(v6) => {
-                if let Some(v4) = v6.to_ipv4_mapped() {
-                    return is_valid_public_proxy_host(&v4.to_string());
-                }
-                let segs = v6.segments();
-                let octs = v6.octets();
-                // IPv4-compatible (::/96)
-                if segs[..6] == [0, 0, 0, 0, 0, 0] {
-                    return false;
-                }
-                // IPv4-translated (::ffff:0:0/96)
-                if segs[..6] == [0, 0, 0, 0, 0xffff, 0] {
-                    return false;
-                }
-                // Well-known NAT64 (64:ff9b::/96)
-                if segs[..6] == [0x0064, 0xff9b, 0, 0, 0, 0] {
-                    return false;
-                }
-                // Local-Use NAT64 (64:ff9b:1::/48)
-                if segs[0] == 0x0064 && segs[1] == 0xff9b && segs[2] == 0x0001 {
-                    return false;
-                }
-                // 6to4 (2002::/16): validate embedded IPv4 address
-                if segs[0] == 0x2002 {
-                    let embedded_v4 = Ipv4Addr::new(octs[2], octs[3], octs[4], octs[5]);
-                    if !is_valid_public_proxy_host(&embedded_v4.to_string()) {
-                        return false;
-                    }
-                }
-                !v6.is_loopback()
-                    && !v6.is_unspecified()
-                    && !v6.is_multicast()
-                    && !v6.is_unique_local()
-                    && !v6.is_unicast_link_local()
-            }
-        };
+    if let Ok(IpAddr::V6(v6)) = clean.parse::<IpAddr>() {
+        let segs = v6.segments();
+        // Reject transition prefixes (::/96, ::ffff:0:0/96, NAT64 64:ff9b::/96 & 64:ff9b:1::/48)
+        if segs[..6] == [0, 0, 0, 0, 0, 0]
+            || segs[..6] == [0, 0, 0, 0, 0xffff, 0]
+            || segs[..6] == [0x0064, 0xff9b, 0, 0, 0, 0]
+            || (segs[0] == 0x0064 && segs[1] == 0xff9b && segs[2] == 0x0001)
+        {
+            return false;
+        }
+        return true;
     }
     !clean
         .chars()

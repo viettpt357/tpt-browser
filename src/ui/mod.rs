@@ -6,9 +6,9 @@ use serde::{Deserialize, Serialize};
 use crate::shortcuts::CUSTOMIZABLE_SHORTCUTS;
 use crate::storage::{
     AccentColor, BookmarkBarVisibility, BookmarkNode, BrowserState, BrowserTheme,
-    DefaultPermissionEntry, DownloadEntry, DownloadState, FingerprintProtection, HistoryAutoDelete,
-    HistoryEntry, ProfileMeta, SearchEngine, SitePermissionKind, SitePermissionRule, ToolbarLayout,
-    TrackingPreventionLevel,
+    DefaultPermissionEntry, DetectedBrowserProfile, DownloadEntry, DownloadState,
+    FingerprintProtection, HistoryAutoDelete, HistoryEntry, ProfileMeta, SearchEngine,
+    SitePermissionKind, SitePermissionRule, ToolbarLayout, TrackingPreventionLevel,
 };
 use crate::tab_manager::TabStateMachine;
 use crate::url_cleaner::{
@@ -23,6 +23,8 @@ pub const HISTORY_HTML: &str = include_str!("history.html");
 pub const DOWNLOADS_HTML: &str = include_str!("downloads.html");
 pub const SETTINGS_HTML: &str = include_str!("settings.html");
 pub const BOOKMARKS_HTML: &str = include_str!("bookmarks.html");
+pub const WELCOME_HTML: &str = include_str!("welcome.html");
+pub const UI_I18N_JS: &str = include_str!("i18n.js");
 pub const SETTINGS_POPUP_HTML: &str = include_str!("settings_popup.html");
 pub const BOOKMARK_POPUP_HTML: &str = include_str!("bookmark_popup.html");
 pub const TAB_HOVER_POPUP_HTML: &str = include_str!("tab_hover_popup.html");
@@ -304,7 +306,6 @@ pub struct UiSyncPayload {
     pub is_incognito: bool,
     pub active_tab_id: u64,
     pub active_url: String,
-    pub active_title: String,
     pub active_loading: bool,
     pub active_can_go_back: bool,
     pub active_can_go_forward: bool,
@@ -348,6 +349,8 @@ pub struct UiSyncPayload {
     #[serde(default)]
     pub data_transfer_status: Option<String>,
     #[serde(default)]
+    pub detected_browsers: Vec<DetectedBrowserProfile>,
+    #[serde(default)]
     pub settings_section: Option<String>,
     #[serde(default)]
     pub settings_section_seq: u64,
@@ -355,6 +358,10 @@ pub struct UiSyncPayload {
     pub accent_color: AccentColor,
     #[serde(default)]
     pub accent_hex: String,
+    #[serde(default)]
+    pub custom_accent_hex: Option<String>,
+    #[serde(default)]
+    pub accent_tint_hex: Option<String>,
     #[serde(default)]
     pub search_engine: SearchEngine,
     #[serde(default)]
@@ -382,7 +389,11 @@ pub struct UiSyncPayload {
     #[serde(default)]
     pub compact_tabs: bool,
     #[serde(default)]
+    pub collapse_tabs: bool,
+    #[serde(default)]
     pub minimal_url: bool,
+    #[serde(default)]
+    pub preferred_language: Option<String>,
     #[serde(default)]
     pub shortcuts: Vec<UiShortcutEntry>,
     #[serde(default)]
@@ -415,8 +426,6 @@ pub struct UiSyncPayload {
     pub ask_download_location: bool,
     #[serde(default = "default_true_bool")]
     pub block_popups: bool,
-    #[serde(default)]
-    pub allowed_popup_hosts: Vec<String>,
     #[serde(default = "default_true_bool")]
     pub show_newtab_recent_tabs: bool,
     #[serde(default)]
@@ -430,11 +439,13 @@ pub struct UiSyncPayload {
     #[serde(default)]
     pub split_view: UiSplitViewState,
     #[serde(default)]
-    pub active_origin_cred_count: usize,
-    #[serde(default)]
-    pub has_pending_credential: bool,
-    #[serde(default)]
     pub credentials: Vec<UiCredentialItem>,
+    #[serde(default)]
+    pub app_version: String,
+    #[serde(default = "default_true_bool")]
+    pub auto_update_on_exit: bool,
+    #[serde(default)]
+    pub update_status: crate::updater::UpdateStatus,
 }
 
 fn default_true_bool() -> bool {
@@ -573,10 +584,13 @@ pub fn build_chrome_sync_payload(
         false,
         false,
         false,
+        false,
+        false,
         None,
     )
 }
 
+#[cfg(test)]
 pub fn build_ui_sync_payload(
     tabs: &TabStateMachine,
     state: &BrowserState,
@@ -604,11 +618,24 @@ pub fn collect_recent_tabs(
 ) -> Vec<UiRecentTab> {
     let mut out = Vec::with_capacity(limit);
     let mut seen = HashSet::new();
+    let dismissed: HashSet<&str> = if is_incognito {
+        HashSet::new()
+    } else {
+        state
+            .newtab
+            .dismissed_recent_urls
+            .iter()
+            .map(String::as_str)
+            .collect()
+    };
     let mut push_entry = |raw_title: &str, raw_url: &str, saved_favicon: Option<&str>| -> bool {
         if out.len() >= limit {
             return true;
         }
-        if !is_http_or_https(raw_url) || !seen.insert(raw_url.to_string()) {
+        if !is_http_or_https(raw_url)
+            || dismissed.contains(raw_url)
+            || !seen.insert(raw_url.to_string())
+        {
             return false;
         }
         let host = url::Url::parse(raw_url)
@@ -672,6 +699,7 @@ pub fn collect_recent_tabs(
     out
 }
 
+#[cfg(test)]
 pub fn build_ui_sync_payload_cached(
     tabs: &TabStateMachine,
     state: &BrowserState,
@@ -685,6 +713,7 @@ pub fn build_ui_sync_payload_cached(
     let is_history_active = active_url.eq_ignore_ascii_case(HISTORY_URL);
     let is_downloads_active = active_url.eq_ignore_ascii_case(DOWNLOADS_URL);
     let is_settings_active = active_url.eq_ignore_ascii_case(SETTINGS_URL);
+    let is_newtab_active = active_url.eq_ignore_ascii_case(NEWTAB_URL);
     build_sync_payload_inner(
         tabs,
         state,
@@ -695,6 +724,8 @@ pub fn build_ui_sync_payload_cached(
         !is_incognito && is_history_active,
         is_downloads_active,
         is_history_active || is_settings_active,
+        true,
+        is_newtab_active,
         download_exists_cache,
     )
 }
@@ -714,6 +745,7 @@ pub fn build_ui_sync_payload_for_urls(
     let is_history_active = has_url(HISTORY_URL);
     let is_downloads_active = has_url(DOWNLOADS_URL);
     let is_settings_active = has_url(SETTINGS_URL);
+    let is_newtab_active = has_url(NEWTAB_URL);
     build_sync_payload_inner(
         tabs,
         state,
@@ -724,6 +756,8 @@ pub fn build_ui_sync_payload_for_urls(
         !is_incognito && is_history_active,
         is_downloads_active,
         is_history_active || is_settings_active,
+        false,
+        is_newtab_active,
         download_exists_cache,
     )
 }
@@ -739,6 +773,8 @@ fn build_sync_payload_inner(
     include_history: bool,
     include_downloads: bool,
     include_settings: bool,
+    include_vpn_snapshot: bool,
+    include_newtab: bool,
     download_exists_cache: Option<&HashMap<u64, bool>>,
 ) -> UiSyncPayload {
     let active_id = tabs.active_tab_id();
@@ -747,9 +783,6 @@ fn build_sync_payload_inner(
     let active_url = active_tab
         .map(|t| t.url.clone())
         .unwrap_or_else(|| NEWTAB_URL.to_string());
-    let active_title = active_tab
-        .map(|t| t.title.clone())
-        .unwrap_or_else(|| "New Tab".to_string());
     let active_loading = active_tab.map(|t| t.loading).unwrap_or(false);
     let active_can_go_back = active_tab.is_some_and(|t| t.can_go_back());
     let active_can_go_forward = active_tab.is_some_and(|t| t.can_go_forward());
@@ -788,16 +821,10 @@ fn build_sync_payload_inner(
         })
         .collect();
 
-    let active_origin_cred_count = if is_incognito {
-        0
-    } else {
-        state.credentials_for_origin(&active_url).len()
-    };
     UiSyncPayload {
         is_incognito,
         active_tab_id: active_id,
         active_url,
-        active_title,
         active_loading,
         active_can_go_back,
         active_can_go_forward,
@@ -847,6 +874,9 @@ fn build_sync_payload_inner(
         },
         tracking_prevention: state.tracking_prevention,
         clear_cookies_on_exit: state.clear_cookies_on_exit,
+        app_version: crate::updater::current_version().to_string(),
+        auto_update_on_exit: state.auto_update_on_exit,
+        update_status: crate::updater::UpdateStatus::Idle,
         site_permissions: if !is_incognito && include_settings {
             state.site_permissions.clone()
         } else {
@@ -865,10 +895,13 @@ fn build_sync_payload_inner(
         extensions: Vec::new(),
         extension_status: None,
         data_transfer_status: None,
+        detected_browsers: Vec::new(),
         settings_section: None,
         settings_section_seq: 0,
         accent_color: state.accent_color,
-        accent_hex: state.accent_color.hex().to_string(),
+        accent_hex: state.effective_accent_hex(),
+        custom_accent_hex: state.custom_accent_hex.clone(),
+        accent_tint_hex: state.accent_tint_hex(),
         search_engine: state.search_engine,
         search_engine_label: state.search_engine.label().to_string(),
         restore_session_on_startup: state.restore_session_on_startup,
@@ -882,7 +915,9 @@ fn build_sync_payload_inner(
         theme: state.theme,
         toolbar_layout: state.toolbar_layout,
         compact_tabs: state.compact_tabs,
+        collapse_tabs: state.collapse_tabs,
         minimal_url: state.minimal_url,
+        preferred_language: state.preferred_language.clone(),
         shortcuts: if include_settings {
             CUSTOMIZABLE_SHORTCUTS
                 .iter()
@@ -904,7 +939,11 @@ fn build_sync_payload_inner(
         },
         active_profile: ProfileMeta::default(),
         profiles: Vec::new(),
-        vpn: vpn_snapshot_from_config(&state.vpn, None),
+        vpn: if include_vpn_snapshot {
+            vpn_snapshot_from_config(&state.vpn, None)
+        } else {
+            crate::vpn::VpnStatusSnapshot::default()
+        },
         tab_groups: tabs.groups().to_vec(),
         vertical_tabs: state.vertical_tabs,
         vertical_tabs_collapsed: state.vertical_tabs_collapsed,
@@ -917,20 +956,21 @@ fn build_sync_payload_inner(
         send_dnt: state.send_dnt,
         ask_download_location: state.ask_download_location,
         block_popups: state.block_popups,
-        allowed_popup_hosts: {
-            let mut v: Vec<String> = state.allowed_popup_hosts.iter().cloned().collect();
-            v.sort();
-            v
-        },
         show_newtab_recent_tabs: state.show_newtab_recent_tabs,
-        recent_tabs: if state.show_newtab_recent_tabs
+        recent_tabs: if include_newtab
+            && state.show_newtab_recent_tabs
             && state.newtab.is_block_visible("recent_tabs")
         {
-            collect_recent_tabs(tabs, state, is_incognito, 8)
+            let limit = state.newtab.recent_tabs_count.clamp(1, 16) as usize;
+            collect_recent_tabs(tabs, state, is_incognito, limit)
         } else {
             Vec::new()
         },
-        newtab: state.newtab.sanitized(state.newtab.bg_image_file.clone()),
+        newtab: if !is_incognito && include_newtab {
+            state.newtab.sanitized(state.newtab.bg_image_file.clone())
+        } else {
+            crate::storage::NewTabConfig::default()
+        },
         newtab_bg_data_url: None,
         force_dark_excluded_hosts: if !is_incognito && include_settings {
             let mut v: Vec<String> = state.force_dark_excluded_hosts.iter().cloned().collect();
@@ -943,8 +983,6 @@ fn build_sync_payload_inner(
             ratio: state.split_ratio.clamp(0.2, 0.8),
             ..UiSplitViewState::default()
         },
-        active_origin_cred_count,
-        has_pending_credential: false,
         credentials: if !is_incognito && include_settings {
             state
                 .credentials
@@ -1058,16 +1096,15 @@ mod tests {
         assert!(CHROME_HTML.contains("velo-tab-enter"));
         assert!(CHROME_HTML.contains("velo-tab-exit"));
         assert!(CHROME_HTML.contains("jumpToFirstTab"));
-        assert!(CHROME_HTML.contains("sleep_background"));
-        assert!(CHROME_HTML.contains("toggle_shield"));
-        assert!(CHROME_HTML.contains("toggle_yt_nonstop"));
-        assert!(CHROME_HTML.contains("btn-yt-nonstop"));
         assert!(CHROME_HTML.contains("set_default_browser"));
-        assert!(CHROME_HTML.contains("feature-tray"));
-        assert!(CHROME_HTML.contains("btn-tray-toggle"));
-        assert!(CHROME_HTML.contains("shield-count"));
-        assert!(CHROME_HTML.contains("yt-nonstop-label"));
-        assert!(CHROME_HTML.contains("sleep-count"));
+        assert!(!CHROME_HTML.contains("id=\"feature-tray\""));
+        assert!(!CHROME_HTML.contains("id=\"btn-tray-toggle\""));
+        assert!(!CHROME_HTML.contains("id=\"btn-shield\""));
+        assert!(!CHROME_HTML.contains("id=\"btn-yt-nonstop\""));
+        assert!(!CHROME_HTML.contains("id=\"btn-sleep-all\""));
+        assert!(!CHROME_HTML.contains("shield-count"));
+        assert!(!CHROME_HTML.contains("yt-nonstop-label"));
+        assert!(!CHROME_HTML.contains("sleep-count"));
         assert!(CHROME_HTML.contains("toggle_bookmark"));
         assert!(CHROME_HTML.contains("show_bookmark_popup"));
         assert!(CHROME_HTML.contains("open_bookmark_new_tab"));
@@ -1135,16 +1172,7 @@ mod tests {
         assert!(!CHROME_HTML.contains("id=\"btn-incognito\""));
         let addr_pos = CHROME_HTML.find("id=\"address-input\"").unwrap();
         let bm_pos = CHROME_HTML.find("id=\"btn-bookmark\"").unwrap();
-        let tray_pos = CHROME_HTML.find("id=\"feature-tray\"").unwrap();
-        let shield_pos = CHROME_HTML.find("id=\"btn-shield\"").unwrap();
-        let yt_pos = CHROME_HTML.find("id=\"btn-yt-nonstop\"").unwrap();
-        let sleep_pos = CHROME_HTML.find("id=\"btn-sleep-all\"").unwrap();
-        let toggle_pos = CHROME_HTML.find("id=\"btn-tray-toggle\"").unwrap();
         assert!(addr_pos < bm_pos);
-        assert!(tray_pos < shield_pos);
-        assert!(shield_pos < toggle_pos);
-        assert!(yt_pos < toggle_pos);
-        assert!(sleep_pos < toggle_pos);
         assert!(SETTINGS_POPUP_HTML.contains("__veloSetSettingsPopupState"));
         assert!(SETTINGS_POPUP_HTML.contains("resize_settings_popup"));
         assert!(SETTINGS_POPUP_HTML.contains("close_settings_popup"));
@@ -1253,13 +1281,15 @@ mod tests {
         assert!(INTERNAL_TOUCHPAD_GESTURE_SCRIPT.contains("'back' : 'forward'"));
         assert!(INTERNAL_TOUCHPAD_GESTURE_SCRIPT.contains("kind: 'shortcut'"));
         assert!(TAB_HOVER_POPUP_HTML.contains("__veloSetTabHoverState"));
-        assert!(TAB_HOVER_POPUP_HTML.contains("width: 200px;"));
+        assert!(TAB_HOVER_POPUP_HTML.contains("width: 236px;"));
         assert!(TAB_HOVER_POPUP_HTML.contains("velo-hover-enter"));
         assert!(!TAB_HOVER_POPUP_HTML.contains("tab-url"));
         assert!(!TAB_HOVER_POPUP_HTML.contains("badges"));
         assert!(!TAB_HOVER_POPUP_HTML.contains("blocked"));
-        assert!(TAB_HOVER_POPUP_HTML.contains("memory-row"));
-        assert!(TAB_HOVER_POPUP_HTML.contains("Memory usage:"));
+        assert!(!TAB_HOVER_POPUP_HTML.contains("preview-box"));
+        assert!(!TAB_HOVER_POPUP_HTML.contains("memory-row"));
+        assert!(TAB_HOVER_POPUP_HTML.contains("media-row"));
+        assert!(TAB_HOVER_POPUP_HTML.contains("Playing media"));
         assert!(TAB_HOVER_POPUP_HTML.contains("card.offsetHeight"));
         assert!(!CHROME_HTML.contains("text-box: trim-both cap alphabetic;\n    pointer-events: none;"));
         assert!(SETTINGS_HTML.contains("install_unpacked_extension"));
@@ -1275,12 +1305,171 @@ mod tests {
         assert!(SETTINGS_HTML.contains("set_theme"));
         assert!(SETTINGS_HTML.contains("set_toolbar_layout"));
         assert!(SETTINGS_HTML.contains("set_compact_tabs"));
+        assert!(SETTINGS_HTML.contains("set_collapse_tabs"));
+        assert!(SETTINGS_HTML.contains("set_preferred_language"));
+        assert!(WELCOME_HTML.contains("set_preferred_language"));
+        assert!(UI_I18N_JS.contains("__veloApplyLang"));
+        assert!(UI_I18N_JS.contains("'vi-VN'"));
+        assert!(UI_I18N_JS.contains("'ja-JP'"));
+        assert!(UI_I18N_JS.contains("'ko-KR'"));
+        assert!(UI_I18N_JS.contains("'zh-CN'"));
+    }
+
+    #[test]
+    fn test_i18n_js_syntax_parity_and_roundtrip_in_node() {
+        let payload = serde_json::json!({
+            "i18n": UI_I18N_JS,
+            "settings": SETTINGS_HTML,
+        });
+        let script = format!(
+            r#"
+const assert = require('assert');
+const vm = require('vm');
+const {{ i18n, settings }} = {payload};
+
+// 1) Syntax check both UI_I18N_JS and SETTINGS_HTML inline <script>
+new vm.Script(i18n, {{ filename: 'i18n.js' }});
+const sm = settings.match(/<script>([\s\S]*?)<\/script>/);
+assert.ok(sm, 'settings.html inline script missing');
+new vm.Script(sm[1], {{ filename: 'settings.html' }});
+
+// 2) Locale key parity, no empty values, no duplicate keys in source
+const match = i18n.match(/const DICTS = (\{{[\s\S]*?\n  \}});/);
+assert.ok(match, 'DICTS object not found');
+const dictSrc = match[1];
+const langs = ['vi-VN', 'ja-JP', 'ko-KR', 'zh-CN'];
+const DICTS = vm.runInNewContext('(' + dictSrc + ')');
+assert.deepStrictEqual(Object.keys(DICTS), langs);
+const baseKeys = Object.keys(DICTS['vi-VN']);
+assert.ok(baseKeys.length >= 600, 'expected >=600 translation keys');
+for (const lang of langs) {{
+  const keys = Object.keys(DICTS[lang]);
+  assert.strictEqual(keys.length, baseKeys.length, `${{lang}} key count mismatch`);
+  for (const k of baseKeys) {{
+    assert.ok(typeof DICTS[lang][k] === 'string' && DICTS[lang][k].trim().length > 0, `empty key ${{lang}}:${{k}}`);
+  }}
+  const secMatch = dictSrc.match(new RegExp("'" + lang + "': \\{{([\\s\\S]*?)\\n    \\}},"));
+  assert.ok(secMatch, `section missing for ${{lang}}`);
+  const seen = new Set();
+  for (const m of secMatch[1].matchAll(/^\s*'((?:\\'|[^'])*)':/gm)) {{
+    assert.ok(!seen.has(m[1]), `duplicate key in ${{lang}}: ${{m[1]}}`);
+    seen.add(m[1]);
+  }}
+}}
+
+// 3) Minimal DOM mock: en-US -> vi-VN -> en-US -> ja-JP roundtrip & observer lifecycle
+const titleNode = {{ nodeType: 3, nodeValue: 'Appearance', parentElement: {{ tagName: 'SPAN' }} }};
+const inputEl = {{
+  nodeType: 1, tagName: 'INPUT',
+  attrs: {{ placeholder: 'Search settings' }},
+  hasAttribute(a) {{ return a in this.attrs; }},
+  getAttribute(a) {{ return this.attrs[a]; }},
+  setAttribute(a, v) {{ this.attrs[a] = v; }},
+}};
+const body = {{ nodeType: 1, tagName: 'BODY', hasAttribute: () => false }};
+const nodes = [body, titleNode, inputEl];
+let observerActive = 0;
+let disconnectCalls = 0;
+let takeRecordsCalls = 0;
+const win = {{}};
+const doc = {{
+  title: 'Settings — TPT',
+  documentElement: {{ lang: 'en-US' }},
+  body,
+  createTreeWalker() {{
+    let i = 0;
+    return {{ nextNode() {{ return ++i < nodes.length ? nodes[i] : null; }} }};
+  }},
+}};
+class MockMO {{
+  observe() {{ observerActive++; }}
+  disconnect() {{ disconnectCalls++; }}
+  takeRecords() {{ takeRecordsCalls++; return []; }}
+}}
+vm.runInNewContext(i18n, {{
+  window: win, document: doc, MutationObserver: MockMO,
+  NodeFilter: {{ SHOW_ELEMENT: 1, SHOW_TEXT: 4, FILTER_ACCEPT: 1, FILTER_REJECT: 2 }},
+  setTimeout, clearTimeout,
+}});
+win.__veloApplyLang('en-US');
+assert.strictEqual(titleNode.nodeValue, 'Appearance');
+assert.strictEqual(observerActive, 0, 'observer must not attach in en-US');
+
+win.__veloApplyLang('vi-VN');
+assert.strictEqual(titleNode.nodeValue, DICTS['vi-VN']['Appearance']);
+assert.strictEqual(inputEl.attrs.placeholder, DICTS['vi-VN']['Search settings']);
+assert.strictEqual(doc.title, DICTS['vi-VN']['Settings — TPT']);
+assert.strictEqual(observerActive, 1, 'observer must attach in vi-VN');
+
+win.__veloApplyLang('vi-VN');
+assert.ok(takeRecordsCalls >= 1, 'subsequent walk must call takeRecords');
+
+win.__veloApplyLang('en-US');
+assert.strictEqual(titleNode.nodeValue, 'Appearance', 'must restore English text');
+assert.strictEqual(inputEl.attrs.placeholder, 'Search settings', 'must restore English placeholder');
+assert.strictEqual(doc.title, 'Settings — TPT', 'must restore English title');
+assert.strictEqual(disconnectCalls, 1, 'observer must disconnect in en-US');
+
+win.__veloApplyLang('ja-JP');
+assert.strictEqual(titleNode.nodeValue, DICTS['ja-JP']['Appearance']);
+assert.strictEqual(inputEl.attrs.placeholder, DICTS['ja-JP']['Search settings']);
+assert.strictEqual(doc.title, DICTS['ja-JP']['Settings — TPT']);
+
+// Simulate dynamic JS updating nodeValue in ja-JP, then switching back to en-US
+titleNode.nodeValue = 'Downloads';
+win.__veloApplyLang('en-US');
+assert.strictEqual(titleNode.nodeValue, 'Downloads');
+win.__veloApplyLang('vi-VN');
+assert.strictEqual(titleNode.nodeValue, DICTS['vi-VN']['Downloads']);
+"#
+        );
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+        let mut child = match Command::new("node")
+            .arg("-")
+            .stdin(Stdio::piped())
+            .spawn()
+        {
+            Ok(c) => c,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                if std::env::var_os("CI").is_some() {
+                    panic!("node is required in CI to verify UI_I18N_JS");
+                }
+                return;
+            }
+            Err(e) => panic!("failed to run node: {e}"),
+        };
+        child
+            .stdin
+            .as_mut()
+            .expect("node stdin")
+            .write_all(script.as_bytes())
+            .expect("write script to node stdin");
+        let status = child.wait().expect("wait for node");
+        assert!(status.success(), "i18n.js Node verification failed: {status}");
+    }
+
+    #[test]
+    fn test_settings_chrome_misc_anchors() {
+        assert!(CHROME_HTML.contains("collapse-tabs"));
         assert!(SETTINGS_HTML.contains("set_minimal_url"));
         assert!(SETTINGS_HTML.contains("set_shortcut_override"));
         assert!(SETTINGS_HTML.contains("create_profile"));
         assert!(SETTINGS_HTML.contains("sign_in_profile_google"));
         assert!(CHROME_HTML.contains("profile_menu"));
+        assert!(CHROME_HTML.contains("search_engine_menu"));
+        assert!(CHROME_HTML.contains("addr-engine-btn"));
+        assert!(CHROME_HTML.contains("stop_loading"));
+        assert!(CHROME_HTML.contains("tab-spinner-arc"));
+        assert!(CHROME_HTML.contains("velo-throbber-dash"));
+        assert!(CHROME_HTML.contains("velo-tab-exit-vert"));
         assert!(BOOKMARK_POPUP_HTML.contains("switch_profile"));
+        assert!(BOOKMARK_POPUP_HTML.contains("search_engine_menu"));
+        assert!(BOOKMARK_POPUP_HTML.contains("renderSearchEngineMenu"));
+        assert!(BOOKMARK_POPUP_HTML.contains("search-engine-card"));
+        assert!(BOOKMARK_POPUP_HTML.contains("menu-site-pill"));
+        assert!(BOOKMARK_POPUP_HTML.contains("open_image_new_tab"));
+        assert!(!BOOKMARK_POPUP_HTML.contains("Dark mode on "));
         assert!(SETTINGS_HTML.contains("role=\"switch\""));
         assert!(!SETTINGS_HTML.contains("checkbox-pill"));
         assert!(OMNIBOX_POPUP_HTML.contains("__veloSetOmniboxState"));
@@ -1304,7 +1493,7 @@ mod tests {
 
         assert!(!CHROME_HTML.contains("text-box: trim-both cap alphabetic"));
         assert!(CHROME_HTML.contains("#icon-restore"));
-        assert!(CHROME_HTML.contains("Browser tools &amp; shield"));
+        assert!(CHROME_HTML.contains("icon-shield"));
         assert!(BOOKMARK_POPUP_HTML.contains("width: max-content;"));
         assert!(BOOKMARK_POPUP_HTML.contains("Browser tools"));
         assert!(BOOKMARK_POPUP_HTML.contains("Manage extensions"));
@@ -1322,6 +1511,7 @@ mod tests {
             ("bookmark_popup", BOOKMARK_POPUP_HTML),
             ("settings_popup", SETTINGS_POPUP_HTML),
             ("omnibox_popup", OMNIBOX_POPUP_HTML),
+            ("welcome", WELCOME_HTML),
         ] {
             assert!(
                 html.contains(":focus-visible"),
@@ -1333,10 +1523,33 @@ mod tests {
             ("history", HISTORY_HTML),
             ("downloads", DOWNLOADS_HTML),
             ("settings", SETTINGS_HTML),
+            ("welcome", WELCOME_HTML),
         ] {
             assert!(
                 html.contains("name=\"viewport\""),
                 "{name} must include viewport meta"
+            );
+        }
+        for (name, html) in [
+            ("chrome", CHROME_HTML),
+            ("newtab", NEWTAB_HTML),
+            ("history", HISTORY_HTML),
+            ("downloads", DOWNLOADS_HTML),
+            ("settings", SETTINGS_HTML),
+            ("bookmarks", BOOKMARKS_HTML),
+            ("bookmark_popup", BOOKMARK_POPUP_HTML),
+            ("settings_popup", SETTINGS_POPUP_HTML),
+            ("omnibox_popup", OMNIBOX_POPUP_HTML),
+            ("tab_hover_popup", TAB_HOVER_POPUP_HTML),
+            ("welcome", WELCOME_HTML),
+        ] {
+            assert!(
+                html.contains("http-equiv=\"Content-Security-Policy\""),
+                "{name} must include CSP meta"
+            );
+            assert!(
+                html.contains("default-src 'none'"),
+                "{name} CSP must enforce default-src 'none'"
             );
         }
     }
@@ -1454,7 +1667,6 @@ mod tests {
 
         let incog_payload = build_ui_sync_payload(&sm, &state, true, &[], None, None);
         assert!(incog_payload.credentials.is_empty());
-        assert_eq!(incog_payload.active_origin_cred_count, 0);
         assert!(incog_payload.site_permissions.is_empty());
         assert!(incog_payload.force_dark_excluded_hosts.is_empty());
     }
@@ -1522,5 +1734,26 @@ mod tests {
 
         state.reset_preferences_to_defaults();
         assert!(state.show_newtab_recent_tabs);
+    }
+
+    #[test]
+    fn incognito_newtab_payload_omits_normal_profile_newtab_config() {
+        let sm = TabStateMachine::new();
+        let mut state = BrowserState::default();
+        state.newtab.greeting_name = "Alice".to_string();
+        state.newtab.notes_text = "Private notes".to_string();
+
+        let incog = build_ui_sync_payload_for_urls(
+            &sm,
+            &state,
+            true,
+            &[],
+            None,
+            None,
+            None,
+            &[crate::url_cleaner::NEWTAB_URL],
+        );
+        assert!(incog.newtab.greeting_name.is_empty());
+        assert!(incog.newtab.notes_text.is_empty());
     }
 }

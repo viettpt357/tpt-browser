@@ -3,10 +3,19 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-fn push_webview2_candidates(root: &Path, out: &mut Vec<PathBuf>) {
+fn webview2_arch_dir() -> &'static str {
+    match env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default().as_str() {
+        "x86_64" | "arm64ec" => "x64",
+        "x86" => "x86",
+        "aarch64" => "arm64",
+        other => panic!("unsupported target arch for WebView2Loader: {other}"),
+    }
+}
+
+fn push_webview2_candidates(root: &Path, arch: &str, out: &mut Vec<PathBuf>) {
     for candidate in [
-        root.join("out").join("x64").join("WebView2Loader.dll"),
-        root.join("x64").join("WebView2Loader.dll"),
+        root.join("out").join(arch).join("WebView2Loader.dll"),
+        root.join(arch).join("WebView2Loader.dll"),
     ] {
         if candidate.is_file() {
             out.push(candidate);
@@ -15,7 +24,7 @@ fn push_webview2_candidates(root: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-fn find_webview2_loader_dlls(build_dir: &Path) -> Vec<PathBuf> {
+fn find_webview2_loader_dlls(build_dir: &Path, arch: &str) -> Vec<PathBuf> {
     let mut found = Vec::new();
     let Ok(entries) = fs::read_dir(build_dir) else {
         return found;
@@ -27,18 +36,78 @@ fn find_webview2_loader_dlls(build_dir: &Path) -> Vec<PathBuf> {
         }
         let name = entry.file_name().to_string_lossy().to_string();
         if name.starts_with("webview2-com-sys-") {
-            push_webview2_candidates(&path, &mut found);
+            push_webview2_candidates(&path, arch, &mut found);
         } else if name == "webview2-com-sys" {
             if let Ok(hashes) = fs::read_dir(&path) {
                 for hash_entry in hashes.flatten() {
                     if hash_entry.path().is_dir() {
-                        push_webview2_candidates(&hash_entry.path(), &mut found);
+                        push_webview2_candidates(&hash_entry.path(), arch, &mut found);
                     }
                 }
             }
         }
     }
     found
+}
+
+fn locked_webview2_com_sys_version() -> Option<String> {
+    let manifest_dir = env::var("CARGO_MANIFEST_DIR").ok()?;
+    let lock_text = fs::read_to_string(Path::new(&manifest_dir).join("Cargo.lock")).ok()?;
+    let mut in_pkg = false;
+    for line in lock_text.lines() {
+        let trimmed = line.trim();
+        if trimmed == "[[package]]" {
+            in_pkg = false;
+        } else if trimmed == r#"name = "webview2-com-sys""# {
+            in_pkg = true;
+        } else if in_pkg && trimmed.starts_with("version = \"") && trimmed.ends_with('"') {
+            return Some(trimmed[11..trimmed.len() - 1].to_string());
+        }
+    }
+    None
+}
+
+fn find_webview2_loader_in_cargo_registry(arch: &str) -> Option<PathBuf> {
+    let cargo_home = env::var_os("CARGO_HOME")
+        .map(PathBuf::from)
+        .or_else(|| {
+            env::var_os("USERPROFILE")
+                .or_else(|| env::var_os("HOME"))
+                .map(|home| PathBuf::from(home).join(".cargo"))
+        })?;
+    let registry_src = cargo_home.join("registry").join("src");
+    let locked_ver = locked_webview2_com_sys_version();
+    let mut fallback = None;
+    for index_entry in fs::read_dir(&registry_src).ok()?.flatten() {
+        let index_dir = index_entry.path();
+        if !index_dir.is_dir() {
+            continue;
+        }
+        if let Some(ver) = locked_ver.as_deref() {
+            let exact = index_dir
+                .join(format!("webview2-com-sys-{ver}"))
+                .join(arch)
+                .join("WebView2Loader.dll");
+            if exact.is_file() {
+                return Some(exact);
+            }
+        }
+        if fallback.is_none() {
+            if let Ok(crates) = fs::read_dir(&index_dir) {
+                for crate_entry in crates.flatten() {
+                    let name = crate_entry.file_name().to_string_lossy().to_string();
+                    if name.starts_with("webview2-com-sys-") {
+                        let candidate = crate_entry.path().join(arch).join("WebView2Loader.dll");
+                        if candidate.is_file() {
+                            fallback = Some(candidate);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    fallback
 }
 
 fn find_build_and_profile_dirs(out_dir: &Path) -> Option<(PathBuf, PathBuf)> {
@@ -53,14 +122,19 @@ fn find_build_and_profile_dirs(out_dir: &Path) -> Option<(PathBuf, PathBuf)> {
     None
 }
 
-fn generate_webview2_shim_c(dll_bytes: &[u8]) -> String {
-    use std::fmt::Write;
-
+fn fnv1a64(bytes: &[u8]) -> u64 {
     let mut hash: u64 = 0xcbf29ce484222325;
-    for &b in dll_bytes {
+    for &b in bytes {
         hash ^= u64::from(b);
         hash = hash.wrapping_mul(0x100000001b3);
     }
+    hash
+}
+
+fn generate_webview2_shim_c(dll_bytes: &[u8]) -> String {
+    use std::fmt::Write;
+
+    let hash = fnv1a64(dll_bytes);
 
     let mut code = String::with_capacity(dll_bytes.len() * 5 + 8192);
     code.push_str(
@@ -383,67 +457,69 @@ HRESULT WINAPI CompareBrowserVersions(
     code
 }
 
-fn build_gnu_webview2_shim(dll_source: &Path, src_dlls: &[PathBuf], out_dir: &Path) {
-    let Ok(dll_bytes) = fs::read(dll_source) else {
-        return;
-    };
+fn build_gnu_webview2_shim(dll_source: &Path, out_dir: &Path) {
+    let dll_bytes = fs::read(dll_source)
+        .unwrap_or_else(|e| panic!("failed to read WebView2Loader.dll at {}: {e}", dll_source.display()));
     let shim_c = out_dir.join("webview2_loader_shim.c");
+    let shim_hash = out_dir.join("webview2_loader_shim.hash");
     let shim_o = out_dir.join("webview2_loader_shim.o");
-    let shim_a = out_dir.join("libWebView2Loader.dll.a");
+    let shim_a = out_dir.join("libwebview2_loader_shim.a");
 
     let c_source = generate_webview2_shim_c(&dll_bytes);
-    let source_changed = fs::read_to_string(&shim_c)
-        .map(|existing| existing != c_source)
+    let cc = env::var("CC").unwrap_or_else(|_| "gcc".to_string());
+    let ar = env::var("AR").unwrap_or_else(|_| "ar".to_string());
+    let expected_hash = format!(
+        "{:016x}:{}:{}:{:016x}:{:016x}",
+        fnv1a64(c_source.as_bytes()),
+        c_source.len(),
+        dll_bytes.len(),
+        fnv1a64(cc.as_bytes()),
+        fnv1a64(ar.as_bytes()),
+    );
+    let source_changed = fs::read_to_string(&shim_hash)
+        .map(|existing| existing != expected_hash)
         .unwrap_or(true);
 
     if source_changed || !shim_o.is_file() {
-        if fs::write(&shim_c, &c_source).is_err() {
-            return;
-        }
-        let cc = env::var("CC").unwrap_or_else(|_| "gcc".to_string());
-        let ok = Command::new(cc)
+        fs::write(&shim_c, &c_source).expect("failed to write webview2_loader_shim.c");
+        let status = Command::new(&cc)
             .args(["-O2", "-c"])
             .arg(&shim_c)
             .arg("-o")
             .arg(&shim_o)
             .status()
-            .is_ok_and(|s| s.success());
-        if !ok {
-            return;
-        }
+            .unwrap_or_else(|e| panic!("failed to invoke {cc} for WebView2 shim: {e}"));
+        assert!(status.success(), "{cc} failed compiling webview2_loader_shim.c");
     }
 
     if source_changed || !shim_a.is_file() {
         let _ = fs::remove_file(&shim_a);
-        let ar = env::var("AR").unwrap_or_else(|_| "ar".to_string());
-        let ok = Command::new(ar)
+        let status = Command::new(&ar)
             .arg("crs")
             .arg(&shim_a)
             .arg(&shim_o)
             .status()
-            .is_ok_and(|s| s.success());
-        if !ok {
-            return;
-        }
+            .unwrap_or_else(|e| panic!("failed to invoke {ar} for WebView2 shim: {e}"));
+        assert!(status.success(), "{ar} failed archiving libwebview2_loader_shim.a");
+    }
+    if source_changed {
+        let _ = fs::write(&shim_hash, &expected_hash);
     }
 
-    let out_lib = out_dir.join("WebView2Loader.dll.lib");
-    if fs::copy(&shim_a, &out_lib).is_ok() {
-        println!("cargo:rustc-link-search=native={}", out_dir.display());
-    }
-
-    for dll in src_dlls {
-        if let Some(lib_dir) = dll.parent() {
-            let dest_lib = lib_dir.join("WebView2Loader.dll.lib");
-            let _ = fs::copy(&shim_a, &dest_lib);
-        }
-    }
+    // Link our shim statically with +whole-archive ahead of webview2-com-sys's -lWebView2Loader.dll
+    // so GNU ld resolves all 5 loader exports from the embedded shim with 0 external DLL imports.
+    println!("cargo:rustc-link-search=native={}", out_dir.display());
+    println!("cargo:rustc-link-lib=static:+whole-archive,-bundle=webview2_loader_shim");
 }
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=Cargo.lock");
     println!("cargo:rerun-if-changed=src/ui/app.rc");
     println!("cargo:rerun-if-changed=src/ui/icon.ico");
+    println!("cargo:rerun-if-env-changed=CC");
+    println!("cargo:rerun-if-env-changed=AR");
+    println!("cargo:rerun-if-env-changed=CARGO_HOME");
 
     let Ok(out_dir) = env::var("OUT_DIR").map(PathBuf::from) else {
         return;
@@ -452,58 +528,53 @@ fn main() {
     let target_env = env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
     if target_env == "gnu" {
         let res_obj = out_dir.join("app_res.o");
-        let status = Command::new("windres")
-            .args(["-i", "src/ui/app.rc", "-O", "coff", "-o"])
-            .arg(&res_obj)
-            .status();
-        if matches!(status, Ok(s) if s.success()) {
-            println!("cargo:rustc-link-arg-bins={}", res_obj.display());
-        } else {
-            let _ = embed_resource::compile("src/ui/app.rc", embed_resource::NONE);
+        let up_to_date = (|| -> Option<bool> {
+            let obj_m = fs::metadata(&res_obj).ok()?.modified().ok()?;
+            let rc_m = fs::metadata("src/ui/app.rc").ok()?.modified().ok()?;
+            let ico_m = fs::metadata("src/ui/icon.ico").ok()?.modified().ok()?;
+            Some(obj_m >= rc_m && obj_m >= ico_m)
+        })()
+        .unwrap_or(false);
+        if !up_to_date {
+            let status = Command::new("windres")
+                .args(["-i", "src/ui/app.rc", "-O", "coff", "-o"])
+                .arg(&res_obj)
+                .status()
+                .expect("failed to invoke windres for src/ui/app.rc");
+            assert!(status.success(), "windres failed compiling src/ui/app.rc");
         }
+        println!("cargo:rustc-link-arg-bins={}", res_obj.display());
     } else {
-        let _ = embed_resource::compile("src/ui/app.rc", embed_resource::NONE);
+        #[cfg(not(target_env = "gnu"))]
+        embed_resource::compile("src/ui/app.rc", embed_resource::NONE)
+            .manifest_required()
+            .expect("embed_resource failed compiling src/ui/app.rc");
     }
 
     let Some((build_dir, profile_dir)) = find_build_and_profile_dirs(&out_dir) else {
         return;
     };
 
-    // Cargo can run this build script concurrently with `webview2-com-sys`'s build script on a clean build.
-    let mut src_dlls = find_webview2_loader_dlls(&build_dir);
-    for _ in 0..60 {
-        let ready = !src_dlls.is_empty()
-            && src_dlls.iter().all(|dll| {
-                dll.parent()
-                    .is_some_and(|p| p.join("WebView2LoaderStatic.lib").is_file())
-            });
-        if ready {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(50));
-        src_dlls = find_webview2_loader_dlls(&build_dir);
-    }
-
-    let manifest_dir = env::var("CARGO_MANIFEST_DIR").ok().map(PathBuf::from);
-    let dll_source = src_dlls.first().cloned().or_else(|| {
-        manifest_dir
-            .as_ref()
-            .map(|m| m.join("WebView2Loader.dll"))
-            .filter(|p| p.is_file())
-    });
+    let arch = webview2_arch_dir();
+    let dll_source = find_webview2_loader_dlls(&build_dir, arch)
+        .into_iter()
+        .next()
+        .or_else(|| find_webview2_loader_in_cargo_registry(arch));
 
     if let Some(dll_src) = dll_source.as_deref() {
+        println!("cargo:rerun-if-changed={}", dll_src.display());
         let dest_dll = profile_dir.join("WebView2Loader.dll");
-        if dll_src != dest_dll {
-            let _ = fs::copy(dll_src, &dest_dll);
-        }
-        if let Some(manifest_dll) = manifest_dir.as_ref().map(|m| m.join("WebView2Loader.dll")) {
-            if dll_src != manifest_dll {
-                let _ = fs::copy(dll_src, &manifest_dll);
-            }
+        if target_env != "gnu" && dll_src != dest_dll {
+            fs::copy(dll_src, &dest_dll).expect("failed to copy WebView2Loader.dll next to binary");
         }
         if target_env == "gnu" {
-            build_gnu_webview2_shim(dll_src, &src_dlls, &out_dir);
+            build_gnu_webview2_shim(dll_src, &out_dir);
         }
+    } else if target_env == "gnu" {
+        panic!("WebView2Loader.dll ({arch}) not found in build_dir or Cargo registry; cannot build standalone GNU shim");
+    } else {
+        println!(
+            "cargo:warning=WebView2Loader.dll ({arch}) not found in build_dir or Cargo registry"
+        );
     }
 }

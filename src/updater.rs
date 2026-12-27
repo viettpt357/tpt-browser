@@ -1,0 +1,935 @@
+use serde::{Deserialize, Serialize};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use crate::storage::BrowserState;
+
+pub const GITHUB_RELEASES_LATEST_URL: &str =
+    "https://api.github.com/repos/viettpt357/tpt-browser/releases/latest";
+pub const EXE_ASSET_NAME: &str = "tpt-browser.exe";
+pub const SHA256_ASSET_NAME: &str = "tpt-browser.exe.sha256";
+const MAX_UPDATE_BYTES: u64 = 100 * 1024 * 1024;
+const MAX_SHA256_BYTES: usize = 4096;
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum UpdateStatus {
+    #[default]
+    Idle,
+    Checking,
+    UpToDate {
+        current_version: String,
+    },
+    Available {
+        version: String,
+        release_url: String,
+    },
+    Downloading {
+        version: String,
+    },
+    Ready {
+        version: String,
+        release_url: String,
+    },
+    Error {
+        message: String,
+    },
+}
+
+#[derive(Debug, Deserialize)]
+struct GithubRelease {
+    tag_name: String,
+    html_url: String,
+    #[serde(default)]
+    assets: Vec<GithubAsset>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GithubAsset {
+    name: String,
+    browser_download_url: String,
+}
+
+pub fn current_version() -> &'static str {
+    env!("CARGO_PKG_VERSION")
+}
+
+pub fn parse_semver(raw: &str) -> Option<(u64, u64, u64)> {
+    let trimmed = raw.trim();
+    let stripped = trimmed
+        .strip_prefix('v')
+        .or_else(|| trimmed.strip_prefix('V'))
+        .unwrap_or(trimmed);
+    if stripped.is_empty() || stripped.contains('-') || stripped.contains('+') {
+        return None;
+    }
+    let mut parts = stripped.split('.');
+    let major: u64 = parts.next()?.parse().ok()?;
+    let minor: u64 = parts.next()?.parse().ok()?;
+    let patch: u64 = match parts.next() {
+        Some(p) => p.parse().ok()?,
+        None => 0,
+    };
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((major, minor, patch))
+}
+
+pub fn is_newer_version(current: &str, latest: &str) -> bool {
+    match (parse_semver(current), parse_semver(latest)) {
+        (Some(cur), Some(lat)) => lat > cur,
+        _ => false,
+    }
+}
+
+pub fn is_trusted_release_url(raw: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(raw.trim()) else {
+        return false;
+    };
+    if parsed.scheme() != "https" {
+        return false;
+    }
+    let Some(host) = parsed.host_str().map(|h| h.to_ascii_lowercase()) else {
+        return false;
+    };
+    host == "github.com"
+        || host == "api.github.com"
+        || host.ends_with(".githubusercontent.com")
+}
+
+pub fn parse_sha256_file(text: &str) -> Option<String> {
+    let token = text.split_whitespace().next()?;
+    if token.len() != 64 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(token.to_ascii_lowercase())
+}
+
+fn sha256_compress(h: &mut [u32; 8], block: &[u8; 64]) {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
+        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
+        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
+        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
+        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
+        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+        0xc67178f2,
+    ];
+    let mut w = [0u32; 64];
+    for (i, word) in w.iter_mut().take(16).enumerate() {
+        let o = i * 4;
+        *word = u32::from_be_bytes([block[o], block[o + 1], block[o + 2], block[o + 3]]);
+    }
+    for i in 16..64 {
+        let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+        let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+        w[i] = w[i - 16]
+            .wrapping_add(s0)
+            .wrapping_add(w[i - 7])
+            .wrapping_add(s1);
+    }
+    let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = *h;
+    for i in 0..64 {
+        let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+        let ch = (e & f) ^ ((!e) & g);
+        let temp1 = hh
+            .wrapping_add(s1)
+            .wrapping_add(ch)
+            .wrapping_add(K[i])
+            .wrapping_add(w[i]);
+        let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+        let maj = (a & b) ^ (a & c) ^ (b & c);
+        let temp2 = s0.wrapping_add(maj);
+
+        hh = g;
+        g = f;
+        f = e;
+        e = d.wrapping_add(temp1);
+        d = c;
+        c = b;
+        b = a;
+        a = temp1.wrapping_add(temp2);
+    }
+    h[0] = h[0].wrapping_add(a);
+    h[1] = h[1].wrapping_add(b);
+    h[2] = h[2].wrapping_add(c);
+    h[3] = h[3].wrapping_add(d);
+    h[4] = h[4].wrapping_add(e);
+    h[5] = h[5].wrapping_add(f);
+    h[6] = h[6].wrapping_add(g);
+    h[7] = h[7].wrapping_add(hh);
+}
+
+pub fn sha256_reader(mut reader: impl std::io::Read) -> std::io::Result<String> {
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+        0x5be0cd19,
+    ];
+    let mut total_bytes: u64 = 0;
+    let mut block = [0u8; 64];
+    let mut block_len = 0usize;
+    let mut buf = [0u8; 8192];
+
+    loop {
+        let n = reader.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        total_bytes = total_bytes.wrapping_add(n as u64);
+        let mut slice = &buf[..n];
+        if block_len > 0 {
+            let take = (64 - block_len).min(slice.len());
+            block[block_len..block_len + take].copy_from_slice(&slice[..take]);
+            block_len += take;
+            slice = &slice[take..];
+            if block_len == 64 {
+                sha256_compress(&mut h, &block);
+                block_len = 0;
+            }
+        }
+        while slice.len() >= 64 {
+            let mut full = [0u8; 64];
+            full.copy_from_slice(&slice[..64]);
+            sha256_compress(&mut h, &full);
+            slice = &slice[64..];
+        }
+        if !slice.is_empty() {
+            block[..slice.len()].copy_from_slice(slice);
+            block_len = slice.len();
+        }
+    }
+
+    let bit_len = total_bytes.wrapping_mul(8);
+    block[block_len] = 0x80;
+    block_len += 1;
+    if block_len > 56 {
+        block[block_len..64].fill(0);
+        sha256_compress(&mut h, &block);
+        block.fill(0);
+    } else {
+        block[block_len..56].fill(0);
+    }
+    block[56..64].copy_from_slice(&bit_len.to_be_bytes());
+    sha256_compress(&mut h, &block);
+
+    let mut out = String::with_capacity(64);
+    for word in h {
+        use std::fmt::Write;
+        let _ = write!(out, "{word:08x}");
+    }
+    Ok(out)
+}
+
+pub fn sha256_hex(data: &[u8]) -> String {
+    sha256_reader(data).unwrap_or_default()
+}
+
+pub fn updates_dir() -> PathBuf {
+    BrowserState::app_data_dir().join("updates")
+}
+
+pub fn staged_exe_path() -> PathBuf {
+    updates_dir().join("tpt-browser.exe.staged")
+}
+
+fn staged_sha256_path() -> PathBuf {
+    updates_dir().join("tpt-browser.exe.staged.sha256")
+}
+
+pub fn has_staged_update() -> bool {
+    staged_exe_path().is_file() && staged_sha256_path().is_file()
+}
+
+pub fn cleanup_old_exe() {
+    if let Ok(exe) = std::env::current_exe() {
+        let old = PathBuf::from(format!("{}.old", exe.display()));
+        if old.is_file() {
+            let _ = std::fs::remove_file(old);
+        }
+    }
+}
+
+fn is_dir_writable(dir: &Path) -> bool {
+    let probe = dir.join(format!(".tpt_update_probe_{}", std::process::id()));
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
+    {
+        Ok(_) => {
+            let _ = std::fs::remove_file(probe);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+fn system_root() -> PathBuf {
+    std::env::var_os("SystemRoot")
+        .or_else(|| std::env::var_os("WINDIR"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
+}
+
+const MAX_RELEASE_JSON_BYTES: usize = 1024 * 1024;
+
+fn system_curl_path() -> Result<PathBuf, String> {
+    let curl_path = system_root().join("System32").join("curl.exe");
+    if curl_path.is_file() {
+        Ok(curl_path)
+    } else {
+        Err("System curl.exe not found in System32".to_string())
+    }
+}
+
+fn build_curl_cmd(url: &str, fail_on_http_error: bool, github_api_accept: bool) -> Result<Command, String> {
+    let curl_path = system_curl_path()?;
+    let mut cmd = Command::new(curl_path);
+    let flags = if fail_on_http_error { "-fsS" } else { "-sS" };
+    cmd.args([
+        flags,
+        "--proto",
+        "=https",
+        "--proto-redir",
+        "=https",
+        "--max-redirs",
+        "0",
+        "--connect-timeout",
+        "10",
+        "--max-time",
+        "120",
+        "-A",
+        &format!("tpt-browser/{}", current_version()),
+    ]);
+    if github_api_accept {
+        cmd.args(["-H", "Accept: application/vnd.github+json"]);
+    }
+    cmd.args(["--", url]);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    Ok(cmd)
+}
+
+fn parse_http_headers_last_status_and_location(hdrs: &str) -> (u16, Option<String>) {
+    let mut last_status = 0u16;
+    let mut last_loc = None;
+    let mut cur_status = 0u16;
+    let mut cur_is_proxy_connect = false;
+    let mut cur_loc = None;
+    for raw_line in hdrs.lines().chain(std::iter::once("")) {
+        let line = raw_line.trim_end_matches('\r');
+        if line.is_empty() {
+            if cur_status != 0 {
+                // Skip proxy tunnel "200 Connection established" and 1xx interim responses.
+                let is_interim = (100..200).contains(&cur_status);
+                if !is_interim && !cur_is_proxy_connect {
+                    last_status = cur_status;
+                    last_loc = cur_loc.take();
+                } else {
+                    cur_loc = None;
+                }
+                cur_status = 0;
+                cur_is_proxy_connect = false;
+            }
+            continue;
+        }
+        if line.starts_with("HTTP/") {
+            let mut parts = line.split_ascii_whitespace();
+            let _ver = parts.next();
+            cur_status = parts
+                .next()
+                .and_then(|c| c.parse::<u16>().ok())
+                .unwrap_or(0);
+            let reason = parts.collect::<Vec<_>>().join(" ");
+            cur_is_proxy_connect =
+                cur_status == 200 && reason.eq_ignore_ascii_case("connection established");
+            cur_loc = None;
+        } else if let Some((k, v)) = line.split_once(':') {
+            if k.eq_ignore_ascii_case("location") {
+                cur_loc = Some(v.trim().to_string());
+            }
+        }
+    }
+    (last_status, last_loc)
+}
+
+fn resolve_trusted_redirect_url(start_url: &str, github_api_accept: bool) -> Result<String, String> {
+    let mut current = start_url.to_string();
+    for _ in 0..5 {
+        if !is_trusted_release_url(&current) {
+            return Err("Untrusted update redirect URL".to_string());
+        }
+        let use_gh_accept = github_api_accept
+            && url::Url::parse(&current)
+                .ok()
+                .and_then(|u| u.host_str().map(|h| h.eq_ignore_ascii_case("api.github.com")))
+                .unwrap_or(false);
+        let mut cmd = build_curl_cmd(&current, false, use_gh_accept)?;
+        // Use a 1-byte GET range instead of HEAD so GET-only pre-signed CDN URLs do not 403.
+        cmd.args(["-D", "-", "-o", "NUL", "-r", "0-0"]);
+        let out = cmd.output().map_err(|e| format!("curl failed: {e}"))?;
+        if !out.status.success() {
+            return Err(format!(
+                "Update redirect check failed (exit {})",
+                out.status.code().unwrap_or(-1)
+            ));
+        }
+        let hdrs = String::from_utf8_lossy(&out.stdout);
+        let (status, loc_opt) = parse_http_headers_last_status_and_location(&hdrs);
+        if status == 0 || status >= 400 {
+            return Err(format!("Update server returned HTTP {status}"));
+        }
+        if (300..400).contains(&status) {
+            let loc = loc_opt.ok_or_else(|| "Redirect missing Location header".to_string())?;
+            let resolved = url::Url::parse(&current)
+                .ok()
+                .and_then(|base| base.join(&loc).ok())
+                .map(|u| u.to_string())
+                .unwrap_or(loc);
+            current = resolved;
+            continue;
+        }
+        return Ok(current);
+    }
+    Err("Too many update redirects".to_string())
+}
+
+fn fetch_bounded_bytes(url: &str, max_bytes: usize, github_api_accept: bool) -> Result<Vec<u8>, String> {
+    let final_url = resolve_trusted_redirect_url(url, github_api_accept)?;
+    if !is_trusted_release_url(&final_url) {
+        return Err("Untrusted update URL".to_string());
+    }
+    let use_gh_accept = github_api_accept
+        && url::Url::parse(&final_url)
+            .ok()
+            .and_then(|u| u.host_str().map(|h| h.eq_ignore_ascii_case("api.github.com")))
+            .unwrap_or(false);
+    let mut cmd = build_curl_cmd(&final_url, true, use_gh_accept)?;
+    cmd.arg("--max-filesize")
+        .arg(max_bytes.to_string())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+    let mut child = cmd.spawn().map_err(|e| format!("curl failed: {e}"))?;
+    let mut stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "Failed to capture curl stdout".to_string())?;
+    let mut buf = Vec::new();
+    let read_res = stdout
+        .by_ref()
+        .take((max_bytes as u64).saturating_add(1))
+        .read_to_end(&mut buf);
+    drop(stdout);
+    if read_res.is_err() || buf.len() > max_bytes {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err("Update metadata exceeds size limit".to_string());
+    }
+    let status = child.wait().map_err(|e| format!("curl failed: {e}"))?;
+    if !status.success() {
+        return Err(format!(
+            "Update request failed (exit {})",
+            status.code().unwrap_or(-1)
+        ));
+    }
+    Ok(buf)
+}
+
+fn fetch_url_to_file(url: &str, dest: &Path, max_bytes: u64) -> Result<(), String> {
+    let final_url = resolve_trusted_redirect_url(url, false)?;
+    if !is_trusted_release_url(&final_url) {
+        return Err("Untrusted update URL".to_string());
+    }
+    let mut cmd = build_curl_cmd(&final_url, true, false)?;
+    cmd.arg("--max-filesize")
+        .arg(max_bytes.to_string())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+    let mut child = cmd.spawn().map_err(|e| format!("curl failed: {e}"))?;
+    let mut stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "Failed to capture curl stdout".to_string())?;
+    let mut out_file = std::fs::File::create(dest).map_err(|e| {
+        let _ = child.kill();
+        let _ = child.wait();
+        format!("Failed to create download file: {e}")
+    })?;
+    let mut written: u64 = 0;
+    let mut chunk = [0u8; 32 * 1024];
+    loop {
+        let n = match stdout.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) => {
+                drop(out_file);
+                drop(stdout);
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = std::fs::remove_file(dest);
+                return Err(format!("Download read failed: {e}"));
+            }
+        };
+        written = written.saturating_add(n as u64);
+        if written > max_bytes {
+            drop(out_file);
+            drop(stdout);
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = std::fs::remove_file(dest);
+            return Err("Download exceeded maximum allowed size".to_string());
+        }
+        if let Err(e) = std::io::Write::write_all(&mut out_file, &chunk[..n]) {
+            drop(out_file);
+            drop(stdout);
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = std::fs::remove_file(dest);
+            return Err(format!("Failed writing update file: {e}"));
+        }
+    }
+    drop(out_file);
+    drop(stdout);
+    let status = child.wait().map_err(|e| format!("curl failed: {e}"))?;
+    if !status.success() {
+        let _ = std::fs::remove_file(dest);
+        return Err(format!(
+            "Download failed (exit {})",
+            status.code().unwrap_or(-1)
+        ));
+    }
+    Ok(())
+}
+
+pub fn check_and_stage_update(
+    on_status: impl Fn(UpdateStatus),
+) -> Result<UpdateStatus, String> {
+    on_status(UpdateStatus::Checking);
+    let release_bytes =
+        fetch_bounded_bytes(GITHUB_RELEASES_LATEST_URL, MAX_RELEASE_JSON_BYTES, true)
+            .map_err(|_| "Could not reach GitHub Releases".to_string())?;
+    let release: GithubRelease =
+        serde_json::from_slice(&release_bytes).map_err(|e| format!("Invalid release JSON: {e}"))?;
+    let cur = current_version();
+    if !is_newer_version(cur, &release.tag_name) {
+        let _ = std::fs::remove_file(staged_exe_path());
+        let _ = std::fs::remove_file(staged_sha256_path());
+        return Ok(UpdateStatus::UpToDate {
+            current_version: cur.to_string(),
+        });
+    }
+
+    let version = release
+        .tag_name
+        .trim()
+        .trim_start_matches(['v', 'V'])
+        .to_string();
+    let release_url = if is_trusted_release_url(&release.html_url) {
+        release.html_url
+    } else {
+        "https://github.com/viettpt357/tpt-browser/releases/latest".to_string()
+    };
+
+    let exe_asset = release.assets.iter().find(|a| a.name == EXE_ASSET_NAME);
+    let sha_asset = release.assets.iter().find(|a| a.name == SHA256_ASSET_NAME);
+    let (Some(exe_asset), Some(sha_asset)) = (exe_asset, sha_asset) else {
+        return Ok(UpdateStatus::Available {
+            version,
+            release_url,
+        });
+    };
+    if !is_trusted_release_url(&exe_asset.browser_download_url)
+        || !is_trusted_release_url(&sha_asset.browser_download_url)
+    {
+        return Ok(UpdateStatus::Available {
+            version,
+            release_url,
+        });
+    }
+
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf));
+    if !exe_dir.as_deref().is_some_and(is_dir_writable) {
+        return Ok(UpdateStatus::Available {
+            version,
+            release_url,
+        });
+    }
+
+    on_status(UpdateStatus::Downloading {
+        version: version.clone(),
+    });
+    let dir = updates_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| format!("Failed to create updates dir: {e}"))?;
+    let sha_path = dir.join("tpt-browser.exe.sha256.tmp");
+    let dl_path = dir.join("tpt-browser.exe.downloading");
+    let _ = std::fs::remove_file(&sha_path);
+    let _ = std::fs::remove_file(&dl_path);
+
+    fetch_url_to_file(&sha_asset.browser_download_url, &sha_path, MAX_SHA256_BYTES as u64)?;
+    let sha_len = std::fs::metadata(&sha_path)
+        .map(|m| m.len())
+        .unwrap_or(u64::MAX);
+    if sha_len > MAX_SHA256_BYTES as u64 {
+        let _ = std::fs::remove_file(&sha_path);
+        return Err("Checksum file too large".to_string());
+    }
+    let sha_bytes = std::fs::read(&sha_path).map_err(|e| format!("Failed to read sha256: {e}"))?;
+    let _ = std::fs::remove_file(&sha_path);
+    if sha_bytes.len() > MAX_SHA256_BYTES {
+        return Err("Checksum file too large".to_string());
+    }
+    let expected_hex = parse_sha256_file(&String::from_utf8_lossy(&sha_bytes))
+        .ok_or_else(|| "Invalid SHA-256 checksum file".to_string())?;
+
+    if let Err(e) = fetch_url_to_file(&exe_asset.browser_download_url, &dl_path, MAX_UPDATE_BYTES) {
+        let _ = std::fs::remove_file(&dl_path);
+        return Err(e);
+    }
+    let meta = std::fs::metadata(&dl_path).map_err(|e| format!("Failed to stat update: {e}"))?;
+    if meta.len() == 0 || meta.len() > MAX_UPDATE_BYTES {
+        let _ = std::fs::remove_file(&dl_path);
+        return Err("Update binary size out of bounds".to_string());
+    }
+    let dl_file =
+        std::fs::File::open(&dl_path).map_err(|e| format!("Failed to read update: {e}"))?;
+    let actual_hex =
+        sha256_reader(dl_file).map_err(|e| format!("Failed to hash update: {e}"))?;
+    if actual_hex != expected_hex {
+        let _ = std::fs::remove_file(&dl_path);
+        return Err("Update SHA-256 verification failed".to_string());
+    }
+
+    let staged = staged_exe_path();
+    let _ = std::fs::remove_file(&staged);
+    std::fs::rename(&dl_path, &staged).map_err(|e| {
+        let _ = std::fs::remove_file(&dl_path);
+        format!("Failed to stage update: {e}")
+    })?;
+    std::fs::write(staged_sha256_path(), &actual_hex).map_err(|e| {
+        let _ = std::fs::remove_file(&staged);
+        format!("Failed to write staged checksum: {e}")
+    })?;
+
+    Ok(UpdateStatus::Ready {
+        version,
+        release_url,
+    })
+}
+
+fn build_swap_script(pid: u32, relaunch: bool) -> String {
+    build_swap_script_with_delay(pid, relaunch, 300)
+}
+
+fn build_swap_script_with_delay(pid: u32, relaunch: bool, retry_ms: u32) -> String {
+    let relaunch_block = if relaunch {
+        "Start-Process -FilePath $target\n"
+    } else {
+        ""
+    };
+
+    // Read all paths from env vars (no string interpolation) and prepend UTF-8 BOM for PowerShell 5.1.
+    format!(
+        "\u{FEFF}$target = $env:TPT_UPDATE_TARGET\n\
+         $staged = $env:TPT_UPDATE_STAGED\n\
+         $backup = $env:TPT_UPDATE_BACKUP\n\
+         $self = $env:TPT_UPDATE_SELF\n\
+         try {{ Wait-Process -Id {pid} -Timeout 30 -ErrorAction SilentlyContinue }} catch {{}}\n\
+         $swapped = $false\n\
+         for ($i = 0; $i -lt 20; $i++) {{\n\
+           try {{\n\
+             if ((Test-Path -LiteralPath $target) -and (Test-Path -LiteralPath $backup)) {{ Remove-Item -LiteralPath $backup -Force -ErrorAction SilentlyContinue }}\n\
+             if (Test-Path -LiteralPath $target) {{ Move-Item -LiteralPath $target -Destination $backup -Force -ErrorAction Stop }}\n\
+             try {{\n\
+               Move-Item -LiteralPath $staged -Destination $target -Force -ErrorAction Stop\n\
+               $swapped = $true\n\
+               break\n\
+             }} catch {{\n\
+               if (Test-Path -LiteralPath $backup) {{ Move-Item -LiteralPath $backup -Destination $target -Force -ErrorAction SilentlyContinue }}\n\
+               throw\n\
+             }}\n\
+           }} catch {{\n\
+             Start-Sleep -Milliseconds {retry_ms}\n\
+           }}\n\
+         }}\n\
+         Remove-Item -LiteralPath $self -Force -ErrorAction SilentlyContinue\n\
+         if ($swapped) {{\n\
+         {relaunch_block}}}\n",
+    )
+}
+
+fn verify_staged_update(staged: &Path, sha_path: &Path) -> Result<(), String> {
+    let expected_hex = std::fs::read_to_string(sha_path)
+        .ok()
+        .and_then(|s| parse_sha256_file(&s))
+        .ok_or_else(|| {
+            let _ = std::fs::remove_file(staged);
+            "Staged update integrity checksum missing".to_string()
+        })?;
+    let staged_file =
+        std::fs::File::open(staged).map_err(|e| format!("Failed to read staged update: {e}"))?;
+    let actual_hex =
+        sha256_reader(staged_file).map_err(|e| format!("Failed to hash staged update: {e}"))?;
+    if actual_hex != expected_hex {
+        let _ = std::fs::remove_file(staged);
+        let _ = std::fs::remove_file(sha_path);
+        return Err("Staged update integrity check failed".to_string());
+    }
+    Ok(())
+}
+
+pub fn spawn_swap_on_exit(relaunch: bool) -> Result<(), String> {
+    let staged = staged_exe_path();
+    if !staged.is_file() {
+        return Err("No staged update found".to_string());
+    }
+    verify_staged_update(&staged, &staged_sha256_path())?;
+    let target =
+        std::env::current_exe().map_err(|e| format!("Failed to resolve current exe: {e}"))?;
+    let backup = PathBuf::from(format!("{}.old", target.display()));
+    let pid = std::process::id();
+    let script_path = updates_dir().join("apply_update.ps1");
+
+    let script = build_swap_script(pid, relaunch);
+
+    std::fs::write(&script_path, script)
+        .map_err(|e| format!("Failed to write update helper script: {e}"))?;
+
+    let ps_path = system_root()
+        .join("System32")
+        .join("WindowsPowerShell")
+        .join("v1.0")
+        .join("powershell.exe");
+    if !ps_path.is_file() {
+        return Err("System powershell.exe not found in System32".to_string());
+    }
+    let mut cmd = Command::new(ps_path);
+    cmd.args([
+        "-NoProfile",
+        "-NonInteractive",
+        "-WindowStyle",
+        "Hidden",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+    ])
+    .arg(&script_path)
+    .env("TPT_UPDATE_TARGET", &target)
+    .env("TPT_UPDATE_STAGED", &staged)
+    .env("TPT_UPDATE_BACKUP", &backup)
+    .env("TPT_UPDATE_SELF", &script_path);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd.spawn()
+        .map_err(|e| format!("Failed to launch update helper: {e}"))?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_semver_and_compare() {
+        assert_eq!(parse_semver("0.1.0"), Some((0, 1, 0)));
+        assert_eq!(parse_semver("v1.2.3"), Some((1, 2, 3)));
+        assert_eq!(parse_semver("V2.4"), Some((2, 4, 0)));
+        assert_eq!(parse_semver("1.0.0-alpha"), None);
+        assert_eq!(parse_semver("invalid"), None);
+        assert!(is_newer_version("0.1.0", "v0.1.1"));
+        assert!(is_newer_version("0.1.9", "0.2.0"));
+        assert!(!is_newer_version("0.2.0", "v0.2.0"));
+        assert!(!is_newer_version("0.2.0", "0.1.9"));
+    }
+
+    #[test]
+    fn test_sha256_and_checksum_parser() {
+        assert_eq!(
+            sha256_hex(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        // NIST two-block vector (56 bytes — crosses the 56-byte padding boundary)
+        assert_eq!(
+            sha256_hex(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"),
+            "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+        );
+        // Multi-chunk vector spanning > 8192-byte read buffer
+        assert_eq!(
+            sha256_hex(&vec![b'a'; 1_000_000]),
+            "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"
+        );
+        assert_eq!(
+            parse_sha256_file("BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD  tpt-browser.exe\n"),
+            Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad".to_string())
+        );
+        assert_eq!(parse_sha256_file("not-a-hash"), None);
+    }
+
+    #[test]
+    fn test_trusted_release_url() {
+        assert!(is_trusted_release_url(
+            "https://github.com/viettpt357/tpt-browser/releases/latest"
+        ));
+        assert!(is_trusted_release_url(
+            "https://objects.githubusercontent.com/github-production-release-asset/123"
+        ));
+        assert!(!is_trusted_release_url("http://github.com/x"));
+        assert!(!is_trusted_release_url("https://evil.example/tpt-browser.exe"));
+    }
+
+    #[test]
+    fn test_swap_script_has_utf8_bom_and_uses_env_vars() {
+        let script = build_swap_script(4242, true);
+        assert!(script.starts_with('\u{FEFF}'));
+        assert!(script.contains("$target = $env:TPT_UPDATE_TARGET"));
+        assert!(script.contains("$staged = $env:TPT_UPDATE_STAGED"));
+        assert!(script.contains("Start-Process -FilePath $target"));
+        let no_relaunch = build_swap_script(4242, false);
+        assert!(!no_relaunch.contains("Start-Process"));
+        assert!(no_relaunch.contains("Move-Item -LiteralPath $backup -Destination $target"));
+    }
+
+    #[test]
+    fn test_sha256_file_matches_in_memory_hash() {
+        let dir = std::env::temp_dir().join(format!("tpt_updater_sha_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("payload.bin");
+        let payload = vec![0x5Au8; 20_000];
+        std::fs::write(&path, &payload).unwrap();
+        assert_eq!(
+            sha256_reader(std::fs::File::open(&path).unwrap()).unwrap(),
+            sha256_hex(&payload)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn test_swap_script_executes_swap_and_preserves_target_on_missing_staged() {
+        let ps = system_root()
+            .join("System32")
+            .join("WindowsPowerShell")
+            .join("v1.0")
+            .join("powershell.exe");
+        let dir = std::env::temp_dir().join(format!("tpt_updater_swap_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let run_script = |target: &Path, staged: &Path, backup: &Path, script_path: &Path| {
+            let script = build_swap_script_with_delay(999_999_999, false, 10);
+            std::fs::write(script_path, script).unwrap();
+            let status = Command::new(&ps)
+                .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
+                .arg(script_path)
+                .env("TPT_UPDATE_TARGET", target)
+                .env("TPT_UPDATE_STAGED", staged)
+                .env("TPT_UPDATE_BACKUP", backup)
+                .env("TPT_UPDATE_SELF", script_path)
+                .status()
+                .expect("run powershell swap script");
+            assert!(status.success(), "swap script exited with {status}");
+        };
+
+        // 1) Successful swap replaces target, moves old binary to backup, deletes self
+        let target = dir.join("app.exe");
+        let staged = dir.join("app.staged.exe");
+        let backup = dir.join("app.exe.old");
+        let script_ok = dir.join("apply_ok.ps1");
+        std::fs::write(&target, b"OLD_BIN").unwrap();
+        std::fs::write(&staged, b"NEW_BIN").unwrap();
+        run_script(&target, &staged, &backup, &script_ok);
+        assert_eq!(std::fs::read(&target).unwrap(), b"NEW_BIN");
+        assert_eq!(std::fs::read(&backup).unwrap(), b"OLD_BIN");
+        assert!(!staged.exists());
+        assert!(!script_ok.exists());
+
+        // 2) Missing staged file rolls back so original target stays intact
+        let target2 = dir.join("app2.exe");
+        let staged2 = dir.join("missing.staged.exe");
+        let backup2 = dir.join("app2.exe.old");
+        let script_rb = dir.join("apply_rb.ps1");
+        std::fs::write(&target2, b"KEEP_ME").unwrap();
+        run_script(&target2, &staged2, &backup2, &script_rb);
+        assert_eq!(std::fs::read(&target2).unwrap(), b"KEEP_ME");
+        assert!(!script_rb.exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_parse_http_headers_last_status_and_location() {
+        let direct = "HTTP/2 302 \r\nLocation: https://objects.githubusercontent.com/a\r\n\r\n";
+        assert_eq!(
+            parse_http_headers_last_status_and_location(direct),
+            (302, Some("https://objects.githubusercontent.com/a".to_string()))
+        );
+        let proxied = "HTTP/1.1 200 Connection established\r\n\r\nHTTP/2 302\r\nlocation: https://objects.githubusercontent.com/b\r\n\r\n";
+        assert_eq!(
+            parse_http_headers_last_status_and_location(proxied),
+            (302, Some("https://objects.githubusercontent.com/b".to_string()))
+        );
+        assert_eq!(
+            parse_http_headers_last_status_and_location("HTTP/1.1 404 Not Found\r\n\r\n"),
+            (404, None)
+        );
+        assert_eq!(
+            parse_http_headers_last_status_and_location("HTTP/1.1 200 Connection established\r\n\r\n"),
+            (0, None)
+        );
+        assert_eq!(parse_http_headers_last_status_and_location(""), (0, None));
+    }
+
+    #[test]
+    fn test_verify_staged_update() {
+        let dir = std::env::temp_dir().join(format!("tpt_updater_verify_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let staged = dir.join("app.staged.exe");
+        let sha_path = dir.join("app.staged.exe.sha256");
+
+        // Missing checksum removes staged file
+        std::fs::write(&staged, b"payload").unwrap();
+        assert!(verify_staged_update(&staged, &sha_path).is_err());
+        assert!(!staged.exists());
+
+        // Mismatched checksum removes both staged file and sidecar
+        std::fs::write(&staged, b"payload").unwrap();
+        std::fs::write(&sha_path, "0".repeat(64)).unwrap();
+        assert!(verify_staged_update(&staged, &sha_path).is_err());
+        assert!(!staged.exists());
+        assert!(!sha_path.exists());
+
+        // Matching checksum succeeds and preserves staged file
+        std::fs::write(&staged, b"payload").unwrap();
+        let hex = sha256_reader(std::fs::File::open(&staged).unwrap()).unwrap();
+        std::fs::write(&sha_path, &hex).unwrap();
+        assert!(verify_staged_update(&staged, &sha_path).is_ok());
+        assert!(staged.exists());
+
+        // Untrusted URLs fail redirect resolution immediately before invoking curl
+        assert!(resolve_trusted_redirect_url("https://evil.example/tpt-browser.exe", false).is_err());
+        assert!(resolve_trusted_redirect_url("http://github.com/viettpt357/tpt-browser/releases/latest", true).is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

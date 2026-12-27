@@ -2,17 +2,18 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:; font-src data:;">
 <title>Address Suggestions</title>
 <style>
   :root {
-    --bg: #232429;
+    --bg: #1f1f1f;
     --surface: rgba(255, 255, 255, 0.06);
-    --text: #f2f3f5;
-    --text-row: #e8eaed;
-    --text-title: #f3f4f6;
-    --text-muted: #949ba4;
-    --accent: #38bdf8;
-    --border: rgba(255, 255, 255, 0.14);
+    --text: #ffffff;
+    --text-row: #ffffff;
+    --text-title: #ffffff;
+    --text-muted: #9a9a9a;
+    --accent: #e6e6e6;
+    --border: rgba(255, 255, 255, 0.10);
   }
   :root[data-theme="light"] {
     --bg: #f8fafc;
@@ -22,6 +23,13 @@
     --text-title: #0f172a;
     --text-muted: #525866;
     --border: rgba(15, 23, 42, 0.14);
+    --accent: #1f1f1f;
+  }
+  :root[data-tinted="true"] {
+    --bg: color-mix(in srgb, var(--accent-tint) 9%, #1f1f1f);
+  }
+  :root[data-theme="light"][data-tinted="true"] {
+    --bg: color-mix(in srgb, var(--accent-tint) 7%, #f8fafc);
   }
   :root[data-theme="nord"] {
     --bg: #2e3440;
@@ -185,8 +193,16 @@
     flex: none;
   }
   .row-badge.tab {
-    background: rgba(56, 189, 248, 0.16);
-    color: #7dd3fc;
+    background: color-mix(in srgb, var(--accent) 16%, transparent);
+    color: var(--accent);
+  }
+  :root[data-theme="light"] .row-badge {
+    color: #475569;
+    background: rgba(15, 23, 42, 0.07);
+  }
+  :root[data-theme="light"] .row-badge.tab {
+    background: color-mix(in srgb, var(--accent) 14%, transparent);
+    color: var(--accent);
   }
   .explorer-btn {
     height: 24px;
@@ -208,6 +224,26 @@
     padding: 10px 12px;
     font-size: 12px;
     color: #949ba4;
+  }
+  @keyframes omniIn {
+    from { opacity: 0; transform: translateY(-4px) scale(0.985); }
+    to { opacity: 1; transform: translateY(0) scale(1); }
+  }
+  .popup-card, .list {
+    animation: omniIn 140ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+  .row, .explorer-btn {
+    transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, transform 100ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .row:active, .explorer-btn:active {
+    transform: scale(0.985);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+    }
   }
 </style>
 </head>
@@ -400,6 +436,13 @@
       document.documentElement.style.setProperty('--accent', data.accent_hex);
     } else {
       document.documentElement.style.removeProperty('--accent');
+    }
+    if (!isIncog && typeof data.accent_tint_hex === 'string' && /^#[0-9a-fA-F]{6}$/.test(data.accent_tint_hex)) {
+      document.documentElement.style.setProperty('--accent-tint', data.accent_tint_hex);
+      document.documentElement.dataset.tinted = 'true';
+    } else {
+      delete document.documentElement.dataset.tinted;
+      document.documentElement.style.removeProperty('--accent-tint');
     }
     document.body.classList.toggle('incognito', isIncog);
     const list = document.getElementById('list');

@@ -20,20 +20,16 @@ if str(THIS_DIR) not in sys.path:
 from harness import (  # noqa: E402
     BrowserSandbox,
     EdgeBrowserManager,
+    MockDohServer,
     MockHttpProxyServer,
     MockMultiHopPair,
     MockOriginServer,
     MockSocks5Server,
+    get_unused_port as _get_unused_port,
     make_ui_state,
     make_vpn_server,
     make_vpn_snapshot,
 )
-
-
-def _get_unused_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", 0))
-        return int(s.getsockname()[1])
 
 
 class TestTier3Combinations(unittest.TestCase):
@@ -109,11 +105,18 @@ class TestTier3Combinations(unittest.TestCase):
                 "netshield": "ads_trackers_malware",
                 "servers": [make_vpn_server("s1", "S1", "CH", "CH", "Zurich", "socks5", socks.host, socks.port)],
             }
-            with BrowserSandbox(vpn_config=vpn_cfg) as sb:
+            shield_isolation = {
+                "disabled_shield_hosts": ["clean-combo.test", "ads.doubleclick.net", "google-analytics.com", "malware.wicar.org"],
+                "tracking_prevention": "off",
+            }
+            with BrowserSandbox(vpn_config=vpn_cfg, state_overrides=shield_isolation) as sb:
                 sb.launch(f"http://clean-combo.test:{origin.port}/multi-asset")
-                ok = sb.wait_for(lambda: any(r.path == "/static/app.css" for r in origin.snapshot_requests()), timeout=10.0)
+                ok = sb.wait_for(
+                    lambda: any(r.path == "/static/app.css" for r in origin.snapshot_requests())
+                    and any(r.path == "/probe" and "asset=2" in r.query for r in origin.snapshot_requests()),
+                    timeout=10.0,
+                )
                 self.assertTrue(ok)
-                time.sleep(1.5)
                 self.assertIsNone(sb.proc.poll())
                 reqs = origin.snapshot_requests()
                 self.assertFalse(any(r.path in ("/ads/ad.js", "/collect", "/payload.js") for r in reqs))
@@ -160,6 +163,8 @@ class TestTier3Combinations(unittest.TestCase):
             rect = ui.bounding_box("#vpn-section")
             self.assertIsNotNone(rect)
             assert rect is not None
+            self.assertGreater(rect["width"], 0.0, f"#vpn-section is hidden: {rect}")
+            self.assertGreater(rect["height"], 0.0, f"#vpn-section is hidden: {rect}")
             self.assertLess(rect["top"], 500.0)
             ui.page.fill("#settings-search", "New York")
             vis = ui.eval_main(
@@ -224,21 +229,29 @@ class TestTier3Combinations(unittest.TestCase):
                 self.assertGreater(len(live_proxy.snapshot_connections()), 0)
 
     def test_t3_09_f8_doh_plus_f4_direct_doh_no_external_daemon(self) -> None:
-        with MockOriginServer(host="127.0.0.2") as origin:
+        with (
+            MockOriginServer(host="127.0.0.2") as origin,
+            MockDohServer(records={"direct-doh-combo.test": "127.0.0.2"}) as doh,
+        ):
             vpn_cfg = {
                 "enabled": True,
                 "active_server_id": "direct-doh",
                 "kill_switch": True,
-                "doh_provider": "quad9",
+                "doh_provider": "custom",
+                "doh_custom_url": doh.url,
                 "bypass_domains": [],
                 "servers": [
-                    make_vpn_server("direct-doh", "Direct Encrypted DoH", "INTL", "INTL", "Auto", "direct_doh", "127.0.0.1", 0, builtin=True),
+                    make_vpn_server("direct-doh", "Direct Encrypted DoH", "DOH", "DOH", "Auto", "direct_doh", "doh-resolver", 443, builtin=True),
                 ],
             }
             with BrowserSandbox(vpn_config=vpn_cfg) as sb:
-                sb.launch(f"http://127.0.0.2:{origin.port}/probe")
+                sb.launch(f"http://direct-doh-combo.test:{origin.port}/probe")
                 ok = sb.wait_for(lambda: any(r.path == "/probe" for r in origin.snapshot_requests()), timeout=10.0)
                 self.assertTrue(ok)
+                self.assertTrue(
+                    any(q.qname.rstrip(".") == "direct-doh-combo.test" for q in doh.snapshot_queries()),
+                    f"Direct DoH did not query MockDohServer: {doh.snapshot_queries()}",
+                )
 
     def test_t3_10_f9_netshield_counters_sync_across_popup_and_settings(self) -> None:
         snap = make_vpn_snapshot(
@@ -254,14 +267,14 @@ class TestTier3Combinations(unittest.TestCase):
                 popup.push_popup_state({"mode": "vpn_menu", "is_incognito": False, "vpn": snap})
                 popup.page.click("#vpn-menu-more-btn")
                 popup.page.click("#vpn-menu-advanced-btn")
-                ptxt = popup.page.inner_text("#main-card")
+                ptxt = popup.page.inner_text("#vpn-menu-netshield-stats")
                 self.assertIn("14", ptxt)
                 self.assertIn("9", ptxt)
                 self.assertIn("2", ptxt)
             with mgr.new_page(1200, 800) as settings:
                 settings.open_surface("settings.html")
                 settings.push_settings_state(make_ui_state(vpn=snap, settings_section="vpn", settings_section_seq=1))
-                stxt = settings.page.inner_text("#vpn-section")
+                stxt = settings.page.inner_text("#vpn-netshield-counters")
                 self.assertIn("14", stxt)
                 self.assertIn("9", stxt)
                 self.assertIn("2", stxt)
@@ -291,11 +304,18 @@ class TestTier3Combinations(unittest.TestCase):
                     make_vpn_server("fast", "Fast", "SG", "SG", "Singapore", "socks5", fast.host, fast.port),
                 ],
             }
-            with BrowserSandbox(vpn_config=vpn_cfg) as sb:
+            shield_isolation = {
+                "disabled_shield_hosts": ["fastshield.test", "ads.doubleclick.net", "google-analytics.com", "malware.wicar.org"],
+                "tracking_prevention": "off",
+            }
+            with BrowserSandbox(vpn_config=vpn_cfg, state_overrides=shield_isolation) as sb:
                 sb.launch(f"http://fastshield.test:{origin.port}/multi-asset")
-                ok = sb.wait_for(lambda: any(r.path == "/static/app.css" for r in origin.snapshot_requests()), timeout=12.0)
+                ok = sb.wait_for(
+                    lambda: any(r.path == "/static/app.css" for r in origin.snapshot_requests())
+                    and any(r.path == "/probe" and "asset=2" in r.query for r in origin.snapshot_requests()),
+                    timeout=12.0,
+                )
                 self.assertTrue(ok)
-                time.sleep(1.2)
                 self.assertIsNone(sb.proc.poll())
                 self.assertGreater(len([c for c in fast.snapshot_connections() if c.dest_host == "fastshield.test"]), 0)
                 self.assertFalse(any(r.path in ("/ads/ad.js", "/collect", "/payload.js") for r in origin.snapshot_requests()))
@@ -305,11 +325,15 @@ class TestTier3Combinations(unittest.TestCase):
             ui.open_surface("settings.html")
             ui.push_settings_state(make_ui_state(is_incognito=True))
             guarded = ui.eval_main(
-                """() => Boolean(
-                    document.getElementById('vpn-enabled-toggle')?.disabled
-                    || document.getElementById('btn-vpn-add-server')?.disabled
-                    || (document.getElementById('vpn-section')?.textContent || '').toLowerCase().includes('incognito')
-                )"""
+                """() => {
+                    const note = document.getElementById('vpn-incognito-note');
+                    return Boolean(
+                        document.getElementById('vpn-enabled-toggle')?.disabled
+                        && document.getElementById('vpn-kill-switch-toggle')?.disabled
+                        && document.getElementById('btn-vpn-add-server')?.disabled
+                        && note && getComputedStyle(note).display !== 'none'
+                    );
+                }"""
             )
             self.assertTrue(guarded, "settings.html did not guard VPN mutations in Incognito")
 
@@ -317,7 +341,8 @@ class TestTier3Combinations(unittest.TestCase):
             with BrowserSandbox(vpn_config={"enabled": True, "kill_switch": False, "bypass_domains": [], "servers": []}) as sb:
                 before = sb.state_path.read_bytes()
                 sb.launch(f"{origin.base_url}/probe")
-                sb.wait_for(lambda: any(r.path == "/probe" for r in origin.snapshot_requests()), timeout=10.0)
+                ok = sb.wait_for(lambda: any(r.path == "/probe" for r in origin.snapshot_requests()), timeout=10.0)
+                self.assertTrue(ok, "Incognito probe request never reached origin")
                 sb.terminate()
                 self.assertEqual(before, sb.state_path.read_bytes())
 

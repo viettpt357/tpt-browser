@@ -22,4 +22,5 @@ if ($VerboseOutput) {
 }
 
 & python @ArgsList
+if (-not $?) { exit 1 }
 exit $LASTEXITCODE

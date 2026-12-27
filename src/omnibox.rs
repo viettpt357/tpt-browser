@@ -42,6 +42,7 @@ pub struct OmniboxContext<'a> {
     pub history: &'a [HistoryEntry],
     pub is_incognito: bool,
     pub search_engine: SearchEngine,
+    pub strip_tracking_params: bool,
 }
 
 struct FlatBookmark<'a> {
@@ -319,7 +320,7 @@ pub fn build_omnibox_suggestions(
             fill_text: exact_fill,
             tab_id: None,
             favicon_data_url: None,
-            explorer_path: Some(display_path),
+            explorer_path: (!is_unc).then_some(display_path),
             is_dir,
         });
 
@@ -360,7 +361,7 @@ pub fn build_omnibox_suggestions(
         return out;
     }
 
-    let resolved = resolve_input_with_options(trimmed, ctx.search_engine, true);
+    let resolved = resolve_input_with_options(trimmed, ctx.search_engine, ctx.strip_tracking_params);
     let is_direct_url = is_internal_url(&resolved)
         || is_file_url(&resolved)
         || is_view_source_http_url(&resolved)
@@ -567,6 +568,7 @@ mod tests {
                 history: &history,
                 is_incognito: false,
                 search_engine: SearchEngine::Google,
+                strip_tracking_params: true,
             },
             8,
         );
@@ -584,6 +586,7 @@ mod tests {
                 history: &history,
                 is_incognito: true,
                 search_engine: SearchEngine::Google,
+                strip_tracking_params: true,
             },
             8,
         );
@@ -621,6 +624,7 @@ mod tests {
                 history: &history,
                 is_incognito: false,
                 search_engine: SearchEngine::Google,
+                strip_tracking_params: true,
             },
             8,
         );
@@ -643,6 +647,7 @@ mod tests {
                 history: &history,
                 is_incognito: false,
                 search_engine: SearchEngine::DuckDuckGo,
+                strip_tracking_params: true,
             },
             8,
         );
@@ -658,6 +663,7 @@ mod tests {
                 history: &history,
                 is_incognito: false,
                 search_engine: SearchEngine::Google,
+                strip_tracking_params: true,
             },
             8,
         );
@@ -687,6 +693,7 @@ mod tests {
                 history: &[],
                 is_incognito: false,
                 search_engine: SearchEngine::Google,
+                strip_tracking_params: true,
             },
             8,
         );
@@ -714,6 +721,7 @@ mod tests {
                 history: &[],
                 is_incognito: false,
                 search_engine: SearchEngine::Google,
+                strip_tracking_params: true,
             },
             8,
         );
@@ -739,6 +747,7 @@ mod tests {
                 history: &[],
                 is_incognito: true,
                 search_engine: SearchEngine::Google,
+                strip_tracking_params: true,
             },
             8,
         );
@@ -757,6 +766,7 @@ mod tests {
                 history: &[],
                 is_incognito: false,
                 search_engine: SearchEngine::Google,
+                strip_tracking_params: true,
             },
             8,
         );

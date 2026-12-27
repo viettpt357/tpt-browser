@@ -16,6 +16,7 @@ Provides:
 
 from __future__ import annotations
 
+import atexit
 import base64
 from dataclasses import dataclass, field
 import http.server
@@ -38,6 +39,12 @@ from typing import Any, Callable
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 UI_DIR = REPO_ROOT / "src" / "ui"
+
+
+def get_unused_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
 
 
 def _recv_exact(sock: socket.socket, n: int) -> bytes:
@@ -1147,16 +1154,37 @@ def make_vpn_snapshot(**overrides: Any) -> dict[str, Any]:
     servers = overrides.pop("servers", [
         make_vpn_server("proton-ch", "Proton CH #1", "CH", "CH", "Zurich", "socks5", "127.0.0.1", 1080, builtin=False, load_pct=24, latency_ms=18, secure_core_entry=True),
         make_vpn_server("proton-us", "Proton US #2", "US", "US", "New York", "socks5", "127.0.0.1", 1081, builtin=False, load_pct=61, latency_ms=88),
-        make_vpn_server("direct-doh", "Direct Encrypted DoH", "INTL", "INTL", "Auto", "direct_doh", "127.0.0.1", 0, builtin=True, load_pct=10, latency_ms=8),
+        make_vpn_server("direct-doh", "Direct Encrypted DoH", "DOH", "DOH", "Auto", "direct_doh", "doh-resolver", 443, builtin=True, load_pct=10, latency_ms=8),
     ])
+    server_metrics = overrides.pop("server_metrics", None)
+    if server_metrics is None:
+        server_metrics = {
+            s["id"]: {
+                "country_code": s.get("country_code", s.get("country", "")),
+                "city": s.get("city", ""),
+                "load_pct": s.get("load_pct", 0),
+                "latency_ms": s.get("latency_ms"),
+                "jitter_ms": s.get("jitter_ms"),
+                "loss_pct": s.get("loss_pct", 0),
+                "route_score": s.get("route_score"),
+                "reachable": s.get("reachable", True),
+                "secure_core_entry": s.get("secure_core_entry", False),
+                "discovered": s.get("discovered", False),
+                "alt_ports": list(s.get("alt_ports", [])),
+            }
+            for s in servers
+            if isinstance(s, dict) and s.get("id")
+        }
     snap: dict[str, Any] = {
         "enabled": False,
         "active_server_id": "proton-ch",
         "active_server_name": "Proton CH #1",
         "kill_switch": True,
         "doh_provider": "cloudflare",
+        "doh_custom_url": None,
         "bypass_domains": ["localhost", "127.0.0.1", "*.local"],
         "servers": servers,
+        "server_metrics": server_metrics,
         "latency_ms": 18,
         "tx_bytes": 1024,
         "rx_bytes": 4096,
@@ -1169,6 +1197,7 @@ def make_vpn_snapshot(**overrides: Any) -> dict[str, Any]:
         "multihop_enabled": False,
         "entry_server_id": None,
         "port_override": None,
+        "protocol_override": None,
         "auto_optimize_route": True,
         "fallback_active": False,
         "route_telemetry": {
@@ -1190,10 +1219,17 @@ def make_ui_state(**overrides: Any) -> dict[str, Any]:
     state: dict[str, Any] = {
         "is_incognito": False,
         "theme": "default",
-        "toolbar_layout": "default",
+        "toolbar_layout": "classic",
         "compact_tabs": False,
         "minimal_url": False,
-        "accent_hex": "#38bdf8",
+        "accent_color": "slate",
+        "accent_hex": "#e6e6e6",
+        "search_engine": "google",
+        "search_engine_label": "Google",
+        "active_loading": False,
+        "active_tab_id": 1,
+        "active_is_http": True,
+        "force_dark_mode": False,
         "is_maximized": False,
         "active_url": "https://example.com/",
         "active_can_go_back": False,
@@ -1217,16 +1253,12 @@ def make_ui_state(**overrides: Any) -> dict[str, Any]:
         "hibernated_tabs_count": 0,
         "active_bookmarked": False,
         "tabs": [
-            {"id": 1, "title": "Example", "url": "https://example.com/", "active": True, "hibernated": False, "pinned": False, "loading": False, "audible": False, "muted": False, "favicon_data_url": None},
+            {"id": 1, "title": "Example", "url": "https://example.com/", "active": True, "hibernated": False, "pinned": False, "loading": False, "blocked_count": 0, "audible": False, "muted": False, "favicon_data_url": None},
         ],
         "bookmarks": [],
         "bookmark_bar_visibility": "always",
         "active_download": None,
         "active_downloads_count": 0,
-        "find_open": False,
-        "find_query": "",
-        "find_matches": 0,
-        "find_active": 0,
         "settings_section": None,
         "settings_section_seq": 0,
         "extensions": [],
@@ -1331,27 +1363,52 @@ class PatchrightUiPage:
         self.close()
 
 
+_SHARED_EDGE_LOCK = threading.Lock()
+_SHARED_EDGE_PW: Any = None
+_SHARED_EDGE_BROWSER: Any = None
+
+
+def _shutdown_shared_edge() -> None:
+    global _SHARED_EDGE_PW, _SHARED_EDGE_BROWSER
+    with _SHARED_EDGE_LOCK:
+        browser, _SHARED_EDGE_BROWSER = _SHARED_EDGE_BROWSER, None
+        pw, _SHARED_EDGE_PW = _SHARED_EDGE_PW, None
+    try:
+        if browser is not None:
+            browser.close()
+    finally:
+        if pw is not None:
+            pw.stop()
+
+
+atexit.register(_shutdown_shared_edge)
+
+
 class EdgeBrowserManager:
-    """Reusable headless msedge instance spawning isolated PatchrightUiPage contexts."""
+    """Reusable process-wide headless msedge instance spawning isolated PatchrightUiPage contexts."""
 
     def __init__(self) -> None:
-        from patchright.sync_api import sync_playwright
+        global _SHARED_EDGE_PW, _SHARED_EDGE_BROWSER
+        with _SHARED_EDGE_LOCK:
+            if _SHARED_EDGE_BROWSER is None:
+                from patchright.sync_api import sync_playwright
 
-        self._pw = sync_playwright().start()
-        try:
-            self._browser = self._pw.chromium.launch(channel="msedge", headless=True)
-        except BaseException:
-            self._pw.stop()
-            raise
+                pw = sync_playwright().start()
+                try:
+                    browser = pw.chromium.launch(channel="msedge", headless=True)
+                except BaseException:
+                    pw.stop()
+                    raise
+                _SHARED_EDGE_PW = pw
+                _SHARED_EDGE_BROWSER = browser
+            self._browser = _SHARED_EDGE_BROWSER
 
     def new_page(self, width: int = 1280, height: int = 800) -> PatchrightUiPage:
         return PatchrightUiPage(self._browser, width=width, height=height)
 
     def close(self) -> None:
-        try:
-            self._browser.close()
-        finally:
-            self._pw.stop()
+        # Shared browser is closed once at process exit via atexit; each test isolates via new_context().
+        return None
 
     def __enter__(self) -> "EdgeBrowserManager":
         return self
@@ -1379,17 +1436,42 @@ class PatchrightUiSession(PatchrightUiPage):
 
 
 def resolve_tpt_binary(explicit_path: str | None = None) -> Path:
-    candidates: list[Path] = []
     env_bin = os.environ.get("TPT_BROWSER_BIN")
     if explicit_path:
-        candidates.append(Path(explicit_path))
+        p = Path(explicit_path)
+        if not p.is_file():
+            raise FileNotFoundError(f"Explicit tpt-browser binary not found: {p}")
+        return p.resolve()
     if env_bin:
-        candidates.append(Path(env_bin))
-    candidates.append(REPO_ROOT / "target" / "release" / "tpt-browser.exe")
-    candidates.append(REPO_ROOT / "tpt-browser.exe")
+        p = Path(env_bin)
+        if not p.is_file():
+            raise FileNotFoundError(f"TPT_BROWSER_BIN binary not found: {p}")
+        return p.resolve()
+
+    candidates = [
+        REPO_ROOT / "target" / "release" / "tpt-browser.exe",
+        REPO_ROOT / "tpt-browser.exe",
+    ]
     for cand in candidates:
         if cand.is_file():
-            return cand.resolve()
+            resolved = cand.resolve()
+            src_dir = REPO_ROOT / "src"
+            if src_dir.is_dir():
+                bin_mtime = resolved.stat().st_mtime
+                newest_src = max(
+                    (
+                        f.stat().st_mtime
+                        for pat in ("*.rs", "*.html", "*.js")
+                        for f in src_dir.rglob(pat)
+                    ),
+                    default=0.0,
+                )
+                if newest_src > bin_mtime:
+                    print(
+                        f"WARNING: {resolved} is older than src/ (*.rs/*.html/*.js); rebuild release before trusting E2E results.",
+                        file=sys.stderr,
+                    )
+            return resolved
     raise FileNotFoundError(f"Could not find tpt-browser.exe in: {[str(c) for c in candidates]}")
 
 
@@ -1437,7 +1519,7 @@ class BrowserSandbox:
                 "saved_tabs": [],
                 "vpn": vpn_config if vpn_config is not None else {
                     "enabled": False,
-                    "active_server_id": "proton-local",
+                    "active_server_id": "direct-doh",
                     "kill_switch": True,
                     "doh_provider": "cloudflare",
                     "bypass_domains": ["localhost", "127.0.0.1", "*.local"],

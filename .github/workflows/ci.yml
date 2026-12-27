@@ -1,0 +1,43 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  windows-checks:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust GNU toolchain
+        run: |
+          rustup toolchain install stable-x86_64-pc-windows-gnu --component clippy
+          rustup default stable-x86_64-pc-windows-gnu
+      - uses: Swatinem/rust-cache@v2
+      - name: Run unit tests
+        run: cargo test --locked --quiet
+      - name: Run clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Build release binary and verify standalone WebView2Loader link
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          cargo build --locked --release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $raw = & objdump -p target/release/tpt-browser.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $imports = $raw | Select-String -Pattern "DLL Name:"
+          if (-not $imports) {
+            Write-Error "objdump returned no DLL imports for target/release/tpt-browser.exe"
+            exit 1
+          }
+          if ($imports -match "WebView2Loader") {
+            Write-Error "Unexpected dynamic WebView2Loader import found!"
+            exit 1
+          }
+      - name: Run E2E harness self-check
+        shell: pwsh
+        run: |
+          python -m pip install "patchright>=1.50,<2"
+          python tests/e2e_vpn/run_e2e.py --tier=self-check -v

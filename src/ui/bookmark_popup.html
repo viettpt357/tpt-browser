@@ -2,17 +2,18 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob: https:; font-src data:;">
 <title>Bookmarks Menu</title>
 <style>
   :root {
-    --bg: #232429;
-    --surface: #17181c;
-    --text: #f2f3f5;
-    --text-item: #e8eaed;
-    --text-muted: #9ca3af;
-    --border: rgba(255, 255, 255, 0.09);
+    --bg: #1f1f1f;
+    --surface: #171717;
+    --text: #ffffff;
+    --text-item: #ffffff;
+    --text-muted: #9a9a9a;
+    --border: rgba(255, 255, 255, 0.08);
     --hover-bg: rgba(255, 255, 255, 0.09);
-    --accent: #38bdf8;
+    --accent: #e6e6e6;
   }
   :root[data-theme="light"] {
     --bg: #f8fafc;
@@ -22,6 +23,15 @@
     --text-muted: #525866;
     --border: rgba(15, 23, 42, 0.12);
     --hover-bg: rgba(15, 23, 42, 0.07);
+    --accent: #1f1f1f;
+  }
+  :root[data-tinted="true"] {
+    --bg: color-mix(in srgb, var(--accent-tint) 9%, #1f1f1f);
+    --surface: color-mix(in srgb, var(--accent-tint) 7%, #171717);
+  }
+  :root[data-theme="light"][data-tinted="true"] {
+    --bg: color-mix(in srgb, var(--accent-tint) 7%, #f8fafc);
+    --surface: color-mix(in srgb, var(--accent-tint) 4%, #ffffff);
   }
   :root[data-theme="nord"] {
     --bg: #2e3440;
@@ -60,9 +70,9 @@
   :root[data-theme="light"] .card:not(.vpn-menu-card) .menu-sep {
     background: var(--border);
   }
-  :root[data-theme="light"] .btn,
+  :root[data-theme="light"] .btn:not(.btn-primary),
   :root[data-theme="light"] .pw-btn-ghost,
-  :root[data-theme="light"] .vol-mute-btn {
+  :root[data-theme="light"] .vol-mute-btn:not(.muted) {
     border-color: var(--border);
     background: rgba(15, 23, 42, 0.05);
     color: var(--text);
@@ -83,7 +93,7 @@
     margin: 0;
     padding: 0;
     user-select: none;
-    font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
+    font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
   }
   html, body {
     background: var(--bg);
@@ -109,17 +119,97 @@
     min-width: 306px;
     max-width: 324px;
   }
+  .card.search-engine-card {
+    min-width: 210px;
+    padding: 6px;
+  }
+  .search-engine-hdr {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 6px 10px 7px;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--text-muted);
+    border-bottom: 1px solid var(--border);
+    margin-bottom: 4px;
+  }
+  .search-engine-item {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    height: 32px;
+    padding: 0 10px;
+    border: none;
+    border-radius: 7px;
+    font-size: 12.5px;
+    cursor: pointer;
+    color: var(--text);
+    background: transparent;
+  }
+  .search-engine-item:hover {
+    background: var(--surface-hover, rgba(255, 255, 255, 0.08));
+  }
+  .search-engine-item.is-active {
+    background: rgba(255, 255, 255, 0.10);
+  }
+  :root[data-theme="light"] .search-engine-item.is-active {
+    background: rgba(15, 23, 42, 0.08);
+  }
+  :root[data-theme="light"] .search-engine-item:hover {
+    background: rgba(15, 23, 42, 0.06);
+  }
+  .search-engine-check {
+    margin-left: auto;
+    font-size: 12px;
+  }
+  .menu-site-pill {
+    padding: 2px 7px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: rgba(255, 255, 255, 0.08);
+    color: var(--text);
+    font-size: 10.5px;
+    font-weight: 500;
+    line-height: 1.3;
+    cursor: pointer;
+    flex-shrink: 0;
+    white-space: nowrap;
+  }
+  .menu-row-split {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding-right: 6px;
+  }
+  .menu-row-split .menu-item {
+    flex: 1;
+    min-width: 0;
+  }
+  .menu-site-pill:hover {
+    background: rgba(255, 255, 255, 0.16);
+  }
+  .menu-site-pill.is-off {
+    opacity: 0.65;
+  }
+  :root[data-theme="light"] .menu-site-pill {
+    background: rgba(15, 23, 42, 0.06);
+  }
+  :root[data-theme="light"] .menu-site-pill:hover {
+    background: rgba(15, 23, 42, 0.12);
+  }
   .card.vpn-menu-card {
     width: 396px;
     min-width: 396px;
     max-width: 396px;
     overflow-x: hidden;
     padding: 0 0 8px;
-    background: #1b1b22;
-    color: #f3f4f6;
+    background: #1f1f1f;
+    color: #ffffff;
     --border: rgba(255, 255, 255, 0.08);
-    --surface: rgba(255, 255, 255, 0.06);
-    --accent: #22e59f;
+    --surface: #171717;
+    --accent: #e6e6e6;
   }
   #vpn-menu-root {
     width: 100%;
@@ -189,8 +279,8 @@
     color: #22e59f;
   }
   .vpn-hero.is-doh .vpn-hero-badge {
-    background: rgba(56, 189, 248, 0.16);
-    color: #38bdf8;
+    background: color-mix(in srgb, var(--accent) 16%, transparent);
+    color: var(--accent);
   }
   .vpn-hero.is-error .vpn-hero-badge {
     background: rgba(239, 68, 68, 0.2);
@@ -365,10 +455,10 @@
     box-shadow: 0 0 0 6px rgba(239, 68, 68, 0.16), 0 8px 24px rgba(239, 68, 68, 0.28);
   }
   #vpn-menu-toggle-btn.vpn-cta-doh {
-    background: radial-gradient(circle at 50% 30%, #38bdf8, #0369a1);
-    border-color: #7dd3fc;
-    color: #041d2c;
-    box-shadow: 0 0 0 6px rgba(56, 189, 248, 0.14), 0 8px 24px rgba(14, 165, 233, 0.32);
+    background: radial-gradient(circle at 50% 30%, #e6e6e6, #9a9a9a);
+    border-color: #e6e6e6;
+    color: #0f0f0f;
+    box-shadow: 0 0 0 6px rgba(230, 230, 230, 0.12), 0 8px 24px rgba(0, 0, 0, 0.36);
   }
   #vpn-menu-toggle-btn.vpn-cta-doh:hover {
     background: radial-gradient(circle at 50% 30%, rgba(239, 68, 68, 0.85), rgba(153, 27, 27, 0.92));
@@ -518,8 +608,8 @@
     font-weight: 600;
     padding: 2px 7px;
     border-radius: 5px;
-    border: 1px solid rgba(56, 189, 248, 0.5);
-    background: rgba(56, 189, 248, 0.14);
+    border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+    background: color-mix(in srgb, var(--accent) 12%, transparent);
     color: #e5e7eb;
     pointer-events: none;
     transition: opacity 0.12s ease;
@@ -989,7 +1079,12 @@
     width: 100%;
     height: 100%;
     object-fit: cover;
+    border-radius: 999px;
     display: block;
+  }
+  .profile-avatar-lg.has-avatar,
+  .profile-avatar-sm.has-avatar {
+    background: transparent !important;
   }
   .profile-email {
     font-size: 11.5px;
@@ -1267,6 +1362,9 @@
     font-size: 11px;
     color: #fca5a5;
   }
+  :root[data-theme="light"] .form-error {
+    color: #b91c1c;
+  }
   .form-error.visible {
     display: block;
   }
@@ -1294,19 +1392,222 @@
   .btn-primary {
     border-color: var(--accent);
     background: var(--accent);
-    color: #0b1120;
+    color: #0f0f0f;
     font-weight: 600;
+  }
+  :root[data-theme="light"] .btn-primary {
+    color: #ffffff;
   }
   .btn-primary:hover {
     filter: brightness(1.08);
   }
   .menu-item:focus-visible,
+  .menu-site-pill:focus-visible,
   .folder-row:focus-visible,
   .zoom-pill-btn:focus-visible,
   .btn:focus-visible,
+  .ext-action-btn:focus-visible,
+  .ext-switch input:focus-visible + .ext-switch-track,
   .form-field input:focus-visible {
     outline: 2px solid var(--accent);
     outline-offset: -2px;
+  }
+  .card.ext-menu-card {
+    width: 336px;
+    min-width: 336px;
+    max-width: 336px;
+    padding: 0 0 6px;
+  }
+  .ext-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 10px 12px 9px;
+    border-bottom: 1px solid var(--border);
+  }
+  .ext-header-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text);
+  }
+  .ext-count-pill {
+    font-size: 10.5px;
+    font-weight: 600;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: var(--hover-bg);
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .ext-status {
+    margin: 7px 10px 0;
+    padding: 6px 9px;
+    border-radius: 7px;
+    background: var(--hover-bg);
+    border: 1px solid var(--border);
+    font-size: 11.5px;
+    color: var(--text-muted);
+  }
+  .ext-list {
+    max-height: 310px;
+    overflow-y: auto;
+    padding: 7px 8px 3px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(255, 255, 255, 0.22) transparent;
+  }
+  .ext-row {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    padding: 7px 9px;
+    border-radius: 8px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    transition: background-color 140ms ease, border-color 140ms ease, transform 120ms ease;
+  }
+  .ext-row.is-clickable {
+    cursor: pointer;
+  }
+  .ext-row.is-clickable:hover {
+    background: var(--hover-bg);
+    border-color: color-mix(in srgb, var(--accent) 42%, var(--border));
+  }
+  .ext-row.is-clickable:active {
+    transform: scale(0.992);
+  }
+  .ext-row.is-clickable:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -1px;
+  }
+  .ext-row.is-disabled {
+    opacity: 0.65;
+  }
+  .ext-monogram {
+    width: 26px;
+    height: 26px;
+    border-radius: 7px;
+    background: color-mix(in srgb, var(--accent) 18%, transparent);
+    color: var(--accent);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 12px;
+    font-weight: 700;
+    flex: none;
+  }
+  .ext-meta {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+  .ext-name {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--text);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .ext-sub {
+    font-size: 11px;
+    color: var(--text-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .ext-controls {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    flex: none;
+  }
+  .ext-action-btn {
+    height: 24px;
+    padding: 0 8px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: transparent;
+    color: var(--text-item);
+    font-size: 11px;
+    font-weight: 500;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .ext-action-btn:hover {
+    background: var(--hover-bg);
+  }
+  .ext-switch {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    width: 30px;
+    height: 17px;
+    cursor: pointer;
+    flex: none;
+  }
+  .ext-switch input {
+    position: absolute;
+    opacity: 0;
+    width: 1px;
+    height: 1px;
+    pointer-events: none;
+  }
+  .ext-switch-track {
+    width: 30px;
+    height: 17px;
+    border-radius: 999px;
+    background: rgba(148, 163, 184, 0.35);
+    position: relative;
+    transition: background 0.14s ease;
+  }
+  .ext-switch-track::after {
+    content: '';
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 13px;
+    height: 13px;
+    border-radius: 50%;
+    background: #ffffff;
+    transition: transform 0.14s ease;
+  }
+  .ext-switch input:checked + .ext-switch-track {
+    background: var(--accent);
+  }
+  .ext-switch input:checked + .ext-switch-track::after {
+    transform: translateX(13px);
+    background: #0f0f0f;
+  }
+  :root[data-theme="light"] .ext-switch input:checked + .ext-switch-track::after {
+    background: #ffffff;
+  }
+  .ext-empty {
+    padding: 18px 14px 12px;
+    text-align: center;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+  }
+  .ext-empty-text {
+    font-size: 12px;
+    color: var(--text-muted);
+    line-height: 1.45;
+  }
+  .ext-empty-actions {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+    justify-content: center;
   }
   .ui-svg {
     display: block;
@@ -1367,8 +1668,8 @@
     gap: 6px;
   }
   .vol-row.is-audible {
-    border-color: rgba(56, 189, 248, 0.36);
-    background: rgba(56, 189, 248, 0.07);
+    border-color: color-mix(in srgb, var(--accent) 32%, transparent);
+    background: color-mix(in srgb, var(--accent) 7%, transparent);
   }
   .vol-row-top {
     display: flex;
@@ -1441,14 +1742,14 @@
     text-align: right;
     font-size: 11px;
     font-variant-numeric: tabular-nums;
-    color: var(--muted, #9aa3b2);
+    color: var(--text-muted);
     flex-shrink: 0;
   }
   .vol-empty {
     padding: 16px 12px;
     text-align: center;
     font-size: 12px;
-    color: var(--muted, #9aa3b2);
+    color: var(--text-muted);
   }
   .ctx-vol-row {
     display: flex;
@@ -1458,7 +1759,7 @@
   }
   .ctx-vol-label {
     font-size: 11px;
-    color: var(--muted, #9aa3b2);
+    color: var(--text-muted);
     flex-shrink: 0;
   }
   .vol-pct.is-boosted {
@@ -1495,7 +1796,7 @@
   }
   .pw-sub {
     font-size: 11.5px;
-    color: var(--muted, #9aa3b2);
+    color: var(--text-muted);
   }
   .pw-input {
     width: 100%;
@@ -1520,8 +1821,11 @@
     font-size: 12px;
     font-weight: 600;
     background: var(--accent);
-    color: #0b1120;
+    color: #0f0f0f;
     cursor: pointer;
+  }
+  :root[data-theme="light"] .pw-btn-primary {
+    color: #ffffff;
   }
   .pw-btn-ghost {
     border: 1px solid rgba(255, 255, 255, 0.14);
@@ -1531,6 +1835,26 @@
     background: transparent;
     color: var(--text, #f4f5f7);
     cursor: pointer;
+  }
+  @keyframes popupIn {
+    from { opacity: 0; transform: translateY(-4px) scale(0.975); }
+    to { opacity: 1; transform: translateY(0) scale(1); }
+  }
+  .card {
+    animation: popupIn 150ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+  button, .menu-row, .ctx-item, .vpn-country-row, .vpn-server-row, .row {
+    transition: background-color 130ms ease, border-color 130ms ease, color 130ms ease, transform 100ms cubic-bezier(0.22, 1, 0.36, 1), opacity 130ms ease;
+  }
+  button:active:not(:disabled), .menu-row:active, .ctx-item:active {
+    transform: scale(0.96);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+    }
   }
 </style>
 </head>
@@ -2476,7 +2800,7 @@
     }
     if (state.has_other_tabs) {
       addMenuRow(mainCard, {
-        iconId: 'icon-new-window',
+        iconId: 'icon-new-win',
         label: 'Move tab to new window',
         onClick: () => {
           postIpc({ kind: 'detach_tab', id: tab.id });
@@ -2806,22 +3130,39 @@
         postIpc({ kind: 'close_bookmark_popup' });
       },
     });
-    addMenuRow(mainCard, {
-      iconId: 'icon-sleep',
-      checked: Boolean(state.force_dark_mode),
-      label: 'Force dark mode',
-      onClick: () => {
-        postIpc({ kind: 'toggle_force_dark_mode' });
-        postIpc({ kind: 'close_bookmark_popup' });
-      },
-    });
     if (state.force_dark_mode && state.active_host) {
+      const splitWrap = document.createElement('div');
+      splitWrap.className = 'menu-row-split';
+      const darkRow = addMenuRow(splitWrap, {
+        iconId: 'icon-sleep',
+        checked: true,
+        label: 'Force dark mode',
+        onClick: () => {
+          postIpc({ kind: 'toggle_force_dark_mode' });
+          postIpc({ kind: 'close_bookmark_popup' });
+        },
+      });
+      const siteOn = Boolean(state.force_dark_for_active_site);
+      const pill = document.createElement('button');
+      pill.type = 'button';
+      pill.className = 'menu-site-pill' + (siteOn ? '' : ' is-off');
+      pill.textContent = siteOn ? 'Site: On' : 'Site: Off';
+      pill.title = `${siteOn ? 'Disable' : 'Enable'} dark mode on ${state.active_host}`;
+      pill.addEventListener('click', (e) => {
+        e.stopPropagation();
+        postIpc({ kind: 'toggle_force_dark_for_site', host: state.active_host });
+        postIpc({ kind: 'close_bookmark_popup' });
+      });
+      splitWrap.appendChild(pill);
+      mainCard.appendChild(splitWrap);
+      void darkRow;
+    } else {
       addMenuRow(mainCard, {
         iconId: 'icon-sleep',
-        checked: Boolean(state.force_dark_for_active_site),
-        label: `Dark mode on ${state.active_host}`,
+        checked: Boolean(state.force_dark_mode),
+        label: 'Force dark mode',
         onClick: () => {
-          postIpc({ kind: 'toggle_force_dark_for_site', host: state.active_host });
+          postIpc({ kind: 'toggle_force_dark_mode' });
           postIpc({ kind: 'close_bookmark_popup' });
         },
       });
@@ -3196,16 +3537,19 @@
     }
 
     if (hasImageSection) {
-      if (pc.source_uri) {
-        addMenuRow(mainCard, {
-          iconId: 'icon-image',
-          label: `Open ${mediaNoun} in new tab`,
-          onClick: () => {
+      const directImgUrl = pc.source_uri && /^https?:\/\//i.test(pc.source_uri);
+      addMenuRow(mainCard, {
+        iconId: 'icon-image',
+        label: `Open ${mediaNoun} in new tab`,
+        onClick: () => {
+          if (directImgUrl) {
             postIpc({ kind: 'open_bookmark_new_tab', url: pc.source_uri, activate: true });
             postIpc({ kind: 'close_bookmark_popup' });
-          },
-        });
-      }
+          } else {
+            execNative(nativeCmd('openimageinnewtab'), 'open_image_new_tab');
+          }
+        },
+      });
       const saveImg = nativeCmd('saveimageas');
       if (saveImg) {
         addMenuRow(mainCard, {
@@ -3719,15 +4063,22 @@
     const av = document.createElement('span');
     av.className = cls;
     const initial = (prof.name || 'P').trim().slice(0, 1).toUpperCase() || 'P';
-    av.style.background = /^#[0-9a-fA-F]{6}$/.test(prof.color_hex || '') ? prof.color_hex : '#38bdf8';
-    if (isValidGoogleAvatarUrl(prof.google_avatar_url)) {
+    const fallbackBg = /^#[0-9a-fA-F]{6}$/.test(prof.color_hex || '') ? prof.color_hex : '#e6e6e6';
+    const valid = isValidGoogleAvatarUrl(prof.google_avatar_url);
+    if (valid) {
+      av.classList.add('has-avatar');
       const img = document.createElement('img');
       img.referrerPolicy = 'no-referrer';
       img.src = prof.google_avatar_url;
       img.alt = prof.name || 'Profile';
-      img.onerror = () => { av.textContent = initial; };
+      img.onerror = () => {
+        av.classList.remove('has-avatar');
+        av.style.background = fallbackBg;
+        av.textContent = initial;
+      };
       av.appendChild(img);
     } else {
+      av.style.background = fallbackBg;
       av.textContent = initial;
     }
     return av;
@@ -3737,7 +4088,7 @@
     const mainCard = document.getElementById('main-card');
     mainCard.className = 'card app-menu-card';
     mainCard.innerHTML = '';
-    const active = state.active_profile || { id: 'default', name: 'Personal', color_hex: '#38bdf8' };
+    const active = state.active_profile || { id: 'default', name: 'Personal', color_hex: '#e6e6e6' };
     const profiles = Array.isArray(state.profiles) ? state.profiles : [active];
 
     const hdr = document.createElement('div');
@@ -4016,7 +4367,7 @@
     } else if (cc === 'TOR') {
       r(0, 0, 24, 16, '#6d28d9'); c(12, 8, 4.2, '#ddd6fe'); c(12, 8, 2.0, '#6d28d9');
     } else {
-      r(0, 0, 24, 16, '#334155'); c(12, 8, 4.5, '#38bdf8'); c(12, 8, 2.4, '#334155');
+      r(0, 0, 24, 16, '#262626'); c(12, 8, 4.5, '#e6e6e6'); c(12, 8, 2.4, '#262626');
     }
     return svg;
   }
@@ -4084,7 +4435,13 @@
       toggleBtn.appendChild(powerSvg);
       toggleBtn.appendChild(toggleLbl);
       toggleBtn.addEventListener('click', () => {
-        postIpc({ kind: 'toggle_vpn', enabled: !Boolean(root._vpn && root._vpn.enabled) });
+        const v = root._vpn;
+        const hasErr = Boolean(v && v.enabled && v.last_error);
+        if (hasErr) {
+          postIpc({ kind: 'quick_connect_vpn' });
+        } else {
+          postIpc({ kind: 'toggle_vpn', enabled: !Boolean(v && v.enabled) });
+        }
       });
       hdr.appendChild(toggleBtn);
 
@@ -4449,7 +4806,7 @@
         postIpc({
           kind: 'set_vpn_multihop',
           enabled: Boolean(root._vpn && root._vpn.multihop_enabled),
-          entry_server_id: entrySel.value || null,
+          entry_server_id: entrySel.value,
         });
       });
       entryRow.appendChild(entryLbl);
@@ -4670,7 +5027,7 @@
     refs.hdr.classList.toggle('is-connected', Boolean(enabled && !hasErr && !isDirectDoh));
     refs.hdr.classList.toggle('is-doh', Boolean(enabled && !hasErr && isDirectDoh));
 
-    refs.titleEl.style.color = hasErr ? '#f87171' : (enabled ? (isDirectDoh ? '#38bdf8' : '#22e59f') : '#ffffff');
+    refs.titleEl.style.color = hasErr ? '#f87171' : (enabled ? (isDirectDoh ? '#e6e6e6' : '#22e59f') : '#e6e6e6');
     refs.titleEl.textContent = hasErr
       ? 'Kill Switch Active'
       : (enabled ? (isDirectDoh ? 'Protected (Direct DoH)' : 'Protected') : 'Disconnected');
@@ -4758,7 +5115,7 @@
       ? 'vpn-cta-error'
       : (enabled ? (isDirectDoh ? 'vpn-cta-doh' : 'vpn-cta-disconnect') : 'vpn-cta-connect');
     refs.toggleLbl.textContent = enabled ? (hasErr ? 'Reconnect' : 'Connected') : 'Connect';
-    refs.toggleBtn.title = enabled ? 'Disconnect VPN' : 'Connect VPN';
+    refs.toggleBtn.title = enabled ? (hasErr ? 'Reconnect VPN' : 'Disconnect VPN') : 'Connect VPN';
     refs.toggleBtn.setAttribute('aria-label', refs.toggleBtn.title);
     refs.moreBtn.setAttribute('aria-expanded', root._moreExpanded ? 'true' : 'false');
     refs.morePanel.classList.toggle('is-open', Boolean(root._moreExpanded));
@@ -5043,6 +5400,27 @@
         const row = mainCard.querySelector(`.vol-row[data-tab-id="${tab.id}"]`);
         if (!row) continue;
         row.classList.toggle('is-audible', Boolean(tab.audible && !tab.muted));
+        const tbtn = row.querySelector('.vol-tab-title');
+        if (tbtn) {
+          const label = tab.title || tab.url || 'New Tab';
+          tbtn.textContent = label;
+          tbtn.title = tab.title || tab.url || '';
+        }
+        const top = row.querySelector('.vol-row-top');
+        if (top) {
+          const badgeText = tab.audible ? (tab.muted ? 'Muted' : 'Playing') : (tab.active ? 'Active' : '');
+          let badge = top.querySelector('.vol-badge');
+          if (badgeText) {
+            if (!badge) {
+              badge = document.createElement('span');
+              badge.className = 'vol-badge';
+              top.appendChild(badge);
+            }
+            badge.textContent = badgeText;
+          } else if (badge) {
+            badge.remove();
+          }
+        }
         const mbtn = row.querySelector('.vol-mute-btn');
         if (mbtn) {
           mbtn.className = 'vol-mute-btn' + (tab.muted ? ' muted' : '');
@@ -5311,9 +5689,13 @@
     box.className = 'pw-box';
     const title = document.createElement('div');
     title.className = 'pw-title';
-    title.textContent = state.is_update
+    title.style.display = 'flex';
+    title.style.alignItems = 'center';
+    title.style.gap = '7px';
+    title.appendChild(createSvgIcon('icon-lock', 14));
+    title.appendChild(document.createTextNode(state.is_update
       ? `Update password for ${state.host || state.origin}?`
-      : `Save password for ${state.host || state.origin}?`;
+      : `Save password for ${state.host || state.origin}?`));
     const sub = document.createElement('div');
     sub.className = 'pw-sub';
     sub.textContent = state.origin || '';
@@ -5529,6 +5911,217 @@
     reportSize();
   }
 
+  function renderTabHistory(state) {
+    const mainCard = document.getElementById('main-card');
+    mainCard.className = 'card';
+    mainCard.innerHTML = '';
+    const entries = Array.isArray(state.tab_history) ? state.tab_history : [];
+    const dir = state.tab_history_dir === 'forward' ? 'forward' : 'back';
+    for (const item of entries) {
+      const row = addMenuRow(mainCard, {
+        iconId: dir === 'forward' ? 'icon-forward' : 'icon-back',
+        label: item.title || item.url || 'Page',
+        onClick: () => {
+          postIpc({ kind: 'jump_tab_history', direction: dir, steps: item.steps });
+          postIpc({ kind: 'close_bookmark_popup' });
+        },
+      });
+      if (row && item.url) row.title = item.url;
+    }
+    if (entries.length > 0) addSeparator(mainCard);
+    addMenuRow(mainCard, {
+      iconId: 'icon-history',
+      label: 'Show full history',
+      shortcut: 'Ctrl+H',
+      onClick: () => {
+        postIpc({ kind: 'open_history_tab', tab: 'history', site: null });
+        postIpc({ kind: 'close_bookmark_popup' });
+      },
+    });
+    reportSize();
+  }
+
+  function renderExtensionsMenu(state) {
+    const mainCard = document.getElementById('main-card');
+    mainCard.className = 'card ext-menu-card';
+    mainCard.innerHTML = '';
+    const exts = Array.isArray(state.extensions) ? state.extensions : [];
+
+    const header = document.createElement('div');
+    header.className = 'ext-header';
+
+    const titleWrap = document.createElement('div');
+    titleWrap.className = 'ext-header-title';
+    titleWrap.appendChild(createSvgIcon('icon-puzzle', 15));
+    const titleSpan = document.createElement('span');
+    titleSpan.textContent = 'Extensions';
+    titleWrap.appendChild(titleSpan);
+    const countPill = document.createElement('span');
+    countPill.className = 'ext-count-pill';
+    countPill.textContent = String(exts.length);
+    titleWrap.appendChild(countPill);
+    header.appendChild(titleWrap);
+
+    if (!state.is_incognito) {
+      const loadBtn = document.createElement('button');
+      loadBtn.type = 'button';
+      loadBtn.className = 'ext-action-btn';
+      loadBtn.textContent = 'Load';
+      loadBtn.title = 'Load unpacked extension folder';
+      loadBtn.addEventListener('click', () => {
+        postIpc({ kind: 'close_bookmark_popup' });
+        postIpc({ kind: 'install_unpacked_extension' });
+      });
+      header.appendChild(loadBtn);
+    }
+    mainCard.appendChild(header);
+
+    if (typeof state.status === 'string' && state.status.trim()) {
+      const st = document.createElement('div');
+      st.className = 'ext-status';
+      st.textContent = state.status.trim();
+      mainCard.appendChild(st);
+    }
+
+    if (state.is_incognito) {
+      const empty = document.createElement('div');
+      empty.className = 'ext-empty';
+      const txt = document.createElement('div');
+      txt.className = 'ext-empty-text';
+      txt.textContent = 'Extensions are disabled in Incognito windows.';
+      empty.appendChild(txt);
+      mainCard.appendChild(empty);
+    } else if (exts.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'ext-empty';
+      const txt = document.createElement('div');
+      txt.className = 'ext-empty-text';
+      txt.textContent = 'No extensions installed yet. Load an unpacked folder or install a .crx / .zip archive.';
+      empty.appendChild(txt);
+      const actions = document.createElement('div');
+      actions.className = 'ext-empty-actions';
+
+      const loadUnpacked = document.createElement('button');
+      loadUnpacked.type = 'button';
+      loadUnpacked.className = 'btn btn-primary';
+      loadUnpacked.textContent = 'Load unpacked';
+      loadUnpacked.addEventListener('click', () => {
+        postIpc({ kind: 'close_bookmark_popup' });
+        postIpc({ kind: 'install_unpacked_extension' });
+      });
+      actions.appendChild(loadUnpacked);
+
+      const loadPacked = document.createElement('button');
+      loadPacked.type = 'button';
+      loadPacked.className = 'btn';
+      loadPacked.textContent = 'Install archive';
+      loadPacked.addEventListener('click', () => {
+        postIpc({ kind: 'close_bookmark_popup' });
+        postIpc({ kind: 'install_packed_extension' });
+      });
+      actions.appendChild(loadPacked);
+
+      empty.appendChild(actions);
+      mainCard.appendChild(empty);
+    } else {
+      const list = document.createElement('div');
+      list.className = 'ext-list';
+      for (const ext of exts) {
+        const row = document.createElement('div');
+        row.className = 'ext-row' + (ext.enabled ? '' : ' is-disabled');
+        if (ext.description) row.title = ext.description;
+
+        const clickTarget = (ext.enabled && ext.popup_url)
+          ? { kind: 'popup', url: ext.popup_url }
+          : (ext.enabled && ext.options_url)
+            ? { kind: 'page', url: ext.options_url }
+            : null;
+        if (clickTarget) {
+          const triggerExt = () => {
+            if (clickTarget.kind === 'popup') {
+              postIpc({ kind: 'open_extension_popup', url: clickTarget.url });
+            } else {
+              postIpc({ kind: 'open_extension_page', url: clickTarget.url });
+              postIpc({ kind: 'close_bookmark_popup' });
+            }
+          };
+          row.classList.add('is-clickable');
+          row.setAttribute('role', 'button');
+          row.tabIndex = 0;
+          if (!ext.description) {
+            row.title = clickTarget.kind === 'popup' ? 'Open extension popup' : 'Open extension options';
+          }
+          row.addEventListener('click', (e) => {
+            if (e.target && e.target.closest && e.target.closest('.ext-switch')) return;
+            triggerExt();
+          });
+          row.addEventListener('keydown', (e) => {
+            if (e.target && e.target.closest && e.target.closest('.ext-switch')) return;
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              triggerExt();
+            }
+          });
+        }
+
+        const badge = document.createElement('div');
+        badge.className = 'ext-monogram';
+        badge.textContent = (ext.name || ext.id || 'E').trim().charAt(0).toUpperCase() || 'E';
+        row.appendChild(badge);
+
+        const meta = document.createElement('div');
+        meta.className = 'ext-meta';
+        const nameEl = document.createElement('div');
+        nameEl.className = 'ext-name';
+        nameEl.textContent = ext.name || ext.id || 'Extension';
+        meta.appendChild(nameEl);
+
+        const subEl = document.createElement('div');
+        subEl.className = 'ext-sub';
+        const ver = ext.version ? `v${ext.version}` : '';
+        subEl.textContent = ext.enabled ? (ver || 'Enabled') : (ver ? `${ver} - Disabled` : 'Disabled');
+        meta.appendChild(subEl);
+        row.appendChild(meta);
+
+        const controls = document.createElement('div');
+        controls.className = 'ext-controls';
+
+        const sw = document.createElement('label');
+        sw.className = 'ext-switch';
+        sw.title = ext.enabled ? 'Disable extension' : 'Enable extension';
+        sw.addEventListener('click', (e) => e.stopPropagation());
+        const cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.setAttribute('role', 'switch');
+        cb.checked = Boolean(ext.enabled);
+        cb.setAttribute('aria-label', `${ext.enabled ? 'Disable' : 'Enable'} ${ext.name || 'extension'}`);
+        cb.addEventListener('change', () => {
+          postIpc({ kind: 'set_extension_enabled', id: ext.id, enabled: cb.checked });
+        });
+        const track = document.createElement('span');
+        track.className = 'ext-switch-track';
+        sw.appendChild(cb);
+        sw.appendChild(track);
+        controls.appendChild(sw);
+
+        row.appendChild(controls);
+        list.appendChild(row);
+      }
+      mainCard.appendChild(list);
+    }
+
+    addSeparator(mainCard);
+    addMenuRow(mainCard, {
+      iconId: 'icon-settings',
+      label: 'Manage extensions',
+      onClick: () => {
+        postIpc({ kind: 'open_settings', site: 'extensions' });
+        postIpc({ kind: 'close_bookmark_popup' });
+      },
+    });
+    reportSize();
+  }
+
   window.__veloSetPopupState = function(state) {
     if (!state) return;
     const isIncog = Boolean(state.is_incognito);
@@ -5542,6 +6135,13 @@
     } else {
       document.documentElement.style.removeProperty('--accent');
     }
+    if (!isIncog && typeof state.accent_tint_hex === 'string' && /^#[0-9a-fA-F]{6}$/.test(state.accent_tint_hex)) {
+      document.documentElement.style.setProperty('--accent-tint', state.accent_tint_hex);
+      document.documentElement.dataset.tinted = 'true';
+    } else {
+      delete document.documentElement.dataset.tinted;
+      document.documentElement.style.removeProperty('--accent-tint');
+    }
     document.body.classList.toggle('incognito', isIncog);
     currentState = state;
     const mainCard = document.getElementById('main-card');
@@ -5551,6 +6151,43 @@
     if (mainCard && (state.mode !== 'volume_menu' || state.fresh_open)) {
       delete mainCard.dataset.volSig;
     }
+  const SEARCH_ENGINE_ITEMS = [
+    { id: 'google', label: 'Google', svg: '<img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAMAAACdt4HsAAAAnFBMVEVHcEz29vf09vTz9PT7+/v6+vr3+Pj9/v729vb29vb8/Pz7+/zv8PH7/Pz///85qldFh/XsUUPrTUBJivT7wRQ9rFv8/Pwqp006g/TrSDrqPi7T4P38vgLvalqQzJ/4w7/b7uGWt/i43sH+78j85eT0nZf61tRvvoJctGZSj/YtffRmmvauuUH+3I790mKGrfc+nZ3yi1T4rBJ9qPfXgmZ5AAAADnRSTlMANv4Wt1Oh7XGJQtwoy10DR+YAAAMdSURBVFiF5VfZgqIwEFRAxItrJBEWHAYP1Lln/v/fNgGSdA4QH/ZpyzdiVbqrm6SZTP4d1suF6zqO63rL9cNk23PmPsDc8ewH6LONb8BmNpY+N9GbOMZITFd9dIrV9B7fHaJTuIN0e3D7LogBN5f36RTLPv5sHN/3e7zU+dbxTHBE4xSmyp+OpyJK0yzL0qg4HZVFQzFseZ/nIkvjOI6iOIpjohM9S8tId3Kj0Ak3auktsuIM/7FR+Qsof+rojQRDmp2ggqckAK0rUkYGEaREoYBpykk4wLxIbA8CoCFIPjg9FbAAPx7gy5UAARSAn2VRUURZU49Y5cMQgAOnVNCLZ4smfWxKqvGhC6IER85PC9A858LA9xdcQJwg30xArpmPziqbYM74a/7o8NNZaNpQB8vB40/e823TBOlpgCbAmknUYEvwTRwv9BfQBEe14JBThZ+RCQgT+HbvjcB2CwP4o4OvIdXDj1Yg/wC73HYKbr9ica30cbv/Nj8Agd2ThDAMX8Vi283LBwWuIsH2eBVnYX5XgPDDJyEwUyIYJ6BFIKeQDwmEjYDqgTCRVeEdCNxCjpavmyhe5rYP8vwNCHy+MPy2/N2nWLTlTkS0E/Nt/oZLHwI1P/9l1yq88AXWifxERzm14BIEtW/Aa8u/iU5kZzs/T9AHCT8JkgRXGh396QK4WvwZO1GEi4f8jdAJglIVsK66BfxY5YVFl5afBJrCaxfATnuXJnAsqXDSKchZlNeOD4sohhVwLdQBV7hUXbao3OOvULMQXgxisrECrhDgpN4T1BeMydMn1YGV4MPZosJBS6fAza8DUdiB90CeMlaSAgWpZiADf+1CyxyAPF5RBZXcKQAD1FEL3I5+mWAjPwH7y5ez1AvU9lpXwHgv/UXlT6bSVVDWGMv0WuosZJiyPF9CuSfVY7jslcb0dL48JjWwqor2QVVZ6srCxDcN2s05oKN34F6MuhJRz/6NDyMUkDF/hvXdeX917wNsOI2h8Blsp1cCOeM+3dauZdBAljv+89GeObIGspzZIx+OFFPP3cwtgvnG9e5+rP3X+AsHVLEPAa1ZBwAAAABJRU5ErkJggg==" width="15" height="15" alt="" style="display:block;border-radius:3px;object-fit:contain;flex-shrink:0;">' },
+    { id: 'duck_duck_go', label: 'DuckDuckGo', svg: '<img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAMAAACdt4HsAAAAk1BMVEXeWDLdUiv/zjbxyb/dTyTcShpIuTn////eVS/+/PvgXzv87ururZ3uuq7ibkveZ0Dnh2/59fT32NDpmIXsoI776OPywrbpkXvqqJjlfGH4tTXp7u3U1uHv4N1QrDP+xi/qgTKRjDP0pTL/9tq/4rtFXJub0JCbpsdpwF2wuNLukDPdkH3/5qD/2W94h7O0tIXdzr9VMXMLAAAE7UlEQVRYhe1XaXPjNgwlIzK8RJEidTryGce5dtv8/19XUBJlycduOv3SzhQzcTIO8QA8gACI2D8U9D/AfQChtG8zhDHK2iJRQvwtAOWajFJKuARBBP40hcu/DaASC8qZLVJdJUmlU28NoaSu1LcARGURlbV25SwcV9WSIptcB3IFoOAkLtbBXwe2vS8a7UAvL1NCjL1y4hIgkZhbsC2S2kiEOAhCUva2lUdEJr8EECnGLRxRKaIYNKNwTKUHWNcSrsV9gLxBpCiZ0gbUZ/o9BkFAYukJSvN7AKIhpBHM1Ry11mbAxRICWxfO8FTcAdCIwP90Brb9WpXrypKlGzzTECX4cBsg4cF+ikCJ68El1144AbrgA05uAShJCsZSCuewr1IdKk8wz5dkUEAosFTXAMKStoQoesFQvdlX3ufFG77wQbOyxbW4AkgMcsxlPEbbJPlwSCTtAiFzEKysLgFKSzxTdjyK/XrG9AQ7/K9WzNKpJCNAhYhi1UgZLZY3r1wyCUFglCwB8hrYKdFgCX8uig1aQUPmAEaxYnJhBHBElsyT8cCa5V33FPW719duQSRJ2VpSNwcQBa1zIUcHfC7e37t1BIBwnvTCBSTA42YBYEjFEjoe0EJ0bCnrBQs0YZpkYgagqHHMjhRe3VjRdapdJgIyQ9UMIAFOYgQ8+wpfda+RBPb68t4V85rmBtJO9QygoF44iWYA3cvLaz4BvHQjCaMf0gWVGUALxGp0AfASAZ5e31lCQnuSJtLEUtLOADL4pokOmq/QAt//eJ/zkHDMs4/Dajf4EOxlMwAEtV1EmmTftMRIgXjupdodVquHh4ehqrlnlUQzAAzM+wiAz11P/PgJSuHnYRs+Hj7GMH3ovvcASBP5fx7VBtluD7EgrwBCCGcPbCzCH1tA2K4GOXxkU6PmxUUIGdywdMryUAgQQPB9u0N9CfB5n+bNBYkhjdW5UCIAePCwNRf9/WYaPS1YLCQgQeeRA5CVwRiscxx+xUQ5EVTOAJrCOJtM4c+BRcF+AHMAcfjY7T4Oh9V2rAIuhbI0mQEoCp2ujuXOs8gie/45T0PMArbMmcVlEhnR5+uMSHeuhOcVWAaBNOziVQDjFTHz68ya0FDQVAn63BNzg8wOJDNTFiACaCjFAsBRuQZiL0gYokOBwPl4gf5dSrJoadDQgVQ1FZp5mmLIx69mRYBKGGB1vgBgCcIwl6Y0fU0x5KFRcbPfnJNUMQWzni0BwAUL6008FK6DeAqzSYQK3W8eH/fRAWjonlwNFqhtnkwziAcSjm+n0/HpeNrv948gm5hjmIDITH3zPFxrfB6uvIXR9hbU3vrPGUA/XIm9Hq4w3jFkph/vYKbKB4DN4ySh1HkY757cGu/AI54WjJ6EwfZm+pDTgsFvLhiwXJxXHP65ZqcIsNnsNxsIgccVR7PbACLtlxxnoWzaL3EMdk/H0/FPKEZgEvH6N0sWy8EHWAcVzHqjcwFmj+GsykItUqNhzSt+teaBD5qTFmq09BxIOJ7Giq5BHaVAXNJinP5i0QxMSoI8HBXr2Y5SyjqsuqXF+DerbvAXVnuSllePg3xdwL5b/3bZDktVv+5XTs1ccLpf96tvrPvheFXD+8JYHx8chc1g77PJ9x4cvb+uMOHJA4u+GZ48WeNuqd9/dAmhkiI+urxW995c/+Z3438H4C/TvYWu7cWdmwAAAABJRU5ErkJggg==" width="15" height="15" alt="" style="display:block;border-radius:3px;object-fit:contain;flex-shrink:0;">' },
+    { id: 'brave', label: 'Brave Search', svg: '<img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAMAAACdt4HsAAAARVBMVEVHcEz/QAD/PwD/SQD/PgD/LwD/QAH/////QgD/SQH/MQD/LAD/TQP/NwD/PAD/4Nf/8+7/XzL/knf/dlX/zL//IAD/s5+ZzakiAAAAB3RSTlMAkxjVPMljbH5bTAAAA65JREFUWIWdV9l26yAMrOMkZhM7/P+nXnYDxml6OX1IUms0jIQY//ys1hOjtnheAM/lozfxGCM8IgDwrxEeXXSIRwUA4PFl/J4ALgwAXt8h7HjcwckAXt/EbyV8wQDI9jFyZxjvKf8dAyAvIIS8VjiPjTGG2Rw+MgAS4wmhCzV21gGkHeCuCxpAXpRe1Ij5WQ7nMTBG85BQKUIJJIAQ5yqDC0LKnwCQ8tooHLIhpcURltUKQgRXRntUGUwIOX9GsMchhbDeC3mUJYX3VsTvljYAui0AAn97fFzeLQEeFYDrz/HHYVwFGApRNEBG/gYgFV1oUIsA4rf44xCOJoD3oguigElBGzUbooKqNut4+LSBkUHWACUBRCgaSUX0lbXXijjqnFMiy3DRYMsEigBSGx66iROcnhc8AlJidP2/u1Qh7QD5xlhaTSC0YwHgnDptT321m/bwTATUWAGPef4l7KnDTr/gROE5Acwl9NzkDwam7hJqAnjkIsyP4dJVGk/VtfMWiojTHiwtxL0boSWK8a4X8Z37SA2ZFC1fhVMjMzftIKxyFPoHLaH1o6M9BZY7kV47cTgLUvEGh4nqfnf3Z4FhZOqDnvP22QBpdYxnicx9VAqZ5kHlwPh5tENXsZLftHkwXnTPvQCUAxGDuPK5Ez0jtSCmTSQyzeUKgDEUBKviAVAsPEtqeXL+1VDtp3JtG6lpulTA1VNUJmICmO+WLEK+F1o3CEMQIub8Ts6xfrlZGoN+rEkN0E1JWSQgcxc0ESIDPpw8Y/pvvmlwvaffTcS+nwUb2ls0gPcF4FkZQHekZBARywUAudqddKTT1Xj2vVBhskHHwVaAlVep1/spoqU8Xc/tKKU7IQGsDMK79YEuNQzBNPwFf1YqqVsfXCXIox2XXhQytACHdD1bzQhxxoafXDMYS7fVGIRpqoI5AF0HSswMCtNmMMgqPorQLA7iTPfV0DhANIuzlCCJUA1OUHKao2FLp8VZSpCOdPNIYztmAU8Gd5Z17xiAHka0zPGFwZ3f3E4GAaG/DASnvc27s5vPMzzqyNo2PIbB5t3a9t4nhkXzNqR2MBhNuItPNrkSSEYxdrVUMBrNmxrE9dhxxwDHg2Qtg8nqfjL9z5FBdNroYnU/vri8RwbJLKORwf0GTgQ0+PWRwS/xVYeTwfi+8NVLz3bP4OMLy0hixeDLd66IsK0YbF/H/8STOTN4/eHFNZMYGPwt/UmiMtj/mH4gEfL/R/qOxH+mL2vb91/S/wO6ImiVhKcY2wAAAABJRU5ErkJggg==" width="15" height="15" alt="" style="display:block;border-radius:3px;object-fit:contain;flex-shrink:0;">' },
+    { id: 'startpage', label: 'Startpage', svg: '<img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAMAAACdt4HsAAAAb1BMVEX///8gLEYXJUHt7/YHGjr3/P33+PlcjPZegPpldv8q3s5VXW9boe/J2fxGsOQX3cw1QFikufszydff4eS5vMTO0NZebv+E5uGr8One+fh/hZKrr7fU5/uLkJ1p392coauXoP90eolkbH4AAzBFT2WuODRdAAABW0lEQVRYhe2V2XKDMAxFvcgmxjGBBMK+ZPn/b6xtaKBvFcz0pT5PETP3IEseQkggEAj8BVJKsT/NO5NZDN/nECY7R6eTut+njO/I12WSnM+RV6jJ4PPD9ZpYRWQVSqkIbSjjqzck/hhKnZCnqOLYGoZOEMEzZ7hPqHw9XKyhXKrODwLVgmsgHr4rYewgcC1UtoFL/Sm53wYiL8qLZVMbu1CUoCrLqto84F1nMIsUov55e6UDIZjfuo6d91rrNyZcPHVK+7WkjAFO8AbGaL5UN80ohRYj4L2NMNpySSQvNNgixeSXl1LQfTs+wP38tPNb8tTFGMAcp+kNKSA5nZML7IH+qNyeDOYsgDdgBYQXTfp6vdgzH50BRrSBCDlfQd7AnjlusMdxmyz2Gwq3VqbRq1jxa92xipXWL6Q98D/V20FCc6AFroHBiP4qbA1N2hyYInHX4sAEAoHAf+ALg7wQc6SKGusAAAAASUVORK5CYII=" width="15" height="15" alt="" style="display:block;border-radius:3px;object-fit:contain;flex-shrink:0;">' },
+    { id: 'kagi', label: 'Kagi', svg: '<img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAGVklEQVRYhcWWb0zV1xnHP+dcLlwUuGhB5F6aTMm0xkUrDGVCZmAxRtnW+T/Tpa680BJxlS01S3Rxf7KqZLFv1G693YuVmFanpivzT4C0QaPTJQu+6WYQkkb8A/inyH/h/s53L+DejCqI3cye5Lw55/zO9/M85/c8zzGS+H9awmQ3GmOygUVAFjAN6ABuAn+XNPCVCSSNOwA/UGGMuWKMcYC+PKy1/cBJoHiis8YbZrwrMMYst9b+3jk3OxwOu9WrV9uSkhJCoRDp6el0dnbS3NzMmTNnOHv2rBscHLTAR0CFpPb/KgLATmOMl5WV5UUiEQ0PD2si6+joUGVlpXw+n7PW3gLyJxuBJ4lXASosLHTt7e2SJOecGhoatGPHDq1cuVKFhYVasGCB9uzZo+vXr8dB6urqFAwGPWttLzD/mQGA5cYYb+nSpW5gYECSdOXKFeXn543et9GLmX5942v++D/g81mVl5erq6tLktTU1KTk5GTPWtsCBCcNAPittS0zZ870Ojo6JEknTpxQIJCk9JQE7duSqjvvZ0m12XrwQZYAHakI6offTpYx6KW5c9TW1iZJOn78eAxw37MAvA4oEonEPQ8EkjQ3J1GtkRlSbXZ8nN47Xcag238aAfpwV7r8CUZ5eYsUi1xpaamz1g4CoUkBGGOuhMNhLxqNyjmn/Pw8packPCau2mxtKA6o4Ov+MXOHK4ICVF1dLUlqbGyMRWHnUwGAEOAqKyslSfX19QK0b0vqY+Kf/PYFGYP+smfamHn3cbYW5SZqRmaGotGoPM9TZmamB3w6EYAdzcaXAVNSUgJAbW0t1hq2lE4Zk7L/aBlm3f4vWFcU4PtLAl+qG/DadwJ03r3H5cuXsdZSUlJirbXfnKgMxEpxCCAnJweAa9eu8WJGAtnTR/g6uhzvnOlj35/7KFmQyPtV6QB09TlqPhng1N8G+exGlL7BkaJWX19PUVEROTk5OOdSjDEpknonAkgBSE1NBaClpYW7D6Os+uUDbj9w/LNtmLRky1uvplL1g6lYAycvDbLt0EOGomLt0gBrvhWgZ0DsrukhMTERgLS0tJhOEJgQoBOgs7OTefPmEQqFuH3zc2ZO8/HybD+7N6TwvcVJBBINAIf+2sdP3u3m9ZVTqH4tjZTAyHzD1UcAzJo1C4D29nYAFzv/SRb7B27FPAcoKytjcMhR+d0pvPVqKuuLA3HxhquPeOPdbg78OI0jFcG4OED91SEAlixZAkBrayvW2ruShp8GcNla23f69GkA1q1bh89n+d2pvjGbneBnf+zhlcIAb66ZOmbti17He3WDLF5cwOzZs+nt7aWxsVHOuYbxxIExhehkIBCIV8Hy8nIZgz7clR5PtcZ9LwjQZ0cyH0vBNUsDAlRXVydJikQisTqwfrKVsBBw27dvlyR1dXXppblz5E+wOlwRlPs4W7s3pGhOOGGM+IMPsuLiVVVVkqT+/n6Fw2HPWvs5kPQszegjn8/nYl60tbUpL2+RAC3KTdSSOX4VzUvUv97JVP1vpmvX2hRNT02Ii0ejUUnStm3bYt6//azdMNtaeysYDHpNTU2SpIGBAR04cEAzMjMeew0BWry4IB52SaqurhagtLQ0Z4zxgC2TBhiFyLfWdicnJ3vHjh2LHxyNRnXu3DkdPnxYBw8e1NGjR9Xa2hpf7+/v19atWwWouLhYN27c0MKFCx0jafjGpAFGIeaN9nOVlpa6xsZGeZ6nJ1l3d7cikYhCoZADtHnz5nhHvH//vgoKCmIQbz5Ja6I3YRD4ubW2yjmXlJGR4UpLS204HCY9PZ2Ojg6am5s5f/68hoaGjLX2oXMuuHHjRmpqavD7/QD09PRQVlamCxcuGODXkvY+MQ3HDdFIn9gJfGqt7fuP+3fW2nbgKLAeSALeBrRq1SrX398fj1JfX59WrFgR++4QjDg+7hU8BWgqkAP4x1n/FaBly5a57u7uOMSjR4+0du3aGMQfAPuVACYJ+QtARUVFLvZWlKTh4WFt2rQpBrH3uQGMQvwUcPn5+e7evXtxCM/ztHz5cmeMGQKmPDeAUYhtxhg3f/58786dO3GI/fv3x6KQ+1wBRiF+ZIyJ5ubmepcuXdLFixcVCoU8a20bYJ47wCjEamttdyyDrLU9QIk0QR34X5sxJgd4BfABpyTdBPg3WzRtvm8Sg7cAAAAASUVORK5CYII=" width="15" height="15" alt="" style="display:block;border-radius:3px;object-fit:contain;flex-shrink:0;">' },
+    { id: 'bing', label: 'Bing', svg: '<img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAABuklEQVRYhe2WsXXCMBCG/xMNpbIBmSB0aa0wQDJBkgmINrDZwDgLQCZIBuDJKdN5gzCCShrrUhiwCNiI95wq/quz/XP3cZLOBnr1+u+iUKPUJoIrHwBxD2C0vV2AuACJmU3V+k8ApDYSjBjMuj0Tp1sQ2xmA1EbCuRygm8B8BQSpSyBE61NGfFCckUOQgqArm90RBCkAS+8XY7CLQ4sDLR2Q2ozg+Nujmdlskpz0TlcJQHXhqgt5CEBzB1xZFyNaNBUHAJtNEjDqgs49hBRvB4CoW08HbT6tAc3qC7rvAADjXRDYzsKLR10A7CW1kec8lx6/EIC1F4+bTDtJbSLvsmjyXQDAH/uw5PNHy5XP+5ioAwAh3uuEiOTUNEJUz8ST5581eX+rfRJOVylAL7WbFyCxtKnKt/tijJJjEKK9h5Hb1zvVDYA2Eo4NAvbAr7SJzVRQF1pPgU2VrcYtz89m8gcROGlbsmCAHYTNJhqCrlHNfX+DrQGeQ5Cq2s7evw6DCP4eCNXRe+HMcgy6Bth8veXD20cCKNreioa3z9h8LT9P+YMm4aWqXlyHy9Hk/ROAYwgOngu9ev0//QDmCZ48wX3K8AAAAABJRU5ErkJggg==" width="15" height="15" alt="" style="display:block;border-radius:3px;object-fit:contain;flex-shrink:0;">' },
+  ];
+
+  function renderSearchEngineMenu(state) {
+    const mainCard = document.getElementById('main-card');
+    mainCard.className = 'card search-engine-card';
+    mainCard.style.minWidth = '';
+    mainCard.style.padding = '';
+    mainCard.innerHTML = '';
+
+    const hdr = document.createElement('div');
+    hdr.className = 'search-engine-hdr';
+    hdr.appendChild(createSvgIcon('icon-search', 13));
+    hdr.appendChild(document.createTextNode('Search engine'));
+    mainCard.appendChild(hdr);
+
+    const active = state.search_engine || 'google';
+    for (const eng of SEARCH_ENGINE_ITEMS) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'menu-item search-engine-item' + (eng.id === active ? ' is-active' : '');
+      btn.innerHTML = `${eng.svg}<span>${eng.label}</span>${eng.id === active ? '<span class="search-engine-check">✓</span>' : ''}`;
+      btn.addEventListener('click', () => {
+        postIpc({ kind: 'set_search_engine', engine: eng.id });
+        postIpc({ kind: 'close_bookmark_popup' });
+      });
+      mainCard.appendChild(btn);
+    }
+    reportSize();
+  }
+
     if (state.mode === 'folder') {
       renderFolder(state);
     } else if (state.mode === 'edit' || state.mode === 'add_folder') {
@@ -5565,6 +6202,10 @@
       renderVpnMenu(state);
     } else if (state.mode === 'volume_menu') {
       renderVolumeMenu(state);
+    } else if (state.mode === 'search_engine_menu') {
+      renderSearchEngineMenu(state);
+    } else if (state.mode === 'extensions_menu') {
+      renderExtensionsMenu(state);
     } else if (state.mode === 'group_context') {
       renderGroupContextMenu(state);
     } else if (state.mode === 'permission_prompt') {
@@ -5581,6 +6222,8 @@
       renderTabSearch(state);
     } else if (state.mode === 'task_manager') {
       renderTaskManager(state);
+    } else if (state.mode === 'back_history' || state.mode === 'forward_history') {
+      renderTabHistory(state);
     } else {
       renderContextMenu(state);
     }
@@ -5597,7 +6240,7 @@
     const card = document.getElementById('main-card');
     if (!card) return;
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Home' || e.key === 'End') {
-      const items = Array.from(card.querySelectorAll('.menu-item:not(:disabled), .folder-row, .zoom-pill-btn'))
+      const items = Array.from(card.querySelectorAll('.menu-item:not(:disabled), .folder-row, .zoom-pill-btn, .menu-site-pill'))
         .filter((el) => el.offsetParent !== null);
       if (!items.length) return;
       e.preventDefault();

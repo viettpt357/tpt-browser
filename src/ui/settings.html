@@ -2,33 +2,52 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:; font-src data:;">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Settings — TPT</title>
 <style>
   :root {
-    --bg: #17181b;
-    --card: #202125;
-    --card-alt: #1b1c20;
-    --input-bg: #202125;
+    --bg: #0f0f11;
+    --sidebar-bg: #171719;
+    --content-bg: #0f0f11;
+    --card: #1c1c1f;
+    --card-alt: #151517;
+    --input-bg: #171719;
     --border: rgba(255, 255, 255, 0.08);
     --border-strong: rgba(255, 255, 255, 0.14);
-    --text: #eceef2;
-    --muted: #9aa0a6;
-    --accent: #38bdf8;
+    --text: #ffffff;
+    --muted: #9a9a9a;
+    --accent: #e6e6e6;
     --success: #10b981;
     --danger: #ef4444;
   }
-  :root[data-theme="midnight"] { --bg: #07080b; --card: #101218; --card-alt: #0c0e13; --input-bg: #101218; }
-  :root[data-theme="nord"] { --bg: #1b2029; --card: #2e3440; --card-alt: #242933; --input-bg: #242933; --border: rgba(216, 222, 233, 0.14); --border-strong: rgba(216, 222, 233, 0.24); --text: #eceff4; --muted: #b8c2d1; }
-  :root[data-theme="catppuccin"] { --bg: #141421; --card: #1e1e2e; --card-alt: #181825; --input-bg: #181825; --border: rgba(166, 173, 200, 0.16); --border-strong: rgba(166, 173, 200, 0.26); --text: #cdd6f4; --muted: #a6adc8; }
-  :root[data-theme="light"] { --bg: #f3f5f8; --card: #ffffff; --card-alt: #eceff4; --input-bg: #ffffff; --border: rgba(15, 23, 42, 0.11); --border-strong: rgba(15, 23, 42, 0.2); --text: #1a1d24; --muted: #525866; }
+  :root[data-theme="midnight"] { --bg: #07080b; --sidebar-bg: #0d0f14; --content-bg: #07080b; --card: #101218; --card-alt: #0c0e13; --input-bg: #101218; }
+  :root[data-theme="nord"] { --bg: #1b2029; --sidebar-bg: #232832; --content-bg: #1b2029; --card: #2e3440; --card-alt: #242933; --input-bg: #242933; --border: rgba(216, 222, 233, 0.14); --border-strong: rgba(216, 222, 233, 0.24); --text: #eceff4; --muted: #b8c2d1; }
+  :root[data-theme="catppuccin"] { --bg: #141421; --sidebar-bg: #181825; --content-bg: #141421; --card: #1e1e2e; --card-alt: #181825; --input-bg: #181825; --border: rgba(166, 173, 200, 0.16); --border-strong: rgba(166, 173, 200, 0.26); --text: #cdd6f4; --muted: #a6adc8; }
+  :root[data-theme="light"] { --bg: #f3f5f8; --sidebar-bg: #e9edf2; --content-bg: #f7f8fa; --card: #ffffff; --card-alt: #eceff4; --input-bg: #ffffff; --border: rgba(15, 23, 42, 0.11); --border-strong: rgba(15, 23, 42, 0.2); --text: #1a1d24; --muted: #525866; --accent: #1f1f1f; }
+  :root[data-tinted="true"] {
+    --bg: color-mix(in srgb, var(--accent-tint) 6%, #0f0f11);
+    --sidebar-bg: color-mix(in srgb, var(--accent-tint) 8%, #171719);
+    --content-bg: color-mix(in srgb, var(--accent-tint) 5%, #0f0f11);
+    --card: color-mix(in srgb, var(--accent-tint) 6%, #1c1c1f);
+    --card-alt: color-mix(in srgb, var(--accent-tint) 5%, #151517);
+    --border: color-mix(in srgb, var(--accent-tint) 18%, rgba(255, 255, 255, 0.08));
+  }
+  :root[data-theme="light"][data-tinted="true"] {
+    --bg: color-mix(in srgb, var(--accent-tint) 6%, #f3f5f8);
+    --sidebar-bg: color-mix(in srgb, var(--accent-tint) 9%, #e9edf2);
+    --content-bg: color-mix(in srgb, var(--accent-tint) 4%, #f7f8fa);
+    --card: color-mix(in srgb, var(--accent-tint) 4%, #ffffff);
+    --card-alt: color-mix(in srgb, var(--accent-tint) 6%, #eceff4);
+    --border: color-mix(in srgb, var(--accent-tint) 18%, rgba(15, 23, 42, 0.11));
+  }
   :root[data-theme="light"] body .switch-track { background: #cbd5e1; border-color: rgba(15, 23, 42, 0.16); }
   :root[data-theme="light"] body .switch-track::after { background: #ffffff; }
   * {
     box-sizing: border-box;
     margin: 0;
     padding: 0;
-    font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
+    font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
   }
   html {
     scroll-behavior: smooth;
@@ -37,49 +56,69 @@
     html { scroll-behavior: auto; }
   }
   body {
-    min-height: 100vh;
-    background: var(--bg);
+    height: 100vh;
+    overflow: hidden;
+    background: var(--sidebar-bg);
     color: var(--text);
     line-height: 1.45;
   }
   body.incognito {
     --bg: #15131c;
+    --sidebar-bg: #1b1824;
+    --content-bg: #13111a;
     --card: #1d1a26;
     --card-alt: #181520;
     --input-bg: #181520;
   }
   .settings-shell {
     display: flex;
-    align-items: flex-start;
-    max-width: 1120px;
-    margin: 0 auto;
-    padding: 20px 24px 64px;
-    gap: 28px;
+    height: 100vh;
+    overflow: hidden;
+    background: var(--sidebar-bg);
   }
   .sidebar {
-    width: 232px;
+    width: 240px;
     flex-shrink: 0;
-    position: sticky;
-    top: 20px;
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+    background: var(--sidebar-bg);
+  }
+  .sidebar-header {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 14px 20px 10px;
+    height: 56px;
+    flex-shrink: 0;
+  }
+  .sidebar-logo {
+    width: 20px;
+    height: 20px;
+    flex-shrink: 0;
+    color: var(--accent);
   }
   .sidebar-title {
-    font-size: 20px;
+    font-size: 18px;
     font-weight: 600;
     color: var(--text);
-    padding: 4px 12px 18px;
     letter-spacing: -0.01em;
   }
   .nav-list {
     display: flex;
     flex-direction: column;
-    gap: 2px;
+    gap: 1px;
+    flex: 1;
+    overflow-y: auto;
+    padding: 4px 0 8px;
   }
   .nav-item {
+    position: relative;
     display: flex;
     align-items: center;
-    gap: 11px;
-    padding: 8px 12px;
-    border-radius: 8px;
+    gap: 13px;
+    padding: 9px 20px;
+    border-radius: 0;
     text-decoration: none;
     color: var(--muted);
     font-size: 13px;
@@ -93,12 +132,41 @@
     opacity: 0.85;
   }
   .nav-item:hover {
-    background: rgba(255, 255, 255, 0.05);
+    background: rgba(255, 255, 255, 0.04);
     color: var(--text);
   }
   .nav-item.active {
-    background: rgba(255, 255, 255, 0.08);
+    background: rgba(255, 255, 255, 0.05);
     color: var(--text);
+  }
+  .nav-item.active::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 6px;
+    bottom: 6px;
+    width: 3px;
+    border-radius: 0 3px 3px 0;
+    background: var(--accent);
+  }
+  .sidebar-footer {
+    border-top: 1px solid var(--border);
+    padding: 8px 0;
+    flex-shrink: 0;
+  }
+  .nav-about {
+    padding: 10px 20px;
+  }
+  .nav-about-text {
+    display: flex;
+    flex-direction: column;
+    line-height: 1.25;
+  }
+  .nav-version {
+    font-size: 11px;
+    font-weight: 400;
+    color: var(--muted);
+    margin-top: 2px;
   }
   :root[data-theme="light"] .nav-item:hover {
     background: rgba(15, 23, 42, 0.05);
@@ -122,11 +190,11 @@
   .btn-primary {
     background: var(--accent);
     border-color: var(--accent);
-    color: #07101d;
+    color: #0f0f0f;
     font-weight: 600;
   }
   .btn-primary:hover {
-    filter: brightness(1.08);
+    opacity: 0.9;
   }
   :root[data-theme="light"] .btn-primary {
     color: #ffffff;
@@ -136,15 +204,28 @@
     border-color: rgba(220, 38, 38, 0.35);
     background: rgba(220, 38, 38, 0.08);
   }
-  :root[data-theme="light"] .form-error {
+  :root[data-theme="light"] .form-error,
+  :root[data-theme="light"] .badge-status.error {
     color: #b91c1c;
   }
   :root[data-theme="light"] .badge-status.ok {
     color: #047857;
   }
+  :root[data-theme="light"] .btn,
+  :root[data-theme="light"] .badge-status,
+  :root[data-theme="light"] .shortcut-key-btn,
+  :root[data-theme="light"] .ext-status,
+  :root[data-theme="light"] .ext-version {
+    background: rgba(15, 23, 42, 0.05);
+    border-color: var(--border);
+  }
+  :root[data-theme="light"] #vpn-servers-list .ext-item:not(.vpn-active) {
+    background: rgba(15, 23, 42, 0.03);
+    border-color: var(--border);
+  }
   :root[data-theme="light"] .btn:hover,
   :root[data-theme="light"] .shortcut-key-btn:hover {
-    background: rgba(15, 23, 42, 0.06);
+    background: rgba(15, 23, 42, 0.08);
   }
   :root[data-theme="light"] kbd {
     background: rgba(15, 23, 42, 0.06);
@@ -158,17 +239,43 @@
   .nav-divider {
     height: 1px;
     background: var(--border);
-    margin: 10px 12px;
+    margin: 8px 0;
   }
-  .main-col {
+  .workspace-col {
     flex: 1;
     min-width: 0;
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+    background: var(--sidebar-bg);
+  }
+  .topbar {
+    height: 56px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0 24px;
+    flex-shrink: 0;
+  }
+  .main-scroll {
+    flex: 1;
+    overflow-y: auto;
+    background: var(--content-bg);
+    border-top-left-radius: 14px;
+    border-top: 1px solid var(--border);
+    border-left: 1px solid var(--border);
+    padding: 26px 36px 64px;
+  }
+  .main-col {
     max-width: 680px;
     margin: 0 auto;
+    width: 100%;
   }
   .search-wrap {
     position: relative;
-    margin-bottom: 22px;
+    width: 100%;
+    max-width: 560px;
+    margin: 0;
   }
   .search-icon {
     position: absolute;
@@ -182,9 +289,9 @@
   }
   .search-input {
     width: 100%;
-    height: 38px;
+    height: 36px;
     padding: 0 14px 0 40px;
-    border-radius: 999px;
+    border-radius: 10px;
     border: 1px solid var(--border);
     background: var(--card);
     color: var(--text);
@@ -230,15 +337,22 @@
     display: none;
   }
   .section-label {
-    font-size: 13px;
-    font-weight: 500;
+    font-size: 14px;
+    font-weight: 600;
     color: var(--text);
-    margin: 0 0 10px 2px;
+    margin: 0 0 12px 2px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .card.search-hidden,
+  .section-label.search-hidden {
+    display: none;
   }
   .card {
     background: var(--card);
     border: 1px solid var(--border);
-    border-radius: 12px;
+    border-radius: 10px;
     overflow: hidden;
   }
   .setting-row {
@@ -326,8 +440,8 @@
     background: rgba(255, 255, 255, 0.07);
     border: 1px solid var(--border-strong);
     color: var(--text);
-    border-radius: 8px;
-    padding: 7px 12px;
+    border-radius: 999px;
+    padding: 6px 14px;
     font-size: 12.5px;
     font-weight: 500;
     cursor: pointer;
@@ -400,6 +514,9 @@
   }
   .switch input:checked + .switch-track::after {
     transform: translateX(16px);
+    background: #0f0f0f;
+  }
+  :root[data-theme="light"] .switch input:checked + .switch-track::after {
     background: #ffffff;
   }
   .switch input:disabled + .switch-track {
@@ -460,6 +577,9 @@
     transform: translateY(-1px);
     border-color: rgba(255, 255, 255, 0.28);
   }
+  :root[data-theme="light"] .swatch-btn:hover {
+    border-color: rgba(15, 23, 42, 0.35);
+  }
   .swatch-btn[aria-pressed="true"] {
     border-color: var(--accent);
     box-shadow: 0 0 0 2px var(--bg), 0 0 0 3.5px var(--accent);
@@ -468,6 +588,34 @@
     opacity: 1;
     transform: scale(1);
     background: var(--accent) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%23111317' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.5 6.2 5 8.6 9.5 3.6'/%3E%3C/svg%3E") center / 9px 9px no-repeat;
+  }
+  :root[data-theme="light"] .swatch-btn[aria-pressed="true"]::after {
+    border-color: #ffffff;
+    background: var(--accent) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%23ffffff' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.5 6.2 5 8.6 9.5 3.6'/%3E%3C/svg%3E") center / 9px 9px no-repeat;
+  }
+  .swatch-custom {
+    background: conic-gradient(from 0deg, #ef4444, #f59e0b, #10b981, #38bdf8, #818cf8, #ec4899, #ef4444);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: #ffffff;
+    font-size: 18px;
+    font-weight: 700;
+    line-height: 1;
+    text-shadow: 0 1px 3px rgba(0, 0, 0, 0.55);
+  }
+  .swatch-custom::before {
+    display: none;
+  }
+  .swatch-custom.has-custom {
+    background: var(--custom-swatch-color);
+  }
+  .swatch-color-input {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    opacity: 0;
+    pointer-events: none;
   }
 
   .badge-status {
@@ -532,27 +680,6 @@
   #vpn-servers-list .ext-desc {
     font-variant-numeric: tabular-nums;
   }
-  .vpn-region-bar {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-    padding: 10px 16px 4px;
-  }
-  .vpn-region-chip {
-    height: 26px;
-    padding: 0 10px;
-    border-radius: 999px;
-    border: 1px solid var(--border);
-    background: var(--card-alt);
-    color: var(--text);
-    font-size: 11.5px;
-    font-weight: 600;
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    cursor: pointer;
-    transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
-  }
   .vpn-flag-svg {
     width: 24px;
     height: 16px;
@@ -562,25 +689,6 @@
     display: inline-block;
     vertical-align: middle;
     overflow: hidden;
-  }
-  .vpn-region-chip:hover {
-    background: color-mix(in srgb, var(--accent) 12%, var(--card-alt));
-  }
-  .vpn-region-chip.is-active {
-    background: rgba(30, 168, 133, 0.22);
-    border-color: rgba(34, 229, 159, 0.52);
-    color: #22e59f;
-  }
-  :root[data-theme="light"] .vpn-region-chip.is-active {
-    background: rgba(16, 185, 129, 0.16);
-    border-color: rgba(5, 150, 105, 0.45);
-    color: #047857;
-  }
-  .vpn-region-dot {
-    width: 6px;
-    height: 6px;
-    border-radius: 999px;
-    background: #22e59f;
   }
   @media (prefers-reduced-motion: reduce) {
     #vpn-servers-list .ext-item {
@@ -607,7 +715,7 @@
   .shortcut-item.search-hidden {
     display: none;
   }
-  .shortcut-keys, kbd {
+  kbd {
     font-family: Consolas, monospace;
     font-size: 11px;
     color: var(--text);
@@ -759,33 +867,103 @@
     display: block;
   }
   @media (max-width: 780px) {
+    body {
+      height: auto;
+      overflow: auto;
+    }
     .settings-shell {
       flex-direction: column;
-      padding: 16px 16px 48px;
-      gap: 16px;
+      height: auto;
+      overflow: visible;
     }
     .sidebar {
       width: 100%;
+      height: auto;
       position: static;
     }
-    .sidebar-title {
-      padding: 0 2px 10px;
+    .sidebar-header {
+      height: auto;
+      padding: 12px 16px 8px;
     }
     .nav-list {
       flex-direction: row;
       overflow-x: auto;
-      padding-bottom: 4px;
+      padding: 0 8px 6px;
     }
     .nav-item {
       white-space: nowrap;
       flex-shrink: 0;
+      padding: 8px 12px;
+    }
+    .nav-item.active::before {
+      top: auto;
+      bottom: 0;
+      left: 8px;
+      right: 8px;
+      width: auto;
+      height: 2px;
+      border-radius: 2px 2px 0 0;
     }
     .nav-divider {
       display: none;
     }
+    .sidebar-footer {
+      border-top: none;
+      padding: 0 8px 8px;
+    }
+    .workspace-col {
+      height: auto;
+      overflow: visible;
+    }
+    .topbar {
+      height: auto;
+      padding: 8px 16px 12px;
+    }
+    .main-scroll {
+      overflow: visible;
+      border-top-left-radius: 0;
+      border-left: none;
+      padding: 16px 16px 48px;
+    }
     .main-col {
       width: 100%;
       max-width: none;
+    }
+  }
+
+  /* Global Settings Motion Language */
+  @keyframes settingsSecIn {
+    from { opacity: 0; transform: translateY(8px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+  .section:not(.hidden),
+  .settings-card {
+    animation: settingsSecIn 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+  .btn,
+  .policy-select,
+  .input,
+  .shortcut-key-btn,
+  .nav-item {
+    transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, transform 110ms cubic-bezier(0.22, 1, 0.36, 1), opacity 140ms ease, box-shadow 150ms ease;
+  }
+  .btn:active:not(:disabled),
+  .swatch-btn:active:not(:disabled),
+  .nav-item:active,
+  .shortcut-key-btn:active {
+    transform: scale(0.96);
+  }
+  .setting-row {
+    transition: background-color 140ms ease;
+  }
+  .setting-row:hover {
+    background: rgba(148, 163, 184, 0.04);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
     }
   }
 </style>
@@ -793,777 +971,904 @@
 <body>
   <div class="settings-shell">
     <aside class="sidebar" aria-label="Settings sections">
-      <div class="sidebar-title">Settings</div>
+      <div class="sidebar-header">
+        <svg class="sidebar-logo" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2L4 6v6c0 5.2 3.4 9.5 8 10 4.6-.5 8-4.8 8-10V6l-8-4z"/><path d="M9 9h6l-3 7-3-7z"/></svg>
+        <div class="sidebar-title">Settings</div>
+      </div>
       <nav class="nav-list">
-        <a class="nav-item active" href="#profiles-section">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 20a8 8 0 0 1 16 0"/></svg>
-          <span>Profiles</span>
+        <a class="nav-item active" href="#get-started-section">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09Z"/><path d="m12 15-3-3a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.35 22.35 0 0 1-4 2Z"/><path d="M9 12H4s.55-3.03 2-4c1.62-1.08 5 0 5 0"/><path d="M12 15v5s3.03-.55 4-2c1.08-1.62 0-5 0-5"/></svg>
+          <span>Get started</span>
         </a>
         <a class="nav-item" href="#appearance-section">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a9 9 0 1 0 0 18 2 2 0 0 0 2-2v-.5a1.5 1.5 0 0 1 1.5-1.5H18a3 3 0 0 0 3-3 9 9 0 0 0-9-9Z"/><circle cx="7.5" cy="11.5" r="1"/><circle cx="10.5" cy="7.5" r="1"/><circle cx="15.5" cy="8.5" r="1"/></svg>
-          <span>Appearance &amp; Theme</span>
+          <span>Appearance</span>
+        </a>
+        <a class="nav-item" href="#shields-section">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 5 6v6c0 4.5 3 8.2 7 9 4-.8 7-4.5 7-9V6l-7-3Z"/></svg>
+          <span>Shields</span>
+        </a>
+        <a class="nav-item" href="#privacy-section">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+          <span>Privacy and security</span>
+        </a>
+        <a class="nav-item" href="#vpn-section">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>
+          <span>Built-in VPN</span>
         </a>
         <a class="nav-item" href="#search-section">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-          <span>Search &amp; Startup</span>
+          <span>Search engine</span>
         </a>
-        <a class="nav-item" href="#tabs-section">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 13v-2"/><path d="M5.6 18.4A9 9 0 1 1 18.4 18.4"/><path d="m12 12 3.5-3.5"/></svg>
-          <span>Tabs &amp; Memory</span>
-        </a>
-        <a class="nav-item" href="#privacy-section">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 5 6v6c0 4.5 3 8.2 7 9 4-.8 7-4.5 7-9V6l-7-3Z"/></svg>
-          <span>Privacy &amp; Security</span>
-        </a>
-        <a class="nav-item" href="#passwords-section">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7.5" cy="15.5" r="4.5"/><path d="m11 12 8-8"/><path d="m16 7 3 3"/></svg>
-          <span>Passwords</span>
-        </a>
-        <a class="nav-item" href="#vpn-section">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
-          <span>Built-in VPN</span>
-        </a>
-        <a class="nav-item" href="#downloads-section">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11"/><path d="m7.5 11.5 4.5 4.5 4.5-4.5"/><path d="M5 19h14"/></svg>
-          <span>Downloads &amp; System</span>
-        </a>
-        <div class="nav-divider" aria-hidden="true"></div>
         <a class="nav-item" href="#extensions-section">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 5a2 2 0 1 1 4 0v2h2a1 1 0 0 1 1 1v4h-2a2 2 0 1 0 0 4h2v3a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1v-3h2a2 2 0 1 0 0-4H5V8a1 1 0 0 1 1-1h8V5Z"/></svg>
           <span>Extensions</span>
         </a>
-        <a class="nav-item" href="#shortcuts-section">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10h.01M11 10h.01M15 10h.01M17 14H7"/></svg>
-          <span>Shortcuts</span>
+        <div class="nav-divider" aria-hidden="true"></div>
+        <a class="nav-item" href="#passwords-section">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7.5" cy="15.5" r="4.5"/><path d="m11 12 8-8"/><path d="m16 7 3 3"/></svg>
+          <span>Autofill and passwords</span>
+        </a>
+        <a class="nav-item" href="#languages-section">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 8 6 6"/><path d="m4 14 6-6 2-3"/><path d="M2 5h12"/><path d="M7 2h1"/><path d="m22 22-5-10-5 10"/><path d="M14 18h6"/></svg>
+          <span>Languages</span>
+        </a>
+        <a class="nav-item" href="#downloads-section">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11"/><path d="m7.5 11.5 4.5 4.5 4.5-4.5"/><path d="M5 19h14"/></svg>
+          <span>Downloads</span>
+        </a>
+        <a class="nav-item" href="#system-section">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>
+          <span>System</span>
+        </a>
+        <a class="nav-item" href="#reset-section">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>
+          <span>Reset settings</span>
         </a>
       </nav>
+      <div class="sidebar-footer">
+        <a class="nav-item nav-about" href="#about-section">
+          <svg class="sidebar-logo" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2L4 6v6c0 5.2 3.4 9.5 8 10 4.6-.5 8-4.8 8-10V6l-8-4z"/><path d="M9 9h6l-3 7-3-7z"/></svg>
+          <span class="nav-about-text">
+            <span>About TPT</span>
+            <span class="nav-version" id="sidebar-app-version">v 0.1.0</span>
+          </span>
+        </a>
+      </div>
     </aside>
 
-    <main class="main-col">
-      <div class="search-wrap">
-        <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>
-        </svg>
-        <input class="search-input" id="settings-search" type="search" placeholder="Search settings" aria-label="Search settings" />
-      </div>
-
-      <div class="incognito-note">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M3 11h18"/><path d="M5 11l2-6h10l2 6"/><circle cx="8.5" cy="16" r="2.5"/><circle cx="15.5" cy="16" r="2.5"/><path d="M11 16h2"/>
-        </svg>
-        <span>Incognito Session: persistent browser settings are disabled here; tracking prevention changes affect only this window.</span>
-      </div>
-
-      <section class="section-group" id="profiles-section">
-        <h2 class="section-label">Profiles &amp; Google Account</h2>
-        <div class="card">
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-name">Add browser profile</div>
-              <div class="setting-desc">Create an isolated profile with its own Google session, bookmarks, cookies, and settings.</div>
-            </div>
-            <div class="setting-actions">
-              <input class="policy-select" id="new-profile-name" type="text" placeholder="Profile name (e.g. Work)" style="min-width:165px;cursor:text;" />
-              <button class="btn" id="btn-create-profile" type="button">Add profile</button>
-            </div>
-          </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-name">Import &amp; export bookmarks</div>
-              <div class="setting-desc">Import from Chrome, Edge, Brave, or HTML backups, or export your bookmarks as HTML.</div>
-            </div>
-            <div class="setting-actions" style="gap:8px;">
-              <button class="btn" id="btn-import-bookmarks" type="button">Import bookmarks</button>
-              <button class="btn btn-subtle" id="btn-export-bookmarks" type="button">Export bookmarks</button>
-            </div>
-          </div>
-          <div class="ext-status" id="data-transfer-status"></div>
-          <div class="ext-list" id="profiles-list"></div>
+    <div class="workspace-col">
+      <header class="topbar">
+        <div class="search-wrap">
+          <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>
+          </svg>
+          <input class="search-input" id="settings-search" type="search" placeholder="Search settings" aria-label="Search settings" />
         </div>
-      </section>
+      </header>
 
-      <section class="section-group" id="appearance-section">
-        <h2 class="section-label">Appearance</h2>
-        <div class="card">
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-name">Browser theme</div>
-              <div class="setting-desc">Switch surface colors across the toolbar, tab strip, and internal pages.</div>
-            </div>
-            <div class="setting-actions">
-              <select class="policy-select" id="theme-select" aria-label="Browser theme">
-                <option value="default">Default Dark</option>
-                <option value="midnight">Midnight Black</option>
-                <option value="nord">Nord</option>
-                <option value="catppuccin">Catppuccin Mocha</option>
-                <option value="light">Light</option>
-              </select>
-            </div>
+      <div class="main-scroll" id="main-scroll">
+        <main class="main-col">
+          <div class="incognito-note">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M3 11h18"/><path d="M5 11l2-6h10l2 6"/><circle cx="8.5" cy="16" r="2.5"/><circle cx="15.5" cy="16" r="2.5"/><path d="M11 16h2"/>
+            </svg>
+            <span>Incognito Session: persistent browser settings are disabled here; tracking prevention changes affect only this window.</span>
           </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-name">Force dark mode on websites</div>
-              <div class="setting-desc">Automatically invert bright pages into dark mode across tabs.</div>
+
+          <section class="section-group" id="get-started-section">
+            <h2 class="section-label">Get started</h2>
+            <div class="card">
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-name">Add browser profile</div>
+                  <div class="setting-desc">Create an isolated profile with its own Google session, bookmarks, cookies, and settings.</div>
+                </div>
+                <div class="setting-actions">
+                  <input class="policy-select" id="new-profile-name" type="text" placeholder="Profile name (e.g. Work)" style="min-width:165px;cursor:text;" />
+                  <button class="btn" id="btn-create-profile" type="button">Add profile</button>
+                </div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-name">Import from another browser</div>
+                  <div class="setting-desc">Import bookmarks and settings directly from Chrome, Edge, Brave, Cốc Cốc, Vivaldi, or Opera.</div>
+                </div>
+                <div class="setting-actions" style="flex-wrap:wrap;gap:8px;justify-content:flex-end;">
+                  <select class="policy-select" id="browser-import-select" aria-label="Source browser profile"></select>
+                  <label class="switch">
+                    <input type="checkbox" role="switch" id="browser-import-bookmarks" checked aria-label="Import bookmarks" />
+                    <span class="switch-track"></span>
+                    <span class="switch-label-text">Bookmarks</span>
+                  </label>
+                  <label class="switch">
+                    <input type="checkbox" role="switch" id="browser-import-settings" checked aria-label="Import settings" />
+                    <span class="switch-track"></span>
+                    <span class="switch-label-text">Settings</span>
+                  </label>
+                  <button class="btn btn-primary" id="btn-import-from-browser" type="button">Import</button>
+                </div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-name">Import &amp; export bookmarks</div>
+                  <div class="setting-desc">Import from Chrome, Edge, Brave, or HTML backups, or export your bookmarks as HTML.</div>
+                </div>
+                <div class="setting-actions" style="gap:8px;">
+                  <button class="btn" id="btn-import-bookmarks" type="button">Import bookmarks</button>
+                  <button class="btn btn-subtle" id="btn-export-bookmarks" type="button">Export bookmarks</button>
+                </div>
+              </div>
+              <div class="ext-status" id="data-transfer-status"></div>
+              <div class="ext-list" id="profiles-list"></div>
             </div>
-            <div class="setting-actions">
-              <label class="switch">
-                <input type="checkbox" role="switch" id="force-dark-toggle" aria-label="Force dark mode on websites" />
-                <span class="switch-track"></span>
-              </label>
-            </div>
-          </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-name">Accent theme</div>
-              <div class="setting-desc">Applies across the toolbar, active indicators, and internal browser pages.</div>
-            </div>
-            <div class="setting-actions">
-              <div class="swatch-group" id="accent-swatches" role="group" aria-label="Accent color">
-                <button class="swatch-btn" type="button" data-accent="sky" style="--swatch-top:#193549;--swatch-left:#38bdf8;--swatch-right:#253344" aria-label="Sky accent" aria-pressed="true" title="Sky"></button>
-                <button class="swatch-btn" type="button" data-accent="indigo" style="--swatch-top:#26264d;--swatch-left:#818cf8;--swatch-right:#2d2d42" aria-label="Indigo accent" aria-pressed="false" title="Indigo"></button>
-                <button class="swatch-btn" type="button" data-accent="emerald" style="--swatch-top:#163832;--swatch-left:#34d399;--swatch-right:#23332f" aria-label="Emerald accent" aria-pressed="false" title="Emerald"></button>
-                <button class="swatch-btn" type="button" data-accent="rose" style="--swatch-top:#44202b;--swatch-left:#fb7185;--swatch-right:#36272e" aria-label="Rose accent" aria-pressed="false" title="Rose"></button>
-                <button class="swatch-btn" type="button" data-accent="amber" style="--swatch-top:#423117;--swatch-left:#fbbf24;--swatch-right:#332d22" aria-label="Amber accent" aria-pressed="false" title="Amber"></button>
-                <button class="swatch-btn" type="button" data-accent="slate" style="--swatch-top:#292c34;--swatch-left:#cbd5e1;--swatch-right:#22242a" aria-label="Slate accent" aria-pressed="false" title="Slate"></button>
+            <h2 class="section-label" style="margin-top:22px;">On startup</h2>
+            <div class="card">
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-name">Default browser</div>
+                  <div class="setting-desc">Open web links in TPT automatically across Windows.</div>
+                </div>
+                <div class="setting-actions">
+                  <span class="badge-status" id="default-browser-status">Not default browser</span>
+                  <button class="btn" id="btn-set-default-browser" type="button">Set as Default</button>
+                </div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-name">Restore previous session on startup</div>
+                  <div class="setting-desc">Reopen your previous tabs when launching TPT instead of starting fresh.</div>
+                </div>
+                <div class="setting-actions">
+                  <label class="switch">
+                    <input type="checkbox" role="switch" id="restore-session-toggle" aria-label="Restore previous session on startup" />
+                    <span class="switch-track"></span>
+                  </label>
+                </div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-name">Homepage &amp; New Tab URL</div>
+                  <div class="setting-desc">Custom page opened by new tabs and fresh launches (leave blank for built-in New Tab).</div>
+                </div>
+                <div class="setting-actions" style="gap:6px;">
+                  <input class="input" id="homepage-url-input" type="url" placeholder="velo://newtab or https://..." style="width:220px;" aria-label="Homepage URL" />
+                  <button class="btn btn-primary" id="btn-homepage-save" type="button">Save</button>
+                  <button class="btn btn-subtle" id="btn-homepage-clear" type="button">Default</button>
+                </div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-name">Show recent tabs on New Tab</div>
+                  <div class="setting-desc">Display recently closed and visited pages below the search bar on the built-in New Tab page.</div>
+                </div>
+                <div class="setting-actions">
+                  <label class="switch">
+                    <input type="checkbox" role="switch" id="show-newtab-recent-tabs-toggle" aria-label="Show recent tabs on New Tab" />
+                    <span class="switch-track"></span>
+                  </label>
+                </div>
               </div>
             </div>
-          </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-name">Address bar layout</div>
-              <div class="setting-desc">Use a full-width Classic bar or a Helium-style Centered address bar.</div>
-            </div>
-            <div class="setting-actions">
-              <select class="policy-select" id="toolbar-layout-select" aria-label="Address bar layout">
-                <option value="classic">Classic</option>
-                <option value="centered">Centered</option>
-              </select>
-            </div>
-          </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-name">Compact tabs</div>
-              <div class="setting-desc">Fit more tabs on screen with narrower tab widths and tighter padding.</div>
-            </div>
-            <div class="setting-actions">
-              <label class="switch">
-                <input type="checkbox" role="switch" id="compact-tabs-toggle" aria-label="Compact tabs" />
-                <span class="switch-track"></span>
-              </label>
-            </div>
-          </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-name">Minimal URL in address bar</div>
-              <div class="setting-desc">Show only the site domain when the address bar is not focused.</div>
-            </div>
-            <div class="setting-actions">
-              <label class="switch">
-                <input type="checkbox" role="switch" id="minimal-url-toggle" aria-label="Minimal URL in address bar" />
-                <span class="switch-track"></span>
-              </label>
-            </div>
-          </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-name">Bookmarks bar</div>
-              <div class="setting-desc">Choose when the bookmarks bar is visible below the address bar.</div>
-            </div>
-            <div class="setting-actions">
-              <select class="policy-select" id="bookmark-bar-select" aria-label="Bookmarks bar visibility">
-                <option value="always">Always show</option>
-                <option value="only_on_new_tabs">Only on New Tabs</option>
-                <option value="never">Never show</option>
-              </select>
-            </div>
-          </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-name">Tab hover preview card</div>
-              <div class="setting-desc">Show a preview thumbnail and memory usage when hovering over a tab.</div>
-            </div>
-            <div class="setting-actions">
-              <label class="switch">
-                <input type="checkbox" role="switch" id="tab-hover-preview-toggle" aria-label="Tab hover preview card" />
-                <span class="switch-track"></span>
-              </label>
-            </div>
-          </div>
-        </div>
-      </section>
+          </section>
 
-      <section class="section-group" id="search-section">
-        <h2 class="section-label">Search &amp; Startup</h2>
-        <div class="card">
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-name">Default search engine</div>
-              <div class="setting-desc">Used by the address bar, omnibox suggestions, and New Tab search box.</div>
+          <section class="section-group" id="appearance-section">
+            <h2 class="section-label">Appearance</h2>
+            <div class="card">
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-name">Browser theme</div>
+                  <div class="setting-desc">Switch surface colors across the toolbar, tab strip, and internal pages.</div>
+                </div>
+                <div class="setting-actions">
+                  <select class="policy-select" id="theme-select" aria-label="Browser theme">
+                    <option value="default">Default Dark</option>
+                    <option value="midnight">Midnight Black</option>
+                    <option value="nord">Nord</option>
+                    <option value="catppuccin">Catppuccin Mocha</option>
+                    <option value="light">Light</option>
+                  </select>
+                </div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-name">Force dark mode on websites</div>
+                  <div class="setting-desc">Automatically invert bright pages into dark mode across tabs.</div>
+                </div>
+                <div class="setting-actions">
+                  <label class="switch">
+                    <input type="checkbox" role="switch" id="force-dark-toggle" aria-label="Force dark mode on websites" />
+                    <span class="switch-track"></span>
+                  </label>
+                </div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-name">Accent theme</div>
+                  <div class="setting-desc">Applies across the toolbar, active indicators, and internal browser pages.</div>
+                </div>
+                <div class="setting-actions">
+                  <div class="swatch-group" id="accent-swatches" role="group" aria-label="Accent color">
+                    <button class="swatch-btn" type="button" data-accent="sky" style="--swatch-top:#193549;--swatch-left:#38bdf8;--swatch-right:#253344" aria-label="Sky accent" aria-pressed="false" title="Sky"></button>
+                    <button class="swatch-btn" type="button" data-accent="cobalt" style="--swatch-top:#182c4d;--swatch-left:#60a5fa;--swatch-right:#223047" aria-label="Cobalt accent" aria-pressed="false" title="Cobalt"></button>
+                    <button class="swatch-btn" type="button" data-accent="indigo" style="--swatch-top:#26264d;--swatch-left:#818cf8;--swatch-right:#2d2d42" aria-label="Indigo accent" aria-pressed="false" title="Indigo"></button>
+                    <button class="swatch-btn" type="button" data-accent="violet" style="--swatch-top:#30214a;--swatch-left:#a78bfa;--swatch-right:#332945" aria-label="Violet accent" aria-pressed="false" title="Violet"></button>
+                    <button class="swatch-btn" type="button" data-accent="teal" style="--swatch-top:#133838;--swatch-left:#2dd4bf;--swatch-right:#1e3636" aria-label="Teal accent" aria-pressed="false" title="Teal"></button>
+                    <button class="swatch-btn" type="button" data-accent="emerald" style="--swatch-top:#163832;--swatch-left:#34d399;--swatch-right:#23332f" aria-label="Emerald accent" aria-pressed="false" title="Emerald"></button>
+                    <button class="swatch-btn" type="button" data-accent="rose" style="--swatch-top:#44202b;--swatch-left:#fb7185;--swatch-right:#36272e" aria-label="Rose accent" aria-pressed="false" title="Rose"></button>
+                    <button class="swatch-btn" type="button" data-accent="coral" style="--swatch-top:#472717;--swatch-left:#fb923c;--swatch-right:#382921" aria-label="Coral accent" aria-pressed="false" title="Coral"></button>
+                    <button class="swatch-btn" type="button" data-accent="amber" style="--swatch-top:#423117;--swatch-left:#fbbf24;--swatch-right:#332d22" aria-label="Amber accent" aria-pressed="false" title="Amber"></button>
+                    <button class="swatch-btn" type="button" data-accent="slate" style="--swatch-top:#262626;--swatch-left:#e6e6e6;--swatch-right:#1f1f1f" aria-label="Slate accent" aria-pressed="true" title="Slate"></button>
+                    <button class="swatch-btn swatch-custom" type="button" id="accent-custom-btn" aria-label="Custom accent color" aria-pressed="false" title="Custom color">+</button>
+                    <input class="swatch-color-input" type="color" id="accent-custom-input" value="#38bdf8" aria-label="Pick custom accent color" tabindex="-1" />
+                  </div>
+                </div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-name">Address bar layout</div>
+                  <div class="setting-desc">Use a full-width Classic bar or a Helium-style Centered address bar.</div>
+                </div>
+                <div class="setting-actions">
+                  <select class="policy-select" id="toolbar-layout-select" aria-label="Address bar layout">
+                    <option value="classic">Classic</option>
+                    <option value="centered">Centered</option>
+                  </select>
+                </div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-name">Compact tabs</div>
+                  <div class="setting-desc">Fit more tabs on screen with narrower tab widths and tighter padding.</div>
+                </div>
+                <div class="setting-actions">
+                  <label class="switch">
+                    <input type="checkbox" role="switch" id="compact-tabs-toggle" aria-label="Compact tabs" />
+                    <span class="switch-track"></span>
+                  </label>
+                </div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-name">Collapse tabs when many are open</div>
+                  <div class="setting-desc">Shrink tabs to fit the tab bar. Turn off to keep tabs full width and scroll horizontally.</div>
+                </div>
+                <div class="setting-actions">
+                  <label class="switch">
+                    <input type="checkbox" role="switch" id="collapse-tabs-toggle" aria-label="Collapse tabs when many are open" />
+                    <span class="switch-track"></span>
+                  </label>
+                </div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-name">Vertical tabs</div>
+                  <div class="setting-desc">Move the tab strip into a collapsible left sidebar.</div>
+                </div>
+                <div class="setting-actions">
+                  <label class="switch">
+                    <input type="checkbox" role="switch" id="vertical-tabs-toggle" aria-label="Vertical tabs" />
+                    <span class="switch-track"></span>
+                  </label>
+                </div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-name">Minimal URL in address bar</div>
+                  <div class="setting-desc">Show only the site domain when the address bar is not focused.</div>
+                </div>
+                <div class="setting-actions">
+                  <label class="switch">
+                    <input type="checkbox" role="switch" id="minimal-url-toggle" aria-label="Minimal URL in address bar" />
+                    <span class="switch-track"></span>
+                  </label>
+                </div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-name">Bookmarks bar</div>
+                  <div class="setting-desc">Choose when the bookmarks bar is visible below the address bar.</div>
+                </div>
+                <div class="setting-actions">
+                  <select class="policy-select" id="bookmark-bar-select" aria-label="Bookmarks bar visibility">
+                    <option value="always">Always show</option>
+                    <option value="only_on_new_tabs">Only on New Tabs</option>
+                    <option value="never">Never show</option>
+                  </select>
+                </div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-name">Tab hover preview card</div>
+                  <div class="setting-desc">Show a preview thumbnail and memory usage when hovering over a tab.</div>
+                </div>
+                <div class="setting-actions">
+                  <label class="switch">
+                    <input type="checkbox" role="switch" id="tab-hover-preview-toggle" aria-label="Tab hover preview card" />
+                    <span class="switch-track"></span>
+                  </label>
+                </div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-name">Default page zoom</div>
+                  <div class="setting-desc">Baseline zoom applied to newly opened pages when no per-tab zoom is set.</div>
+                </div>
+                <div class="setting-actions">
+                  <select class="policy-select" id="default-zoom-select" aria-label="Default page zoom">
+                    <option value="75">75%</option>
+                    <option value="80">80%</option>
+                    <option value="90">90%</option>
+                    <option value="100">100% (Default)</option>
+                    <option value="110">110%</option>
+                    <option value="125">125%</option>
+                    <option value="150">150%</option>
+                  </select>
+                </div>
+              </div>
             </div>
-            <div class="setting-actions">
-              <select class="policy-select" id="search-engine-select" aria-label="Default search engine">
-                <option value="google">Google</option>
-                <option value="duck_duck_go">DuckDuckGo</option>
-                <option value="brave">Brave Search</option>
-                <option value="startpage">Startpage</option>
-                <option value="kagi">Kagi</option>
-                <option value="bing">Bing</option>
-              </select>
-            </div>
-          </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-name">Restore previous session on startup</div>
-              <div class="setting-desc">Reopen your previous tabs when launching TPT instead of starting fresh.</div>
-            </div>
-            <div class="setting-actions">
-              <label class="switch">
-                <input type="checkbox" role="switch" id="restore-session-toggle" aria-label="Restore previous session on startup" />
-                <span class="switch-track"></span>
-              </label>
-            </div>
-          </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-name">Homepage &amp; New Tab URL</div>
-              <div class="setting-desc">Custom page opened by new tabs and fresh launches (leave blank for built-in New Tab).</div>
-            </div>
-            <div class="setting-actions" style="gap:6px;">
-              <input class="input" id="homepage-url-input" type="url" placeholder="velo://newtab or https://..." style="width:220px;" aria-label="Homepage URL" />
-              <button class="btn btn-primary" id="btn-homepage-save" type="button">Save</button>
-              <button class="btn btn-subtle" id="btn-homepage-clear" type="button">Default</button>
-            </div>
-          </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-name">Show recent tabs on New Tab</div>
-              <div class="setting-desc">Display recently closed and visited pages below the search bar on the built-in New Tab page.</div>
-            </div>
-            <div class="setting-actions">
-              <label class="switch">
-                <input type="checkbox" role="switch" id="show-newtab-recent-tabs-toggle" aria-label="Show recent tabs on New Tab" />
-                <span class="switch-track"></span>
-              </label>
-            </div>
-          </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-name">Default page zoom</div>
-              <div class="setting-desc">Baseline zoom applied to newly opened pages when no per-tab zoom is set.</div>
-            </div>
-            <div class="setting-actions">
-              <select class="policy-select" id="default-zoom-select" aria-label="Default page zoom">
-                <option value="75">75%</option>
-                <option value="80">80%</option>
-                <option value="90">90%</option>
-                <option value="100">100% (Default)</option>
-                <option value="110">110%</option>
-                <option value="125">125%</option>
-                <option value="150">150%</option>
-              </select>
-            </div>
-          </div>
-        </div>
-      </section>
+          </section>
 
-      <section class="section-group" id="tabs-section">
-        <h2 class="section-label">Performance &amp; Tabs</h2>
-        <div class="card">
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-name">Auto-hibernate idle tabs</div>
-              <div class="setting-desc">Put inactive background tabs to sleep after a period of inactivity to save RAM.</div>
+          <section class="section-group" id="shields-section">
+            <h2 class="section-label">Shields</h2>
+            <div class="card">
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-name">Tracking prevention</div>
+                  <div class="setting-desc">Controls strictness of tracker and third-party ad request blocking.</div>
+                </div>
+                <div class="setting-actions">
+                  <select class="policy-select" id="tracking-prevention-select" aria-label="Tracking prevention level">
+                    <option value="off">Off</option>
+                    <option value="basic">Basic</option>
+                    <option value="balanced">Balanced</option>
+                    <option value="strict">Strict</option>
+                  </select>
+                </div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-name">Fingerprint protection</div>
+                  <div class="setting-desc">Native CDP hardware/timezone/locale overrides plus stealth canvas, WebGL &amp; audio farbling (applies to new &amp; reloaded tabs).</div>
+                </div>
+                <div class="setting-actions">
+                  <select class="policy-select" id="fingerprint-protection-select" aria-label="Fingerprint protection mode">
+                    <option value="off">Off</option>
+                    <option value="scramble">Scramble (Recommended)</option>
+                    <option value="resist">Resist (Uniform RFP)</option>
+                  </select>
+                </div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-name">Adblock filter lists</div>
+                  <div class="setting-desc">EasyList, EasyPrivacy, uBlock, AdGuard, Peter Lowe, ABPVN, and hostsVN (auto-updates daily).</div>
+                </div>
+                <div class="setting-actions">
+                  <span class="badge-status" id="filter-lists-status">Built-in fallback</span>
+                  <button class="btn btn-subtle" id="btn-refresh-filters" type="button">Update now</button>
+                </div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-name">Strip URL tracking parameters</div>
+                  <div class="setting-desc">Automatically removes UTM, click IDs, and referral tracking tokens from URLs.</div>
+                </div>
+                <div class="setting-actions">
+                  <label class="switch">
+                    <input type="checkbox" role="switch" id="strip-tracking-params-toggle" aria-label="Strip URL tracking parameters" />
+                    <span class="switch-track"></span>
+                  </label>
+                </div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-name">YouTube Nonstop</div>
+                  <div class="setting-desc">Keep YouTube videos playing without idle confirmation popups pausing playback.</div>
+                </div>
+                <div class="setting-actions">
+                  <label class="switch">
+                    <input type="checkbox" role="switch" id="yt-nonstop-toggle" aria-label="YouTube Nonstop" />
+                    <span class="switch-track"></span>
+                  </label>
+                </div>
+              </div>
             </div>
-            <div class="setting-actions">
-              <select class="policy-select" id="idle-hibernate-select" aria-label="Auto-hibernate idle tabs timeout">
-                <option value="0">Never</option>
-                <option value="5">After 5 minutes</option>
-                <option value="15">After 15 minutes</option>
-                <option value="30">After 30 minutes</option>
-                <option value="60">After 60 minutes</option>
-              </select>
-              <button class="btn btn-subtle" id="btn-sleep-background" type="button">Hibernate now</button>
-            </div>
-          </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-name">Vertical tabs</div>
-              <div class="setting-desc">Move the tab strip into a collapsible left sidebar.</div>
-            </div>
-            <div class="setting-actions">
-              <label class="switch">
-                <input type="checkbox" role="switch" id="vertical-tabs-toggle" aria-label="Vertical tabs" />
-                <span class="switch-track"></span>
-              </label>
-            </div>
-          </div>
-        </div>
-      </section>
+          </section>
 
-      <section class="section-group" id="passwords-section">
-        <h2 class="section-label">Passwords</h2>
-        <div class="card">
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-name">Offer to save passwords</div>
-              <div class="setting-desc">Prompt to save or update login credentials in the encrypted Windows DPAPI vault.</div>
+          <section class="section-group" id="privacy-section">
+            <h2 class="section-label">Privacy and security</h2>
+            <div class="card">
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-name">HTTPS-Only Mode</div>
+                  <div class="setting-desc">Automatically upgrade public http:// links to https:// before connecting.</div>
+                </div>
+                <div class="setting-actions">
+                  <label class="switch">
+                    <input type="checkbox" role="switch" id="https-only-toggle" aria-label="HTTPS-Only Mode" />
+                    <span class="switch-track"></span>
+                  </label>
+                </div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-name">Block local network port scans</div>
+                  <div class="setting-desc">Block public websites from probing localhost or private LAN addresses.</div>
+                </div>
+                <div class="setting-actions">
+                  <label class="switch">
+                    <input type="checkbox" role="switch" id="block-local-net-toggle" aria-label="Block local network port scans" />
+                    <span class="switch-track"></span>
+                  </label>
+                </div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-name">Clear cookies on exit</div>
+                  <div class="setting-desc">Automatically remove stored site cookies when closing the browser.</div>
+                </div>
+                <div class="setting-actions">
+                  <label class="switch">
+                    <input type="checkbox" role="switch" id="clear-cookies-on-exit" aria-label="Clear cookies on exit" />
+                    <span class="switch-track"></span>
+                  </label>
+                </div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-name">History retention</div>
+                  <div class="setting-desc">Automatically prune older browsing history entries on schedule or exit.</div>
+                </div>
+                <div class="setting-actions">
+                  <select class="policy-select" id="history-autodelete" title="Auto-delete browsing history" aria-label="History retention auto-delete policy">
+                    <option value="never">Keep forever</option>
+                    <option value="on_exit">Clear on exit</option>
+                    <option value="after24_hours">After 24 hours</option>
+                    <option value="after7_days">After 7 days</option>
+                    <option value="after30_days">After 30 days</option>
+                  </select>
+                </div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-name">Block pop-up windows</div>
+                  <div class="setting-desc">Deny unrequested pop-up windows opened by websites.</div>
+                </div>
+                <div class="setting-actions">
+                  <label class="switch">
+                    <input type="checkbox" role="switch" id="toggle-block-popups" aria-label="Block pop-up windows" />
+                    <span class="switch-track"></span>
+                  </label>
+                </div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-name">Send &ldquo;Do Not Track&rdquo; (DNT) request</div>
+                  <div class="setting-desc">Off by default (Global Privacy Control <code>Sec-GPC: 1</code> is always sent; enabling DNT adds a minor fingerprint bit).</div>
+                </div>
+                <div class="setting-actions">
+                  <label class="switch">
+                    <input type="checkbox" role="switch" id="toggle-send-dnt" aria-label="Send Do Not Track request" />
+                    <span class="switch-track"></span>
+                  </label>
+                </div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-name">Browsing data, cookies &amp; site permissions</div>
+                  <div class="setting-desc">Inspect domain cookies and per-origin permissions, or clear cache and cookies now.</div>
+                </div>
+                <div class="setting-actions">
+                  <button class="btn" id="btn-open-hist-cookies" type="button">Cookies</button>
+                  <button class="btn" id="btn-open-hist-perms" type="button">Permissions</button>
+                  <button class="btn btn-subtle" id="btn-open-hist-main" type="button">History</button>
+                  <button class="btn btn-danger" id="btn-clear-browsing-data" type="button">Clear Cache &amp; Cookies</button>
+                </div>
+              </div>
             </div>
-            <div class="setting-actions">
-              <label class="switch">
-                <input type="checkbox" role="switch" id="toggle-offer-save-passwords" aria-label="Offer to save passwords" />
-                <span class="switch-track"></span>
-              </label>
+            <div class="card" id="site-permissions-card" style="margin-top:12px;">
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-name">Default site permissions</div>
+                  <div class="setting-desc">Control what sites can ask for or access by default (Camera, Mic, Location, Notifications, Clipboard, etc.).</div>
+                </div>
+              </div>
+              <div id="settings-default-perms-list"></div>
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-name">Saved site permission overrides</div>
+                  <div class="setting-desc">Origins you have explicitly allowed or blocked.</div>
+                </div>
+                <div class="setting-actions">
+                  <button class="btn btn-subtle" id="btn-clear-all-site-perms" type="button">Reset all overrides</button>
+                </div>
+              </div>
+              <div id="settings-site-perms-list"></div>
             </div>
-          </div>
-          <div class="setting-row" style="gap:8px; flex-wrap:wrap;">
-            <input class="input" id="pw-search-input" type="search" placeholder="Search saved passwords by origin or username..." style="flex:1; min-width:200px;" />
-            <button class="btn" id="btn-import-passwords" type="button">Import CSV</button>
-            <button class="btn btn-subtle" id="btn-export-passwords" type="button">Export CSV</button>
-          </div>
-          <div class="setting-row" style="gap:8px; flex-wrap:wrap;">
-            <input class="input" id="pw-add-origin" type="text" placeholder="https://example.com" style="flex:1; min-width:160px;" />
-            <input class="input" id="pw-add-user" type="text" placeholder="Username" style="flex:1; min-width:130px;" />
-            <input class="input" id="pw-add-pass" type="password" placeholder="Password" style="flex:1; min-width:130px;" />
-            <button class="btn btn-primary" id="btn-pw-save" type="button">Save</button>
-          </div>
-          <div class="ext-status" id="pw-transfer-status"></div>
-          <div id="pw-list"></div>
-        </div>
-      </section>
+          </section>
 
-      <section class="section-group" id="privacy-section">
-        <h2 class="section-label">Privacy &amp; Security</h2>
-        <div class="card">
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-name">Tracking prevention</div>
-              <div class="setting-desc">Controls strictness of tracker and third-party ad request blocking.</div>
+          <section class="section-group" id="vpn-section">
+            <h2 class="section-label">Built-in VPN</h2>
+            <div class="card">
+              <div class="incognito-note" id="vpn-incognito-note" style="margin:12px 16px 0;">
+                <span>Incognito Session: persistent VPN settings and server catalog edits are locked and will not be saved to disk.</span>
+              </div>
+              <div class="setting-row vpn-hero-row">
+                <div class="setting-info">
+                  <div class="setting-name">VPN Protection <span class="badge-status" id="vpn-status-badge">Disconnected</span></div>
+                  <div class="setting-desc" id="vpn-telemetry-desc">Tunnels browser traffic with remote DNS, WebRTC UDP blocking, and Kill Switch through your SOCKS5/HTTP/HTTPS endpoint or Direct DoH fallback. Note: discovered public nodes are third-party community proxies — use your own trusted server for sensitive traffic.</div>
+                </div>
+                <div class="setting-actions">
+                  <button class="btn" id="btn-vpn-quick-connect" type="button">Quick Connect</button>
+                  <button class="btn btn-subtle" id="btn-vpn-test" type="button">Test Latency</button>
+                  <button class="btn btn-subtle" id="btn-vpn-ipleak" type="button">Check IP Leak</button>
+                  <label class="switch">
+                    <input type="checkbox" role="switch" id="vpn-enabled-toggle" aria-label="Enable Built-in VPN" />
+                    <span class="switch-track"></span>
+                  </label>
+                </div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-name">Strict Kill Switch</div>
+                  <div class="setting-desc">Block non-bypassed traffic instead of falling back to direct connections when the VPN endpoint is unreachable.</div>
+                </div>
+                <div class="setting-actions">
+                  <label class="switch">
+                    <input type="checkbox" role="switch" id="vpn-kill-switch-toggle" aria-label="Strict Kill Switch" />
+                    <span class="switch-track"></span>
+                  </label>
+                </div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-name">Sync timezone with VPN region</div>
+                  <div class="setting-desc">Match website JavaScript timezone to your connected VPN country.</div>
+                </div>
+                <div class="setting-actions">
+                  <label class="switch">
+                    <input type="checkbox" role="switch" id="vpn-sync-tz-toggle" aria-label="Sync timezone with VPN region" />
+                    <span class="switch-track"></span>
+                  </label>
+                </div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-name">NetShield Protection</div>
+                  <div class="setting-desc" id="vpn-netshield-counters">Block ads, trackers, and malware inside the VPN proxy. Ads: 0 · Trackers: 0 · Malware: 0</div>
+                </div>
+                <div class="setting-actions">
+                  <select class="policy-select" id="vpn-netshield-select" aria-label="NetShield Protection">
+                    <option value="ads_trackers_malware">Ads, Trackers &amp; Malware</option>
+                    <option value="malware_only">Malware Only</option>
+                    <option value="off">Off</option>
+                  </select>
+                </div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-name">Secure Core (Multi-Hop)</div>
+                  <div class="setting-desc">Chain traffic through an entry relay before exiting through your selected server.</div>
+                </div>
+                <div class="setting-actions">
+                  <label class="switch">
+                    <input type="checkbox" role="switch" id="vpn-multihop-toggle" aria-label="Secure Core Multi-Hop" />
+                    <span class="switch-track"></span>
+                  </label>
+                  <select class="policy-select" id="vpn-entry-server-select" aria-label="Secure Core entry server">
+                    <option value="">Auto (Best Entry)</option>
+                  </select>
+                </div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-name">Tunnel Protocol &amp; Port Override</div>
+                  <div class="setting-desc">Select the active transport protocol or override the server port (1–65535).</div>
+                </div>
+                <div class="setting-actions">
+                  <select class="policy-select" id="vpn-protocol-select" aria-label="VPN Protocol">
+                    <option value="auto">Auto</option>
+                    <option value="socks5">SOCKS5</option>
+                    <option value="http">HTTP</option>
+                    <option value="https">HTTPS</option>
+                    <option value="direct_doh">Direct DoH</option>
+                  </select>
+                  <input class="policy-select compact" id="vpn-port-override-input" type="number" min="1" max="65535" placeholder="Auto port" aria-label="Port override" style="width:92px;" />
+                  <button class="btn btn-subtle" id="btn-vpn-apply-port" type="button">Apply</button>
+                  <div class="form-error" id="vpn-port-error" role="alert"></div>
+                </div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-name">ExitLag Route Optimizer</div>
+                  <div class="setting-desc" id="vpn-route-telemetry">Route: Auto · Ping: — · Direct: — · Jitter: — · Saved: — · Probed: 0</div>
+                </div>
+                <div class="setting-actions">
+                  <button class="btn" id="btn-vpn-optimize" type="button">Optimize Route</button>
+                  <label class="switch">
+                    <input type="checkbox" role="switch" id="vpn-auto-optimize-toggle" aria-label="Auto-optimize route" />
+                    <span class="switch-track"></span>
+                    <span class="switch-label-text">Auto</span>
+                  </label>
+                </div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-name">Encrypted DNS (DoH)</div>
+                  <div class="setting-desc">Runtime RFC 8484 DNS-over-HTTPS resolver enforced by the built-in VPN proxy (applies immediately without relaunch).</div>
+                </div>
+                <div class="setting-actions">
+                  <select class="policy-select" id="vpn-doh-select" aria-label="DNS-over-HTTPS provider">
+                    <option value="cloudflare">Cloudflare (1.1.1.1)</option>
+                    <option value="quad9">Quad9 (9.9.9.9)</option>
+                    <option value="google">Google (8.8.8.8)</option>
+                    <option value="mullvad">Mullvad DNS</option>
+                    <option value="adguard">AdGuard DNS</option>
+                    <option value="system">System DNS</option>
+                    <option value="custom">Custom URL</option>
+                  </select>
+                  <input class="policy-select compact" id="vpn-doh-custom-url" type="url" placeholder="https://dns.example/dns-query" aria-label="Custom DoH URL" style="width:200px;display:none;" />
+                  <button class="btn" id="btn-vpn-save-doh" type="button" style="display:none;">Save</button>
+                  <div class="form-error" id="vpn-doh-error" role="alert"></div>
+                </div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-name">Split Tunneling (Bypass Domains)</div>
+                  <div class="setting-desc">Comma-separated hosts, wildcards, or CIDRs routed directly without the VPN (e.g. localhost, 127.0.0.1, *.local).</div>
+                </div>
+                <div class="setting-actions">
+                  <input class="policy-select compact" id="vpn-bypass-input" type="text" placeholder="localhost, 127.0.0.1, *.local" style="width:220px;" />
+                  <button class="btn" id="btn-vpn-save-bypass" type="button">Save</button>
+                </div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-name">Add VPN / Proxy Endpoint</div>
+                  <div class="setting-desc">Connect to ProtonVPN, Mullvad, WireGuard, or SSH SOCKS5/HTTP/HTTPS tunnels.</div>
+                </div>
+                <div class="setting-actions" style="flex-wrap:wrap;gap:6px;justify-content:flex-end;">
+                  <input class="policy-select compact" id="vpn-srv-name" type="text" placeholder="Name (e.g. Proton CH)" style="width:130px;" />
+                  <input class="policy-select compact" id="vpn-srv-country" type="text" placeholder="CH" maxlength="6" style="width:52px;" />
+                  <select class="policy-select compact" id="vpn-srv-proto" aria-label="Proxy protocol" style="width:92px;">
+                    <option value="socks5">SOCKS5</option>
+                    <option value="http">HTTP</option>
+                    <option value="https">HTTPS</option>
+                    <option value="auto">Auto</option>
+                  </select>
+                  <input class="policy-select compact" id="vpn-srv-host" type="text" placeholder="127.0.0.1" style="width:120px;" />
+                  <input class="policy-select compact" id="vpn-srv-port" type="number" min="1" max="65535" placeholder="1080" style="width:78px;" />
+                  <input class="policy-select compact" id="vpn-srv-user" type="text" placeholder="User (opt)" style="width:92px;" />
+                  <input class="policy-select compact" id="vpn-srv-pass" type="password" placeholder="Pass (opt)" style="width:92px;" />
+                  <button class="btn btn-primary" id="btn-vpn-add-server" type="button">Add</button>
+                  <div class="form-error" id="vpn-srv-error" role="alert"></div>
+                </div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-name">Server Discovery &amp; Import</div>
+                  <div class="setting-desc">Scan local VPN daemons (Proton, WARP, Tor, Clash, V2Ray) or import proxy URIs / JSON.</div>
+                </div>
+                <div class="setting-actions" style="flex-wrap:wrap;gap:6px;justify-content:flex-end;">
+                  <button class="btn btn-subtle" id="btn-vpn-discover" type="button">Discover Local VPNs</button>
+                  <button class="btn" id="btn-vpn-sync-regions" type="button">Sync Multi-Region</button>
+                  <input class="policy-select compact" id="vpn-import-input" type="text" placeholder="socks5://host:port or JSON..." aria-label="Import VPN servers" style="width:190px;" />
+                  <button class="btn" id="btn-vpn-import" type="button">Import</button>
+                  <div class="form-error" id="vpn-import-error" role="alert"></div>
+                </div>
+              </div>
+              <div class="ext-list" id="vpn-servers-list"></div>
             </div>
-            <div class="setting-actions">
-              <select class="policy-select" id="tracking-prevention-select" aria-label="Tracking prevention level">
-                <option value="off">Off</option>
-                <option value="basic">Basic</option>
-                <option value="balanced">Balanced</option>
-                <option value="strict">Strict</option>
-              </select>
-            </div>
-          </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-name">Fingerprint protection</div>
-              <div class="setting-desc">Native CDP hardware/timezone/locale overrides plus stealth canvas, WebGL &amp; audio farbling (applies to new &amp; reloaded tabs).</div>
-            </div>
-            <div class="setting-actions">
-              <select class="policy-select" id="fingerprint-protection-select" aria-label="Fingerprint protection mode">
-                <option value="off">Off</option>
-                <option value="scramble">Scramble (Recommended)</option>
-                <option value="resist">Resist (Uniform RFP)</option>
-              </select>
-            </div>
-          </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-name">Adblock filter lists</div>
-              <div class="setting-desc">EasyList, EasyPrivacy, uBlock filters, and ABPVN (auto-updates daily).</div>
-            </div>
-            <div class="setting-actions">
-              <span class="badge-status" id="filter-lists-status">Built-in fallback</span>
-              <button class="btn btn-subtle" id="btn-refresh-filters" type="button">Update now</button>
-            </div>
-          </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-name">Strip URL tracking parameters</div>
-              <div class="setting-desc">Automatically removes UTM, click IDs, and referral tracking tokens from URLs.</div>
-            </div>
-            <div class="setting-actions">
-              <label class="switch">
-                <input type="checkbox" role="switch" id="strip-tracking-params-toggle" aria-label="Strip URL tracking parameters" />
-                <span class="switch-track"></span>
-              </label>
-            </div>
-          </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-name">HTTPS-Only Mode</div>
-              <div class="setting-desc">Automatically upgrade public http:// links to https:// before connecting.</div>
-            </div>
-            <div class="setting-actions">
-              <label class="switch">
-                <input type="checkbox" role="switch" id="https-only-toggle" aria-label="HTTPS-Only Mode" />
-                <span class="switch-track"></span>
-              </label>
-            </div>
-          </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-name">Block local network port scans</div>
-              <div class="setting-desc">Block public websites from probing localhost or private LAN addresses.</div>
-            </div>
-            <div class="setting-actions">
-              <label class="switch">
-                <input type="checkbox" role="switch" id="block-local-net-toggle" aria-label="Block local network port scans" />
-                <span class="switch-track"></span>
-              </label>
-            </div>
-          </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-name">Sync timezone with VPN region</div>
-              <div class="setting-desc">Match website JavaScript timezone to your connected VPN country.</div>
-            </div>
-            <div class="setting-actions">
-              <label class="switch">
-                <input type="checkbox" role="switch" id="vpn-sync-tz-toggle" aria-label="Sync timezone with VPN region" />
-                <span class="switch-track"></span>
-              </label>
-            </div>
-          </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-name">YouTube Nonstop</div>
-              <div class="setting-desc">Keep YouTube videos playing without idle confirmation popups pausing playback.</div>
-            </div>
-            <div class="setting-actions">
-              <label class="switch">
-                <input type="checkbox" role="switch" id="yt-nonstop-toggle" aria-label="YouTube Nonstop" />
-                <span class="switch-track"></span>
-              </label>
-            </div>
-          </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-name">Clear cookies on exit</div>
-              <div class="setting-desc">Automatically remove stored site cookies when closing the browser.</div>
-            </div>
-            <div class="setting-actions">
-              <label class="switch">
-                <input type="checkbox" role="switch" id="clear-cookies-on-exit" aria-label="Clear cookies on exit" />
-                <span class="switch-track"></span>
-              </label>
-            </div>
-          </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-name">History retention</div>
-              <div class="setting-desc">Automatically prune older browsing history entries on schedule or exit.</div>
-            </div>
-            <div class="setting-actions">
-              <select class="policy-select" id="history-autodelete" title="Auto-delete browsing history" aria-label="History retention auto-delete policy">
-                <option value="never">Keep forever</option>
-                <option value="on_exit">Clear on exit</option>
-                <option value="after24_hours">After 24 hours</option>
-                <option value="after7_days">After 7 days</option>
-                <option value="after30_days">After 30 days</option>
-              </select>
-            </div>
-          </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-name">Block pop-up windows</div>
-              <div class="setting-desc">Deny unrequested pop-up windows opened by websites.</div>
-            </div>
-            <div class="setting-actions">
-              <label class="switch">
-                <input type="checkbox" role="switch" id="toggle-block-popups" aria-label="Block pop-up windows" />
-                <span class="switch-track"></span>
-              </label>
-            </div>
-          </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-name">Send &ldquo;Do Not Track&rdquo; (DNT) request</div>
-              <div class="setting-desc">Off by default (Global Privacy Control <code>Sec-GPC: 1</code> is always sent; enabling DNT adds a minor fingerprint bit).</div>
-            </div>
-            <div class="setting-actions">
-              <label class="switch">
-                <input type="checkbox" role="switch" id="toggle-send-dnt" aria-label="Send Do Not Track request" />
-                <span class="switch-track"></span>
-              </label>
-            </div>
-          </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-name">Browsing data, cookies &amp; site permissions</div>
-              <div class="setting-desc">Inspect domain cookies and per-origin permissions, or clear cache and cookies now.</div>
-            </div>
-            <div class="setting-actions">
-              <button class="btn" id="btn-open-hist-cookies" type="button">Cookies</button>
-              <button class="btn" id="btn-open-hist-perms" type="button">Permissions</button>
-              <button class="btn btn-subtle" id="btn-open-hist-main" type="button">History</button>
-              <button class="btn btn-danger" id="btn-clear-browsing-data" type="button">Clear Cache &amp; Cookies</button>
-            </div>
-          </div>
-        </div>
-        <div class="card" id="site-permissions-card" style="margin-top:12px;">
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-name">Default site permissions</div>
-              <div class="setting-desc">Control what sites can ask for or access by default (Camera, Mic, Location, Notifications, Clipboard, etc.).</div>
-            </div>
-          </div>
-          <div id="settings-default-perms-list"></div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-name">Saved site permission overrides</div>
-              <div class="setting-desc">Origins you have explicitly allowed or blocked.</div>
-            </div>
-            <div class="setting-actions">
-              <button class="btn btn-subtle" id="btn-clear-all-site-perms" type="button">Reset all overrides</button>
-            </div>
-          </div>
-          <div id="settings-site-perms-list"></div>
-        </div>
-      </section>
+          </section>
 
-      <section class="section-group" id="vpn-section">
-        <h2 class="section-label">Built-in VPN &amp; Encrypted Proxy</h2>
-        <div class="card">
-          <div class="incognito-note" id="vpn-incognito-note" style="margin:12px 16px 0;">
-            <span>Incognito Session: persistent VPN settings and server catalog edits are locked and will not be saved to disk.</span>
-          </div>
-          <div class="setting-row vpn-hero-row">
-            <div class="setting-info">
-              <div class="setting-name">VPN Protection <span class="badge-status" id="vpn-status-badge">Disconnected</span></div>
-              <div class="setting-desc" id="vpn-telemetry-desc">Tunnels browser traffic with remote DNS, WebRTC UDP blocking, and Kill Switch through your SOCKS5/HTTP/HTTPS endpoint or Direct DoH fallback. Note: discovered public nodes are third-party community proxies — use your own trusted server for sensitive traffic.</div>
+          <section class="section-group" id="search-section">
+            <h2 class="section-label">Search engine</h2>
+            <div class="card">
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-name">Default search engine</div>
+                  <div class="setting-desc">Used by the address bar, omnibox suggestions, and New Tab search box.</div>
+                </div>
+                <div class="setting-actions">
+                  <span id="search-engine-icon-preview" style="display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;" aria-hidden="true"></span>
+                  <select class="policy-select" id="search-engine-select" aria-label="Default search engine">
+                    <option value="google">Google</option>
+                    <option value="duck_duck_go">DuckDuckGo</option>
+                    <option value="brave">Brave Search</option>
+                    <option value="startpage">Startpage</option>
+                    <option value="kagi">Kagi</option>
+                    <option value="bing">Bing</option>
+                  </select>
+                </div>
+              </div>
             </div>
-            <div class="setting-actions">
-              <button class="btn" id="btn-vpn-quick-connect" type="button">Quick Connect</button>
-              <button class="btn btn-subtle" id="btn-vpn-test" type="button">Test Latency</button>
-              <button class="btn btn-subtle" id="btn-vpn-ipleak" type="button">Check IP Leak</button>
-              <label class="switch">
-                <input type="checkbox" role="switch" id="vpn-enabled-toggle" aria-label="Enable Built-in VPN" />
-                <span class="switch-track"></span>
-              </label>
-            </div>
-          </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-name">Strict Kill Switch</div>
-              <div class="setting-desc">Block non-bypassed traffic instead of falling back to direct connections when the VPN endpoint is unreachable.</div>
-            </div>
-            <div class="setting-actions">
-              <label class="switch">
-                <input type="checkbox" role="switch" id="vpn-kill-switch-toggle" aria-label="Strict Kill Switch" />
-                <span class="switch-track"></span>
-              </label>
-            </div>
-          </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-name">NetShield Protection</div>
-              <div class="setting-desc" id="vpn-netshield-counters">Block ads, trackers, and malware inside the VPN proxy. Ads: 0 · Trackers: 0 · Malware: 0</div>
-            </div>
-            <div class="setting-actions">
-              <select class="policy-select" id="vpn-netshield-select" aria-label="NetShield Protection">
-                <option value="ads_trackers_malware">Ads, Trackers &amp; Malware</option>
-                <option value="malware_only">Malware Only</option>
-                <option value="off">Off</option>
-              </select>
-            </div>
-          </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-name">Secure Core (Multi-Hop)</div>
-              <div class="setting-desc">Chain traffic through an entry relay before exiting through your selected server.</div>
-            </div>
-            <div class="setting-actions">
-              <label class="switch">
-                <input type="checkbox" role="switch" id="vpn-multihop-toggle" aria-label="Secure Core Multi-Hop" />
-                <span class="switch-track"></span>
-              </label>
-              <select class="policy-select" id="vpn-entry-server-select" aria-label="Secure Core entry server">
-                <option value="">Auto (Best Entry)</option>
-              </select>
-            </div>
-          </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-name">Tunnel Protocol &amp; Port Override</div>
-              <div class="setting-desc">Select the active transport protocol or override the server port (1–65535).</div>
-            </div>
-            <div class="setting-actions">
-              <select class="policy-select" id="vpn-protocol-select" aria-label="VPN Protocol">
-                <option value="auto">Auto</option>
-                <option value="socks5">SOCKS5</option>
-                <option value="http">HTTP</option>
-                <option value="https">HTTPS</option>
-                <option value="direct_doh">Direct DoH</option>
-              </select>
-              <input class="policy-select compact" id="vpn-port-override-input" type="number" min="1" max="65535" placeholder="Auto port" aria-label="Port override" style="width:92px;" />
-              <button class="btn btn-subtle" id="btn-vpn-apply-port" type="button">Apply</button>
-              <div class="form-error" id="vpn-port-error" role="alert"></div>
-            </div>
-          </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-name">ExitLag Route Optimizer</div>
-              <div class="setting-desc" id="vpn-route-telemetry">Route: Auto · Ping: — · Direct: — · Jitter: — · Saved: — · Probed: 0</div>
-            </div>
-            <div class="setting-actions">
-              <button class="btn" id="btn-vpn-optimize" type="button">Optimize Route</button>
-              <label class="switch">
-                <input type="checkbox" role="switch" id="vpn-auto-optimize-toggle" aria-label="Auto-optimize route" />
-                <span class="switch-track"></span>
-                <span class="switch-label-text">Auto</span>
-              </label>
-            </div>
-          </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-name">Encrypted DNS (DoH)</div>
-              <div class="setting-desc">Runtime RFC 8484 DNS-over-HTTPS resolver enforced by the built-in VPN proxy (applies immediately without relaunch).</div>
-            </div>
-            <div class="setting-actions">
-              <select class="policy-select" id="vpn-doh-select" aria-label="DNS-over-HTTPS provider">
-                <option value="cloudflare">Cloudflare (1.1.1.1)</option>
-                <option value="quad9">Quad9 (9.9.9.9)</option>
-                <option value="google">Google (8.8.8.8)</option>
-                <option value="mullvad">Mullvad DNS</option>
-                <option value="adguard">AdGuard DNS</option>
-                <option value="system">System DNS</option>
-                <option value="custom">Custom URL</option>
-              </select>
-              <input class="policy-select compact" id="vpn-doh-custom-url" type="url" placeholder="https://dns.example/dns-query" aria-label="Custom DoH URL" style="width:200px;display:none;" />
-              <button class="btn" id="btn-vpn-save-doh" type="button" style="display:none;">Save</button>
-              <div class="form-error" id="vpn-doh-error" role="alert"></div>
-            </div>
-          </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-name">Split Tunneling (Bypass Domains)</div>
-              <div class="setting-desc">Comma-separated hosts, wildcards, or CIDRs routed directly without the VPN (e.g. localhost, 127.0.0.1, *.local).</div>
-            </div>
-            <div class="setting-actions">
-              <input class="policy-select compact" id="vpn-bypass-input" type="text" placeholder="localhost, 127.0.0.1, *.local" style="width:220px;" />
-              <button class="btn" id="btn-vpn-save-bypass" type="button">Save</button>
-            </div>
-          </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-name">Add VPN / Proxy Endpoint</div>
-              <div class="setting-desc">Connect to ProtonVPN, Mullvad, WireGuard, or SSH SOCKS5/HTTP/HTTPS tunnels.</div>
-            </div>
-            <div class="setting-actions" style="flex-wrap:wrap;gap:6px;justify-content:flex-end;">
-              <input class="policy-select compact" id="vpn-srv-name" type="text" placeholder="Name (e.g. Proton CH)" style="width:130px;" />
-              <input class="policy-select compact" id="vpn-srv-country" type="text" placeholder="CH" maxlength="6" style="width:52px;" />
-              <select class="policy-select compact" id="vpn-srv-proto" aria-label="Proxy protocol" style="width:92px;">
-                <option value="socks5">SOCKS5</option>
-                <option value="http">HTTP</option>
-                <option value="https">HTTPS</option>
-                <option value="auto">Auto</option>
-              </select>
-              <input class="policy-select compact" id="vpn-srv-host" type="text" placeholder="127.0.0.1" style="width:120px;" />
-              <input class="policy-select compact" id="vpn-srv-port" type="number" min="1" max="65535" placeholder="1080" style="width:78px;" />
-              <input class="policy-select compact" id="vpn-srv-user" type="text" placeholder="User (opt)" style="width:92px;" />
-              <input class="policy-select compact" id="vpn-srv-pass" type="password" placeholder="Pass (opt)" style="width:92px;" />
-              <button class="btn btn-primary" id="btn-vpn-add-server" type="button">Add</button>
-              <div class="form-error" id="vpn-srv-error" role="alert"></div>
-            </div>
-          </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-name">Server Discovery &amp; Import</div>
-              <div class="setting-desc">Scan local VPN daemons (Proton, WARP, Tor, Clash, V2Ray) or import proxy URIs / JSON.</div>
-            </div>
-            <div class="setting-actions" style="flex-wrap:wrap;gap:6px;justify-content:flex-end;">
-              <button class="btn btn-subtle" id="btn-vpn-discover" type="button">Discover Local VPNs</button>
-              <button class="btn" id="btn-vpn-sync-regions" type="button">Sync Multi-Region</button>
-              <input class="policy-select compact" id="vpn-import-input" type="text" placeholder="socks5://host:port or JSON..." aria-label="Import VPN servers" style="width:190px;" />
-              <button class="btn" id="btn-vpn-import" type="button">Import</button>
-              <div class="form-error" id="vpn-import-error" role="alert"></div>
-            </div>
-          </div>
-          <div class="ext-list" id="vpn-servers-list"></div>
-        </div>
-      </section>
+          </section>
 
-      <section class="section-group" id="downloads-section">
-        <h2 class="section-label">Downloads &amp; System</h2>
-        <div class="card">
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-name">Downloads location</div>
-              <div class="setting-desc">Also used when saving page screenshots (<kbd>Ctrl+Shift+S</kbd>).</div>
+          <section class="section-group" id="extensions-section">
+            <h2 class="section-label">Extensions</h2>
+            <div class="card">
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-name">Install extension</div>
+                  <div class="setting-desc">Load an unpacked extension directory with manifest.json or a .crx / .zip package.</div>
+                </div>
+                <div class="setting-actions">
+                  <button class="btn" id="btn-ext-unpacked" type="button">Load Unpacked</button>
+                  <button class="btn" id="btn-ext-packed" type="button">Install .crx / .zip</button>
+                  <button class="btn btn-subtle" id="btn-ext-refresh" type="button">Refresh</button>
+                </div>
+              </div>
+              <div class="ext-status" id="extensions-status"></div>
+              <div class="ext-list" id="extensions-list"></div>
             </div>
-            <div class="setting-actions">
-              <span class="path-pill" id="settings-download-dir">Default (Downloads)</span>
-              <button class="btn" id="btn-pick-dl-dir" type="button">Change</button>
-              <button class="btn btn-subtle" id="btn-open-dl-dir" type="button">Open</button>
-              <button class="btn btn-subtle" id="btn-reset-dl-dir" type="button" style="display:none;">Reset</button>
-            </div>
-          </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-name">Ask where to save each file before downloading</div>
-              <div class="setting-desc">Open a Save As dialog for every download instead of saving directly to the downloads folder.</div>
-            </div>
-            <div class="setting-actions">
-              <label class="switch">
-                <input type="checkbox" role="switch" id="toggle-ask-download-location" aria-label="Ask where to save each file before downloading" />
-                <span class="switch-track"></span>
-              </label>
-            </div>
-          </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-name">Default browser</div>
-              <div class="setting-desc">Open web links in TPT automatically across Windows.</div>
-            </div>
-            <div class="setting-actions">
-              <span class="badge-status" id="default-browser-status">Not default browser</span>
-              <button class="btn" id="btn-set-default-browser" type="button">Set as Default</button>
-            </div>
-          </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-name">Reset settings to defaults</div>
-              <div class="setting-desc">Restore appearance, privacy, startup, and download preferences without deleting bookmarks, history, passwords, or VPN servers.</div>
-            </div>
-            <div class="setting-actions">
-              <button class="btn btn-danger" id="btn-reset-settings" type="button">Reset settings</button>
-            </div>
-          </div>
-        </div>
-      </section>
+          </section>
 
-      <section class="section-group" id="extensions-section">
-        <h2 class="section-label">Chrome Extensions</h2>
-        <div class="card">
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-name">Install extension</div>
-              <div class="setting-desc">Load an unpacked extension directory with manifest.json or a .crx / .zip package.</div>
+          <section class="section-group" id="passwords-section">
+            <h2 class="section-label">Autofill and passwords</h2>
+            <div class="card">
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-name">Offer to save passwords</div>
+                  <div class="setting-desc">Prompt to save or update login credentials in the encrypted Windows DPAPI vault.</div>
+                </div>
+                <div class="setting-actions">
+                  <label class="switch">
+                    <input type="checkbox" role="switch" id="toggle-offer-save-passwords" aria-label="Offer to save passwords" />
+                    <span class="switch-track"></span>
+                  </label>
+                </div>
+              </div>
+              <div class="setting-row" style="gap:8px; flex-wrap:wrap;">
+                <input class="input" id="pw-search-input" type="search" placeholder="Search saved passwords by origin or username..." style="flex:1; min-width:200px;" />
+                <button class="btn" id="btn-import-passwords" type="button">Import CSV</button>
+                <button class="btn btn-subtle" id="btn-export-passwords" type="button">Export CSV</button>
+              </div>
+              <div class="setting-row" style="gap:8px; flex-wrap:wrap;">
+                <input class="input" id="pw-add-origin" type="text" placeholder="https://example.com" style="flex:1; min-width:160px;" />
+                <input class="input" id="pw-add-user" type="text" placeholder="Username" style="flex:1; min-width:130px;" />
+                <input class="input" id="pw-add-pass" type="password" placeholder="Password" style="flex:1; min-width:130px;" />
+                <button class="btn btn-primary" id="btn-pw-save" type="button">Save</button>
+              </div>
+              <div class="ext-status" id="pw-transfer-status"></div>
+              <div id="pw-list"></div>
             </div>
-            <div class="setting-actions">
-              <button class="btn" id="btn-ext-unpacked" type="button">Load Unpacked</button>
-              <button class="btn" id="btn-ext-packed" type="button">Install .crx / .zip</button>
-              <button class="btn btn-subtle" id="btn-ext-refresh" type="button">Refresh</button>
-            </div>
-          </div>
-          <div class="ext-status" id="extensions-status"></div>
-          <div class="ext-list" id="extensions-list"></div>
-        </div>
-      </section>
+          </section>
 
-      <section class="section-group" id="shortcuts-section">
-        <h2 class="section-label">Keyboard Shortcuts</h2>
-        <div class="card">
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-name">Customize shortcuts</div>
-              <div class="setting-desc">Click any key binding to record a new shortcut (press Backspace to disable, Esc to cancel).</div>
+          <section class="section-group" id="languages-section">
+            <h2 class="section-label">Languages</h2>
+            <div class="card">
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-name">Preferred language</div>
+                  <div class="setting-desc">Language sent to websites via Accept-Language and browser locale.</div>
+                </div>
+                <div class="setting-actions">
+                  <select class="policy-select" id="preferred-language-select" aria-label="Preferred language">
+                    <option value="en-US">English (en-US)</option>
+                    <option value="vi-VN">Tiếng Việt (vi-VN)</option>
+                    <option value="ja-JP">日本語 (ja-JP)</option>
+                    <option value="ko-KR">한국어 (ko-KR)</option>
+                    <option value="zh-CN">简体中文 (zh-CN)</option>
+                  </select>
+                </div>
+              </div>
             </div>
-            <div class="setting-actions">
-              <button class="btn btn-subtle" id="btn-reset-shortcuts" type="button">Reset all</button>
-            </div>
-          </div>
-          <div class="shortcuts-grid" id="shortcuts-list"></div>
-        </div>
-      </section>
+          </section>
 
-      <div class="search-empty" id="search-empty">No settings match your search.</div>
-    </main>
+          <section class="section-group" id="downloads-section">
+            <h2 class="section-label">Downloads</h2>
+            <div class="card">
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-name">Downloads location</div>
+                  <div class="setting-desc">Also used when saving page screenshots (<kbd>Ctrl+Shift+S</kbd>).</div>
+                </div>
+                <div class="setting-actions">
+                  <span class="path-pill" id="settings-download-dir">Default (Downloads)</span>
+                  <button class="btn" id="btn-pick-dl-dir" type="button">Change</button>
+                  <button class="btn btn-subtle" id="btn-open-dl-dir" type="button">Open</button>
+                  <button class="btn btn-subtle" id="btn-reset-dl-dir" type="button" style="display:none;">Reset</button>
+                </div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-name">Ask where to save each file before downloading</div>
+                  <div class="setting-desc">Open a Save As dialog for every download instead of saving directly to the downloads folder.</div>
+                </div>
+                <div class="setting-actions">
+                  <label class="switch">
+                    <input type="checkbox" role="switch" id="toggle-ask-download-location" aria-label="Ask where to save each file before downloading" />
+                    <span class="switch-track"></span>
+                  </label>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <section class="section-group" id="system-section">
+            <h2 class="section-label">System</h2>
+            <div class="card">
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-name">Auto-hibernate idle tabs</div>
+                  <div class="setting-desc">Put inactive background tabs to sleep after a period of inactivity to save RAM.</div>
+                </div>
+                <div class="setting-actions">
+                  <select class="policy-select" id="idle-hibernate-select" aria-label="Auto-hibernate idle tabs timeout">
+                    <option value="0">Never</option>
+                    <option value="5">After 5 minutes</option>
+                    <option value="15">After 15 minutes</option>
+                    <option value="30">After 30 minutes</option>
+                    <option value="60">After 60 minutes</option>
+                  </select>
+                  <button class="btn btn-subtle" id="btn-sleep-background" type="button">Hibernate now</button>
+                </div>
+              </div>
+            </div>
+            <h2 class="section-label" style="margin-top:22px;">Keyboard Shortcuts</h2>
+            <div class="card">
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-name">Customize shortcuts</div>
+                  <div class="setting-desc">Click any key binding to record a new shortcut (press Backspace to disable, Esc to cancel).</div>
+                </div>
+                <div class="setting-actions">
+                  <button class="btn btn-subtle" id="btn-reset-shortcuts" type="button">Reset all</button>
+                </div>
+              </div>
+              <div class="shortcuts-grid" id="shortcuts-list"></div>
+            </div>
+          </section>
+
+          <section class="section-group" id="reset-section">
+            <h2 class="section-label">Reset settings</h2>
+            <div class="card">
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-name">Reset settings to defaults</div>
+                  <div class="setting-desc">Restore appearance, privacy, startup, and download preferences without deleting bookmarks, history, passwords, or VPN servers.</div>
+                </div>
+                <div class="setting-actions">
+                  <button class="btn btn-danger" id="btn-reset-settings" type="button">Reset settings</button>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <section class="section-group" id="about-section">
+            <h2 class="section-label">About TPT</h2>
+            <div class="card">
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-name" id="update-version-title">TPT Browser</div>
+                  <div class="setting-desc" id="update-status-desc">Checks GitHub Releases for SHA-256 verified updates.</div>
+                </div>
+                <div class="setting-actions">
+                  <button class="btn" id="btn-check-update" type="button">Check for updates</button>
+                  <button class="btn" id="btn-restart-update" type="button" style="display:none;">Restart to update</button>
+                  <button class="btn btn-subtle" id="btn-download-update" type="button" style="display:none;">Open release</button>
+                </div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-name">Install updates on exit</div>
+                  <div class="setting-desc">Automatically apply a verified downloaded update when you close the last window.</div>
+                </div>
+                <div class="setting-actions">
+                  <label class="switch">
+                    <input type="checkbox" role="switch" id="auto-update-exit-toggle" aria-label="Install updates on exit" />
+                    <span class="switch-track"></span>
+                  </label>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <div class="search-empty" id="search-empty">No settings match your search.</div>
+        </main>
+      </div>
+    </div>
   </div>
 
 <script>
@@ -1653,7 +1958,7 @@
     else if (cc === 'CZ') { r(0, 0, 24, 8, '#ffffff'); r(0, 8, 24, 8, '#d7141a'); el('polygon', { points: '0,0 12,8 0,16', fill: '#11457e' }); }
     else if (cc === 'DOH' || cc === 'CF') { r(0, 0, 24, 16, cc === 'CF' ? '#ea580c' : '#0284c7'); c(12, 8, 3.6, '#ffffff'); }
     else if (cc === 'TOR') { r(0, 0, 24, 16, '#6d28d9'); c(12, 8, 4.2, '#ddd6fe'); }
-    else { r(0, 0, 24, 16, '#334155'); c(12, 8, 4.5, '#38bdf8'); }
+    else { r(0, 0, 24, 16, '#262626'); c(12, 8, 4.5, '#e6e6e6'); }
     return svg;
   }
 
@@ -1682,7 +1987,21 @@
   document.getElementById('tab-hover-preview-toggle').addEventListener('change', (e) => {
     postIpc({ kind: 'set_tab_hover_preview_enabled', enabled: Boolean(e.target.checked) });
   });
+  const SETTINGS_ENGINE_SVGS = {
+    google: '<img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAMAAACdt4HsAAAAnFBMVEVHcEz29vf09vTz9PT7+/v6+vr3+Pj9/v729vb29vb8/Pz7+/zv8PH7/Pz///85qldFh/XsUUPrTUBJivT7wRQ9rFv8/Pwqp006g/TrSDrqPi7T4P38vgLvalqQzJ/4w7/b7uGWt/i43sH+78j85eT0nZf61tRvvoJctGZSj/YtffRmmvauuUH+3I790mKGrfc+nZ3yi1T4rBJ9qPfXgmZ5AAAADnRSTlMANv4Wt1Oh7XGJQtwoy10DR+YAAAMdSURBVFiF5VfZgqIwEFRAxItrJBEWHAYP1Lln/v/fNgGSdA4QH/ZpyzdiVbqrm6SZTP4d1suF6zqO63rL9cNk23PmPsDc8ewH6LONb8BmNpY+N9GbOMZITFd9dIrV9B7fHaJTuIN0e3D7LogBN5f36RTLPv5sHN/3e7zU+dbxTHBE4xSmyp+OpyJK0yzL0qg4HZVFQzFseZ/nIkvjOI6iOIpjohM9S8tId3Kj0Ak3auktsuIM/7FR+Qsof+rojQRDmp2ggqckAK0rUkYGEaREoYBpykk4wLxIbA8CoCFIPjg9FbAAPx7gy5UAARSAn2VRUURZU49Y5cMQgAOnVNCLZ4smfWxKqvGhC6IER85PC9A858LA9xdcQJwg30xArpmPziqbYM74a/7o8NNZaNpQB8vB40/e823TBOlpgCbAmknUYEvwTRwv9BfQBEe14JBThZ+RCQgT+HbvjcB2CwP4o4OvIdXDj1Yg/wC73HYKbr9ica30cbv/Nj8Agd2ThDAMX8Vi283LBwWuIsH2eBVnYX5XgPDDJyEwUyIYJ6BFIKeQDwmEjYDqgTCRVeEdCNxCjpavmyhe5rYP8vwNCHy+MPy2/N2nWLTlTkS0E/Nt/oZLHwI1P/9l1yq88AXWifxERzm14BIEtW/Aa8u/iU5kZzs/T9AHCT8JkgRXGh396QK4WvwZO1GEi4f8jdAJglIVsK66BfxY5YVFl5afBJrCaxfATnuXJnAsqXDSKchZlNeOD4sohhVwLdQBV7hUXbao3OOvULMQXgxisrECrhDgpN4T1BeMydMn1YGV4MPZosJBS6fAza8DUdiB90CeMlaSAgWpZiADf+1CyxyAPF5RBZXcKQAD1FEL3I5+mWAjPwH7y5ez1AvU9lpXwHgv/UXlT6bSVVDWGMv0WuosZJiyPF9CuSfVY7jslcb0dL48JjWwqor2QVVZ6srCxDcN2s05oKN34F6MuhJRz/6NDyMUkDF/hvXdeX917wNsOI2h8Blsp1cCOeM+3dauZdBAljv+89GeObIGspzZIx+OFFPP3cwtgvnG9e5+rP3X+AsHVLEPAa1ZBwAAAABJRU5ErkJggg==" width="16" height="16" alt="" style="display:block;border-radius:3px;object-fit:contain;flex-shrink:0;">',
+    duck_duck_go: '<img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAMAAACdt4HsAAAAk1BMVEXeWDLdUiv/zjbxyb/dTyTcShpIuTn////eVS/+/PvgXzv87ururZ3uuq7ibkveZ0Dnh2/59fT32NDpmIXsoI776OPywrbpkXvqqJjlfGH4tTXp7u3U1uHv4N1QrDP+xi/qgTKRjDP0pTL/9tq/4rtFXJub0JCbpsdpwF2wuNLukDPdkH3/5qD/2W94h7O0tIXdzr9VMXMLAAAE7UlEQVRYhe1XaXPjNgwlIzK8RJEidTryGce5dtv8/19XUBJlycduOv3SzhQzcTIO8QA8gACI2D8U9D/AfQChtG8zhDHK2iJRQvwtAOWajFJKuARBBP40hcu/DaASC8qZLVJdJUmlU28NoaSu1LcARGURlbV25SwcV9WSIptcB3IFoOAkLtbBXwe2vS8a7UAvL1NCjL1y4hIgkZhbsC2S2kiEOAhCUva2lUdEJr8EECnGLRxRKaIYNKNwTKUHWNcSrsV9gLxBpCiZ0gbUZ/o9BkFAYukJSvN7AKIhpBHM1Ry11mbAxRICWxfO8FTcAdCIwP90Brb9WpXrypKlGzzTECX4cBsg4cF+ikCJ68El1144AbrgA05uAShJCsZSCuewr1IdKk8wz5dkUEAosFTXAMKStoQoesFQvdlX3ufFG77wQbOyxbW4AkgMcsxlPEbbJPlwSCTtAiFzEKysLgFKSzxTdjyK/XrG9AQ7/K9WzNKpJCNAhYhi1UgZLZY3r1wyCUFglCwB8hrYKdFgCX8uig1aQUPmAEaxYnJhBHBElsyT8cCa5V33FPW719duQSRJ2VpSNwcQBa1zIUcHfC7e37t1BIBwnvTCBSTA42YBYEjFEjoe0EJ0bCnrBQs0YZpkYgagqHHMjhRe3VjRdapdJgIyQ9UMIAFOYgQ8+wpfda+RBPb68t4V85rmBtJO9QygoF44iWYA3cvLaz4BvHQjCaMf0gWVGUALxGp0AfASAZ5e31lCQnuSJtLEUtLOADL4pokOmq/QAt//eJ/zkHDMs4/Dajf4EOxlMwAEtV1EmmTftMRIgXjupdodVquHh4ehqrlnlUQzAAzM+wiAz11P/PgJSuHnYRs+Hj7GMH3ovvcASBP5fx7VBtluD7EgrwBCCGcPbCzCH1tA2K4GOXxkU6PmxUUIGdywdMryUAgQQPB9u0N9CfB5n+bNBYkhjdW5UCIAePCwNRf9/WYaPS1YLCQgQeeRA5CVwRiscxx+xUQ5EVTOAJrCOJtM4c+BRcF+AHMAcfjY7T4Oh9V2rAIuhbI0mQEoCp2ujuXOs8gie/45T0PMArbMmcVlEhnR5+uMSHeuhOcVWAaBNOziVQDjFTHz68ya0FDQVAn63BNzg8wOJDNTFiACaCjFAsBRuQZiL0gYokOBwPl4gf5dSrJoadDQgVQ1FZp5mmLIx69mRYBKGGB1vgBgCcIwl6Y0fU0x5KFRcbPfnJNUMQWzni0BwAUL6008FK6DeAqzSYQK3W8eH/fRAWjonlwNFqhtnkwziAcSjm+n0/HpeNrv948gm5hjmIDITH3zPFxrfB6uvIXR9hbU3vrPGUA/XIm9Hq4w3jFkph/vYKbKB4DN4ySh1HkY757cGu/AI54WjJ6EwfZm+pDTgsFvLhiwXJxXHP65ZqcIsNnsNxsIgccVR7PbACLtlxxnoWzaL3EMdk/H0/FPKEZgEvH6N0sWy8EHWAcVzHqjcwFmj+GsykItUqNhzSt+teaBD5qTFmq09BxIOJ7Giq5BHaVAXNJinP5i0QxMSoI8HBXr2Y5SyjqsuqXF+DerbvAXVnuSllePg3xdwL5b/3bZDktVv+5XTs1ccLpf96tvrPvheFXD+8JYHx8chc1g77PJ9x4cvb+uMOHJA4u+GZ48WeNuqd9/dAmhkiI+urxW995c/+Z3438H4C/TvYWu7cWdmwAAAABJRU5ErkJggg==" width="16" height="16" alt="" style="display:block;border-radius:3px;object-fit:contain;flex-shrink:0;">',
+    brave: '<img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAMAAACdt4HsAAAARVBMVEVHcEz/QAD/PwD/SQD/PgD/LwD/QAH/////QgD/SQH/MQD/LAD/TQP/NwD/PAD/4Nf/8+7/XzL/knf/dlX/zL//IAD/s5+ZzakiAAAAB3RSTlMAkxjVPMljbH5bTAAAA65JREFUWIWdV9l26yAMrOMkZhM7/P+nXnYDxml6OX1IUms0jIQY//ys1hOjtnheAM/lozfxGCM8IgDwrxEeXXSIRwUA4PFl/J4ALgwAXt8h7HjcwckAXt/EbyV8wQDI9jFyZxjvKf8dAyAvIIS8VjiPjTGG2Rw+MgAS4wmhCzV21gGkHeCuCxpAXpRe1Ij5WQ7nMTBG85BQKUIJJIAQ5yqDC0LKnwCQ8tooHLIhpcURltUKQgRXRntUGUwIOX9GsMchhbDeC3mUJYX3VsTvljYAui0AAn97fFzeLQEeFYDrz/HHYVwFGApRNEBG/gYgFV1oUIsA4rf44xCOJoD3oguigElBGzUbooKqNut4+LSBkUHWACUBRCgaSUX0lbXXijjqnFMiy3DRYMsEigBSGx66iROcnhc8AlJidP2/u1Qh7QD5xlhaTSC0YwHgnDptT321m/bwTATUWAGPef4l7KnDTr/gROE5Acwl9NzkDwam7hJqAnjkIsyP4dJVGk/VtfMWiojTHiwtxL0boSWK8a4X8Z37SA2ZFC1fhVMjMzftIKxyFPoHLaH1o6M9BZY7kV47cTgLUvEGh4nqfnf3Z4FhZOqDnvP22QBpdYxnicx9VAqZ5kHlwPh5tENXsZLftHkwXnTPvQCUAxGDuPK5Ez0jtSCmTSQyzeUKgDEUBKviAVAsPEtqeXL+1VDtp3JtG6lpulTA1VNUJmICmO+WLEK+F1o3CEMQIub8Ts6xfrlZGoN+rEkN0E1JWSQgcxc0ESIDPpw8Y/pvvmlwvaffTcS+nwUb2ls0gPcF4FkZQHekZBARywUAudqddKTT1Xj2vVBhskHHwVaAlVep1/spoqU8Xc/tKKU7IQGsDMK79YEuNQzBNPwFf1YqqVsfXCXIox2XXhQytACHdD1bzQhxxoafXDMYS7fVGIRpqoI5AF0HSswMCtNmMMgqPorQLA7iTPfV0DhANIuzlCCJUA1OUHKao2FLp8VZSpCOdPNIYztmAU8Gd5Z17xiAHka0zPGFwZ3f3E4GAaG/DASnvc27s5vPMzzqyNo2PIbB5t3a9t4nhkXzNqR2MBhNuItPNrkSSEYxdrVUMBrNmxrE9dhxxwDHg2Qtg8nqfjL9z5FBdNroYnU/vri8RwbJLKORwf0GTgQ0+PWRwS/xVYeTwfi+8NVLz3bP4OMLy0hixeDLd66IsK0YbF/H/8STOTN4/eHFNZMYGPwt/UmiMtj/mH4gEfL/R/qOxH+mL2vb91/S/wO6ImiVhKcY2wAAAABJRU5ErkJggg==" width="16" height="16" alt="" style="display:block;border-radius:3px;object-fit:contain;flex-shrink:0;">',
+    startpage: '<img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAMAAACdt4HsAAAAb1BMVEX///8gLEYXJUHt7/YHGjr3/P33+PlcjPZegPpldv8q3s5VXW9boe/J2fxGsOQX3cw1QFikufszydff4eS5vMTO0NZebv+E5uGr8One+fh/hZKrr7fU5/uLkJ1p392coauXoP90eolkbH4AAzBFT2WuODRdAAABW0lEQVRYhe2V2XKDMAxFvcgmxjGBBMK+ZPn/b6xtaKBvFcz0pT5PETP3IEseQkggEAj8BVJKsT/NO5NZDN/nECY7R6eTut+njO/I12WSnM+RV6jJ4PPD9ZpYRWQVSqkIbSjjqzck/hhKnZCnqOLYGoZOEMEzZ7hPqHw9XKyhXKrODwLVgmsgHr4rYewgcC1UtoFL/Sm53wYiL8qLZVMbu1CUoCrLqto84F1nMIsUov55e6UDIZjfuo6d91rrNyZcPHVK+7WkjAFO8AbGaL5UN80ohRYj4L2NMNpySSQvNNgixeSXl1LQfTs+wP38tPNb8tTFGMAcp+kNKSA5nZML7IH+qNyeDOYsgDdgBYQXTfp6vdgzH50BRrSBCDlfQd7AnjlusMdxmyz2Gwq3VqbRq1jxa92xipXWL6Q98D/V20FCc6AFroHBiP4qbA1N2hyYInHX4sAEAoHAf+ALg7wQc6SKGusAAAAASUVORK5CYII=" width="16" height="16" alt="" style="display:block;border-radius:3px;object-fit:contain;flex-shrink:0;">',
+    kagi: '<img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAGVklEQVRYhcWWb0zV1xnHP+dcLlwUuGhB5F6aTMm0xkUrDGVCZmAxRtnW+T/Tpa680BJxlS01S3Rxf7KqZLFv1G693YuVmFanpivzT4C0QaPTJQu+6WYQkkb8A/inyH/h/s53L+DejCqI3cye5Lw55/zO9/M85/c8zzGS+H9awmQ3GmOygUVAFjAN6ABuAn+XNPCVCSSNOwA/UGGMuWKMcYC+PKy1/cBJoHiis8YbZrwrMMYst9b+3jk3OxwOu9WrV9uSkhJCoRDp6el0dnbS3NzMmTNnOHv2rBscHLTAR0CFpPb/KgLATmOMl5WV5UUiEQ0PD2si6+joUGVlpXw+n7PW3gLyJxuBJ4lXASosLHTt7e2SJOecGhoatGPHDq1cuVKFhYVasGCB9uzZo+vXr8dB6urqFAwGPWttLzD/mQGA5cYYb+nSpW5gYECSdOXKFeXn543et9GLmX5942v++D/g81mVl5erq6tLktTU1KTk5GTPWtsCBCcNAPittS0zZ870Ojo6JEknTpxQIJCk9JQE7duSqjvvZ0m12XrwQZYAHakI6offTpYx6KW5c9TW1iZJOn78eAxw37MAvA4oEonEPQ8EkjQ3J1GtkRlSbXZ8nN47Xcag238aAfpwV7r8CUZ5eYsUi1xpaamz1g4CoUkBGGOuhMNhLxqNyjmn/Pw8packPCau2mxtKA6o4Ov+MXOHK4ICVF1dLUlqbGyMRWHnUwGAEOAqKyslSfX19QK0b0vqY+Kf/PYFGYP+smfamHn3cbYW5SZqRmaGotGoPM9TZmamB3w6EYAdzcaXAVNSUgJAbW0t1hq2lE4Zk7L/aBlm3f4vWFcU4PtLAl+qG/DadwJ03r3H5cuXsdZSUlJirbXfnKgMxEpxCCAnJweAa9eu8WJGAtnTR/g6uhzvnOlj35/7KFmQyPtV6QB09TlqPhng1N8G+exGlL7BkaJWX19PUVEROTk5OOdSjDEpknonAkgBSE1NBaClpYW7D6Os+uUDbj9w/LNtmLRky1uvplL1g6lYAycvDbLt0EOGomLt0gBrvhWgZ0DsrukhMTERgLS0tJhOEJgQoBOgs7OTefPmEQqFuH3zc2ZO8/HybD+7N6TwvcVJBBINAIf+2sdP3u3m9ZVTqH4tjZTAyHzD1UcAzJo1C4D29nYAFzv/SRb7B27FPAcoKytjcMhR+d0pvPVqKuuLA3HxhquPeOPdbg78OI0jFcG4OED91SEAlixZAkBrayvW2ruShp8GcNla23f69GkA1q1bh89n+d2pvjGbneBnf+zhlcIAb66ZOmbti17He3WDLF5cwOzZs+nt7aWxsVHOuYbxxIExhehkIBCIV8Hy8nIZgz7clR5PtcZ9LwjQZ0cyH0vBNUsDAlRXVydJikQisTqwfrKVsBBw27dvlyR1dXXppblz5E+wOlwRlPs4W7s3pGhOOGGM+IMPsuLiVVVVkqT+/n6Fw2HPWvs5kPQszegjn8/nYl60tbUpL2+RAC3KTdSSOX4VzUvUv97JVP1vpmvX2hRNT02Ii0ejUUnStm3bYt6//azdMNtaeysYDHpNTU2SpIGBAR04cEAzMjMeew0BWry4IB52SaqurhagtLQ0Z4zxgC2TBhiFyLfWdicnJ3vHjh2LHxyNRnXu3DkdPnxYBw8e1NGjR9Xa2hpf7+/v19atWwWouLhYN27c0MKFCx0jafjGpAFGIeaN9nOVlpa6xsZGeZ6nJ1l3d7cikYhCoZADtHnz5nhHvH//vgoKCmIQbz5Ja6I3YRD4ubW2yjmXlJGR4UpLS204HCY9PZ2Ojg6am5s5f/68hoaGjLX2oXMuuHHjRmpqavD7/QD09PRQVlamCxcuGODXkvY+MQ3HDdFIn9gJfGqt7fuP+3fW2nbgKLAeSALeBrRq1SrX398fj1JfX59WrFgR++4QjDg+7hU8BWgqkAP4x1n/FaBly5a57u7uOMSjR4+0du3aGMQfAPuVACYJ+QtARUVFLvZWlKTh4WFt2rQpBrH3uQGMQvwUcPn5+e7evXtxCM/ztHz5cmeMGQKmPDeAUYhtxhg3f/58786dO3GI/fv3x6KQ+1wBRiF+ZIyJ5ubmepcuXdLFixcVCoU8a20bYJ47wCjEamttdyyDrLU9QIk0QR34X5sxJgd4BfABpyTdBPg3WzRtvm8Sg7cAAAAASUVORK5CYII=" width="16" height="16" alt="" style="display:block;border-radius:3px;object-fit:contain;flex-shrink:0;">',
+    bing: '<img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAABuklEQVRYhe2WsXXCMBCG/xMNpbIBmSB0aa0wQDJBkgmINrDZwDgLQCZIBuDJKdN5gzCCShrrUhiwCNiI95wq/quz/XP3cZLOBnr1+u+iUKPUJoIrHwBxD2C0vV2AuACJmU3V+k8ApDYSjBjMuj0Tp1sQ2xmA1EbCuRygm8B8BQSpSyBE61NGfFCckUOQgqArm90RBCkAS+8XY7CLQ4sDLR2Q2ozg+Nujmdlskpz0TlcJQHXhqgt5CEBzB1xZFyNaNBUHAJtNEjDqgs49hBRvB4CoW08HbT6tAc3qC7rvAADjXRDYzsKLR10A7CW1kec8lx6/EIC1F4+bTDtJbSLvsmjyXQDAH/uw5PNHy5XP+5ioAwAh3uuEiOTUNEJUz8ST5581eX+rfRJOVylAL7WbFyCxtKnKt/tijJJjEKK9h5Hb1zvVDYA2Eo4NAvbAr7SJzVRQF1pPgU2VrcYtz89m8gcROGlbsmCAHYTNJhqCrlHNfX+DrQGeQ5Cq2s7evw6DCP4eCNXRe+HMcgy6Bth8veXD20cCKNreioa3z9h8LT9P+YMm4aWqXlyHy9Hk/ROAYwgOngu9ev0//QDmCZ48wX3K8AAAAABJRU5ErkJggg==" width="16" height="16" alt="" style="display:block;border-radius:3px;object-fit:contain;flex-shrink:0;">',
+  };
+  function updateSettingsEnginePreview(val) {
+    const el = document.getElementById('search-engine-icon-preview');
+    if (el) el.innerHTML = SETTINGS_ENGINE_SVGS[val] || SETTINGS_ENGINE_SVGS.google;
+  }
+  updateSettingsEnginePreview('google');
   document.getElementById('search-engine-select').addEventListener('change', (e) => {
+    updateSettingsEnginePreview(e.target.value);
     postIpc({ kind: 'set_search_engine', engine: e.target.value });
   });
   document.getElementById('restore-session-toggle').addEventListener('change', (e) => {
@@ -1735,6 +2054,9 @@
     if (inp) inp.value = '';
     postIpc({ kind: 'set_homepage_url', url: '' });
   });
+  document.getElementById('preferred-language-select').addEventListener('change', (e) => {
+    postIpc({ kind: 'set_preferred_language', language: e.target.value, complete_welcome: false });
+  });
   document.getElementById('btn-clear-all-site-perms').addEventListener('click', () => {
     postIpc({ kind: 'clear_site_permissions', origin: null });
   });
@@ -1759,12 +2081,29 @@
   document.getElementById('yt-nonstop-toggle').addEventListener('change', () => {
     postIpc({ kind: 'toggle_yt_nonstop' });
   });
-  document.querySelectorAll('#accent-swatches .swatch-btn').forEach((btn) => {
+  document.querySelectorAll('#accent-swatches .swatch-btn[data-accent]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const color = btn.dataset.accent;
       if (color) postIpc({ kind: 'set_accent_color', color });
     });
   });
+  const customAccentBtn = document.getElementById('accent-custom-btn');
+  const customAccentInput = document.getElementById('accent-custom-input');
+  let customAccentTimer = null;
+  if (customAccentBtn && customAccentInput) {
+    customAccentBtn.addEventListener('click', () => customAccentInput.click());
+    customAccentInput.addEventListener('input', () => {
+      const hex = customAccentInput.value;
+      clearTimeout(customAccentTimer);
+      customAccentTimer = setTimeout(() => {
+        postIpc({ kind: 'set_custom_accent_color', hex });
+      }, 60);
+    });
+    customAccentInput.addEventListener('change', () => {
+      clearTimeout(customAccentTimer);
+      postIpc({ kind: 'set_custom_accent_color', hex: customAccentInput.value });
+    });
+  }
   document.getElementById('clear-cookies-on-exit').addEventListener('change', (e) => {
     postIpc({ kind: 'set_clear_cookies_on_exit', enabled: Boolean(e.target.checked) });
   });
@@ -1786,6 +2125,17 @@
   document.getElementById('btn-ext-unpacked').addEventListener('click', () => postIpc({ kind: 'install_unpacked_extension' }));
   document.getElementById('btn-ext-packed').addEventListener('click', () => postIpc({ kind: 'install_packed_extension' }));
   document.getElementById('btn-ext-refresh').addEventListener('click', () => postIpc({ kind: 'refresh_extensions' }));
+  let latestReleaseUrl = '';
+  document.getElementById('btn-check-update').addEventListener('click', () => postIpc({ kind: 'check_for_update' }));
+  document.getElementById('btn-restart-update').addEventListener('click', () => postIpc({ kind: 'restart_to_update' }));
+  document.getElementById('btn-download-update').addEventListener('click', () => {
+    if (latestReleaseUrl && latestReleaseUrl.startsWith('https://')) {
+      postIpc({ kind: 'navigate', input: latestReleaseUrl });
+    }
+  });
+  document.getElementById('auto-update-exit-toggle').addEventListener('change', (e) => {
+    postIpc({ kind: 'set_auto_update_on_exit', enabled: Boolean(e.target.checked) });
+  });
   document.getElementById('btn-refresh-filters').addEventListener('click', () => postIpc({ kind: 'refresh_filter_lists' }));
   document.getElementById('fingerprint-protection-select').addEventListener('change', (e) => {
     postIpc({ kind: 'set_fingerprint_protection', mode: e.target.value });
@@ -1798,6 +2148,9 @@
   });
   document.getElementById('compact-tabs-toggle').addEventListener('change', (e) => {
     postIpc({ kind: 'set_compact_tabs', enabled: Boolean(e.target.checked) });
+  });
+  document.getElementById('collapse-tabs-toggle').addEventListener('change', (e) => {
+    postIpc({ kind: 'set_collapse_tabs', enabled: Boolean(e.target.checked) });
   });
   document.getElementById('vertical-tabs-toggle').addEventListener('change', () => {
     postIpc({ kind: 'toggle_vertical_tabs' });
@@ -1910,6 +2263,19 @@
   });
   document.getElementById('btn-import-bookmarks').addEventListener('click', () => postIpc({ kind: 'import_bookmarks' }));
   document.getElementById('btn-export-bookmarks').addEventListener('click', () => postIpc({ kind: 'export_bookmarks' }));
+  document.getElementById('btn-import-from-browser').addEventListener('click', () => {
+    const sel = document.getElementById('browser-import-select');
+    const sourceId = sel ? sel.value : '';
+    if (!sourceId) return;
+    const bmEl = document.getElementById('browser-import-bookmarks');
+    const stEl = document.getElementById('browser-import-settings');
+    postIpc({
+      kind: 'import_from_browser',
+      source_id: sourceId,
+      import_bookmarks: bmEl ? Boolean(bmEl.checked) : true,
+      import_settings: stEl ? Boolean(stEl.checked) : true,
+    });
+  });
   document.getElementById('btn-import-passwords').addEventListener('click', () => postIpc({ kind: 'import_passwords_csv' }));
   document.getElementById('btn-export-passwords').addEventListener('click', () => postIpc({ kind: 'export_passwords_csv' }));
   document.getElementById('minimal-url-toggle').addEventListener('change', (e) => {
@@ -2120,10 +2486,10 @@
     userEl.value = '';
     passEl.value = '';
   });
-  let selectedVpnSettingsRegion = '';
   const syncRegionsSettingsBtn = document.getElementById('btn-vpn-sync-regions');
   if (syncRegionsSettingsBtn) {
     syncRegionsSettingsBtn.addEventListener('click', () => {
+      syncRegionsSettingsBtn.dataset.syncing = '1';
       syncRegionsSettingsBtn.textContent = 'Syncing...';
       postIpc({ kind: 'sync_vpn_regions' });
     });
@@ -2152,13 +2518,16 @@
   });
 
   let recordingShortcutAction = null;
+  const settingsListSigs = {};
   function keyEventToCombo(e) {
     if (['Control', 'Shift', 'Alt', 'Meta'].includes(e.key)) return null;
     const isFn = /^F([1-9]|1[0-2])$/i.test(e.key);
-    if (!e.ctrlKey && !e.altKey && !isFn) return null;
+    const isShiftEsc = e.key === 'Escape' && e.shiftKey && !e.ctrlKey && !e.altKey;
+    if (!e.ctrlKey && !e.altKey && !isFn && !isShiftEsc) return null;
     let keyName = null;
     if (/^[a-z0-9]$/i.test(e.key)) keyName = e.key.toUpperCase();
     else if (isFn) keyName = e.key.toUpperCase();
+    else if (e.key === 'Escape') keyName = 'Esc';
     else if (e.key === 'Tab') keyName = 'Tab';
     else if (e.key === 'Delete') keyName = 'Del';
     else if (e.key === 'ArrowLeft') keyName = 'Left';
@@ -2182,19 +2551,22 @@
     e.preventDefault();
     e.stopPropagation();
     const action = recordingShortcutAction;
-    if (e.key === 'Escape') {
+    if (e.key === 'Escape' && !e.ctrlKey && !e.altKey && !e.shiftKey) {
       recordingShortcutAction = null;
+      settingsListSigs.shortcuts = null;
       postIpc({ kind: 'newtab_ready' });
       return;
     }
     if ((e.key === 'Backspace' || e.key === 'Delete') && !e.ctrlKey && !e.altKey && !e.shiftKey) {
       recordingShortcutAction = null;
+      settingsListSigs.shortcuts = null;
       postIpc({ kind: 'set_shortcut_override', action, combo: 'None' });
       return;
     }
     const combo = keyEventToCombo(e);
     if (combo) {
       recordingShortcutAction = null;
+      settingsListSigs.shortcuts = null;
       postIpc({ kind: 'set_shortcut_override', action, combo });
     }
   }, true);
@@ -2207,7 +2579,7 @@
   const searchEmpty = document.getElementById('search-empty');
   let activeSectionId = validSectionIds.has(window.location.hash.slice(1))
     ? window.location.hash.slice(1)
-    : (sections[0]?.id || 'profiles-section');
+    : (sections[0]?.id || 'get-started-section');
 
   function setActiveNav(id) {
     for (const link of navLinks) {
@@ -2232,6 +2604,8 @@
       sec.classList.toggle('active-page', sec.id === id);
     }
     setActiveNav(id);
+    const scroller = document.getElementById('main-scroll');
+    if (scroller) scroller.scrollTop = 0;
     window.scrollTo(0, 0);
     if (updateHash && window.location.hash !== `#${id}`) {
       try {
@@ -2264,30 +2638,49 @@
     }
     let visibleSections = 0;
     for (const sec of sections) {
-      const rows = Array.from(sec.querySelectorAll('.setting-row'));
-      const shortcuts = Array.from(sec.querySelectorAll('.shortcut-item'));
-      const vpnItems = sec.id === 'vpn-section' ? Array.from(sec.querySelectorAll('#vpn-servers-list .ext-item')) : [];
-      let anyMatch = false;
-      const sectionLabel = sec.querySelector('.section-label')?.textContent?.toLowerCase() || '';
-      const sectionMatch = sectionLabel.includes(q);
-      for (const row of rows) {
-        const match = sectionMatch || row.textContent.toLowerCase().includes(q);
-        row.classList.toggle('search-hidden', !match);
-        if (match) anyMatch = true;
+      const cards = Array.from(sec.querySelectorAll('.card'));
+      const primaryHeading = sec.querySelector(':scope > .section-label');
+      const primaryMatch = primaryHeading ? primaryHeading.textContent.toLowerCase().includes(q) : false;
+      let secAnyMatch = false;
+      for (const card of cards) {
+        const prev = card.previousElementSibling;
+        const ownHeading = (prev && prev.classList.contains('section-label')) ? prev : null;
+        const headingMatch = ownHeading
+          ? ownHeading.textContent.toLowerCase().includes(q)
+          : primaryMatch;
+        const rows = Array.from(card.querySelectorAll('.setting-row'));
+        const shortcuts = Array.from(card.querySelectorAll('.shortcut-item'));
+        const extItems = Array.from(card.querySelectorAll('.ext-item'));
+        let cardAnyMatch = false;
+        for (const row of rows) {
+          const match = headingMatch || row.textContent.toLowerCase().includes(q);
+          row.classList.toggle('search-hidden', !match);
+          if (match) cardAnyMatch = true;
+        }
+        for (const item of shortcuts) {
+          const match = headingMatch || item.textContent.toLowerCase().includes(q);
+          item.classList.toggle('search-hidden', !match);
+          if (match) cardAnyMatch = true;
+        }
+        for (const item of extItems) {
+          const match = headingMatch || item.textContent.toLowerCase().includes(q);
+          item.classList.toggle('search-hidden', !match);
+          if (match) cardAnyMatch = true;
+        }
+        if (!rows.length && !shortcuts.length && !extItems.length) cardAnyMatch = headingMatch;
+        card.classList.toggle('search-hidden', !cardAnyMatch);
+        if (ownHeading && ownHeading !== primaryHeading) {
+          ownHeading.classList.toggle('search-hidden', !cardAnyMatch);
+        }
+        if (cardAnyMatch) secAnyMatch = true;
       }
-      for (const item of shortcuts) {
-        const match = sectionMatch || item.textContent.toLowerCase().includes(q);
-        item.classList.toggle('search-hidden', !match);
-        if (match) anyMatch = true;
+      if (primaryHeading) {
+        const firstCard = cards[0];
+        const showPrimary = secAnyMatch && (!firstCard || !firstCard.classList.contains('search-hidden'));
+        primaryHeading.classList.toggle('search-hidden', !showPrimary);
       }
-      for (const item of vpnItems) {
-        const match = sectionMatch || item.textContent.toLowerCase().includes(q);
-        item.classList.toggle('search-hidden', !match);
-        if (match) anyMatch = true;
-      }
-      if (!rows.length && !shortcuts.length && !vpnItems.length) anyMatch = sectionMatch;
-      sec.classList.toggle('search-hidden', !anyMatch);
-      if (anyMatch) visibleSections += 1;
+      sec.classList.toggle('search-hidden', !secAnyMatch);
+      if (secAnyMatch) visibleSections += 1;
     }
     searchEmpty.classList.toggle('visible', visibleSections === 0);
   }
@@ -2296,11 +2689,9 @@
 
   let lastSettingsSectionSeq = 0;
   let lastSettingsFilterSite = null;
-  let lastSettingsState = null;
 
   window.__veloUpdateNewTab = function(state) {
     if (!state) return;
-    lastSettingsState = state;
     const isIncog = Boolean(state.is_incognito);
     document.body.classList.toggle('incognito', isIncog);
     document.documentElement.dataset.theme = (!isIncog && state.theme) ? state.theme : 'default';
@@ -2308,6 +2699,15 @@
       document.documentElement.style.setProperty('--accent', state.accent_hex);
     } else if (isIncog) {
       document.documentElement.style.setProperty('--accent', '#a78bfa');
+    } else {
+      document.documentElement.style.removeProperty('--accent');
+    }
+    if (!isIncog && typeof state.accent_tint_hex === 'string' && /^#[0-9a-fA-F]{6}$/.test(state.accent_tint_hex)) {
+      document.documentElement.style.setProperty('--accent-tint', state.accent_tint_hex);
+      document.documentElement.dataset.tinted = 'true';
+    } else {
+      delete document.documentElement.dataset.tinted;
+      document.documentElement.style.removeProperty('--accent-tint');
     }
 
     const themeSel = document.getElementById('theme-select');
@@ -2328,6 +2728,18 @@
       compactToggle.disabled = isIncog;
     }
 
+    const collapseToggle = document.getElementById('collapse-tabs-toggle');
+    if (collapseToggle) {
+      collapseToggle.checked = Boolean(state.collapse_tabs);
+      collapseToggle.disabled = isIncog;
+    }
+
+    const langSel = document.getElementById('preferred-language-select');
+    if (langSel) {
+      langSel.value = state.preferred_language || 'en-US';
+      langSel.disabled = isIncog;
+    }
+
     const vertToggle = document.getElementById('vertical-tabs-toggle');
     if (vertToggle) {
       vertToggle.checked = Boolean(state.vertical_tabs);
@@ -2343,7 +2755,11 @@
       if (el) el.disabled = isIncog;
     });
     cachedCreds = isIncog ? [] : (Array.isArray(state.credentials) ? state.credentials : []);
-    renderCredentialsList();
+    const credsSig = `${isIncog ? 1 : 0}|${JSON.stringify(cachedCreds)}`;
+    if (settingsListSigs.creds !== credsSig) {
+      settingsListSigs.creds = credsSig;
+      renderCredentialsList();
+    }
 
     const minimalToggle = document.getElementById('minimal-url-toggle');
     if (minimalToggle) {
@@ -2355,11 +2771,25 @@
       forceDarkToggle.checked = Boolean(state.force_dark_mode);
     }
 
-    const activeAccent = state.accent_color || 'sky';
-    document.querySelectorAll('#accent-swatches .swatch-btn').forEach((btn) => {
-      btn.setAttribute('aria-pressed', String(btn.dataset.accent === activeAccent));
+    const activeAccent = state.accent_color || 'slate';
+    const customHex = (!isIncog && typeof state.custom_accent_hex === 'string' && /^#[0-9a-fA-F]{6}$/.test(state.custom_accent_hex))
+      ? state.custom_accent_hex
+      : null;
+    document.querySelectorAll('#accent-swatches .swatch-btn[data-accent]').forEach((btn) => {
+      btn.setAttribute('aria-pressed', String(!customHex && btn.dataset.accent === activeAccent));
       btn.disabled = isIncog;
     });
+    if (customAccentBtn && customAccentInput) {
+      customAccentBtn.disabled = isIncog;
+      customAccentBtn.setAttribute('aria-pressed', String(Boolean(customHex)));
+      customAccentBtn.classList.toggle('has-custom', Boolean(customHex));
+      if (customHex) {
+        customAccentBtn.style.setProperty('--custom-swatch-color', customHex);
+        customAccentInput.value = customHex;
+      } else {
+        customAccentBtn.style.removeProperty('--custom-swatch-color');
+      }
+    }
 
     const bmSel = document.getElementById('bookmark-bar-select');
     if (bmSel && state.bookmark_bar_visibility) {
@@ -2376,6 +2806,7 @@
     const seSel = document.getElementById('search-engine-select');
     if (seSel && state.search_engine) {
       seSel.value = state.search_engine;
+      updateSettingsEnginePreview(state.search_engine);
       seSel.disabled = isIncog;
     }
 
@@ -2458,7 +2889,9 @@
     const defPermsEl = document.getElementById('settings-default-perms-list');
     const defs = Array.isArray(state.default_permissions) ? state.default_permissions : [];
     const permLabelMap = new Map(defs.map((d) => [d.kind, d.label]));
-    if (defPermsEl) {
+    const defPermsSig = `${isIncog ? 1 : 0}|${JSON.stringify(defs)}`;
+    if (defPermsEl && settingsListSigs.defPerms !== defPermsSig) {
+      settingsListSigs.defPerms = defPermsSig;
       defPermsEl.textContent = '';
       for (const d of defs) {
         const row = document.createElement('div');
@@ -2498,7 +2931,9 @@
     if (clearAllPermsBtn) {
       clearAllPermsBtn.disabled = isIncog || siteRules.length === 0;
     }
-    if (sitePermsEl) {
+    const sitePermsSig = `${isIncog ? 1 : 0}|${JSON.stringify(siteRules)}`;
+    if (sitePermsEl && settingsListSigs.sitePerms !== sitePermsSig) {
+      settingsListSigs.sitePerms = sitePermsSig;
       sitePermsEl.textContent = '';
       if (!siteRules.length) {
         const empty = document.createElement('div');
@@ -2613,6 +3048,51 @@
     document.getElementById('btn-ext-packed').disabled = isIncog;
     document.getElementById('btn-ext-refresh').disabled = isIncog;
 
+    const verTitle = document.getElementById('update-version-title');
+    if (verTitle && state.app_version) {
+      verTitle.textContent = `TPT Browser v${state.app_version}`;
+    }
+    const sidebarVer = document.getElementById('sidebar-app-version');
+    if (sidebarVer && state.app_version) {
+      sidebarVer.textContent = `v ${state.app_version}`;
+    }
+    const autoUpdToggle = document.getElementById('auto-update-exit-toggle');
+    if (autoUpdToggle) {
+      autoUpdToggle.checked = state.auto_update_on_exit !== false;
+      autoUpdToggle.disabled = isIncog;
+    }
+    const updDesc = document.getElementById('update-status-desc');
+    const btnCheckUpd = document.getElementById('btn-check-update');
+    const btnRestartUpd = document.getElementById('btn-restart-update');
+    const btnDlUpd = document.getElementById('btn-download-update');
+    const us = state.update_status || { state: 'idle' };
+    if (updDesc && btnCheckUpd && btnRestartUpd && btnDlUpd) {
+      btnRestartUpd.style.display = 'none';
+      btnDlUpd.style.display = 'none';
+      btnCheckUpd.disabled = false;
+      if (us.state === 'checking') {
+        updDesc.textContent = 'Checking for updates...';
+        btnCheckUpd.disabled = true;
+      } else if (us.state === 'downloading') {
+        updDesc.textContent = `Downloading v${us.version || ''}...`;
+        btnCheckUpd.disabled = true;
+      } else if (us.state === 'up_to_date') {
+        updDesc.textContent = `You are up to date (v${us.current_version || state.app_version || ''}).`;
+      } else if (us.state === 'ready') {
+        updDesc.textContent = `Update v${us.version || ''} is verified and ready to install.`;
+        btnRestartUpd.style.display = '';
+        latestReleaseUrl = us.release_url || '';
+      } else if (us.state === 'available') {
+        updDesc.textContent = `Update v${us.version || ''} is available on GitHub Releases.`;
+        btnDlUpd.style.display = '';
+        latestReleaseUrl = us.release_url || '';
+      } else if (us.state === 'error') {
+        updDesc.textContent = us.message || 'Update check failed.';
+      } else {
+        updDesc.textContent = 'Checks GitHub Releases for SHA-256 verified updates.';
+      }
+    }
+
     const extStatusEl = document.getElementById('extensions-status');
     if (extStatusEl) {
       const msg = (!isIncog && state.extension_status) ? String(state.extension_status) : '';
@@ -2625,6 +3105,38 @@
     if (importBmBtn) importBmBtn.disabled = isIncog;
     if (importPwBtn) importPwBtn.disabled = isIncog;
     if (exportPwBtn) exportPwBtn.disabled = isIncog;
+    const browserSel = document.getElementById('browser-import-select');
+    const browserBmToggle = document.getElementById('browser-import-bookmarks');
+    const browserStToggle = document.getElementById('browser-import-settings');
+    const browserImpBtn = document.getElementById('btn-import-from-browser');
+    const detected = (!isIncog && Array.isArray(state.detected_browsers)) ? state.detected_browsers : [];
+    const detectedSig = `${isIncog ? 1 : 0}|${JSON.stringify(detected)}`;
+    if (browserSel && settingsListSigs.detectedBrowsers !== detectedSig) {
+      settingsListSigs.detectedBrowsers = detectedSig;
+      const prev = browserSel.value;
+      browserSel.textContent = '';
+      if (!detected.length) {
+        const opt = document.createElement('option');
+        opt.value = '';
+        opt.textContent = 'No installed browsers found';
+        browserSel.appendChild(opt);
+      } else {
+        for (const p of detected) {
+          const opt = document.createElement('option');
+          opt.value = p.id;
+          opt.textContent = `${p.browser} (${p.profile_name})`;
+          browserSel.appendChild(opt);
+        }
+        if (prev && detected.some((p) => p.id === prev)) {
+          browserSel.value = prev;
+        }
+      }
+    }
+    const noBrowsers = !detected.length;
+    if (browserSel) browserSel.disabled = isIncog || noBrowsers;
+    if (browserBmToggle) browserBmToggle.disabled = isIncog || noBrowsers;
+    if (browserStToggle) browserStToggle.disabled = isIncog || noBrowsers;
+    if (browserImpBtn) browserImpBtn.disabled = isIncog || noBrowsers;
     const xferMsg = state.data_transfer_status ? String(state.data_transfer_status) : '';
     for (const statusId of ['data-transfer-status', 'pw-transfer-status']) {
       const el = document.getElementById(statusId);
@@ -2635,9 +3147,11 @@
     }
 
     const extListEl = document.getElementById('extensions-list');
-    if (extListEl) {
+    const exts = (!isIncog && Array.isArray(state.extensions)) ? state.extensions : [];
+    const extsSig = `${isIncog ? 1 : 0}|${JSON.stringify(exts)}`;
+    if (extListEl && settingsListSigs.exts !== extsSig) {
+      settingsListSigs.exts = extsSig;
       extListEl.textContent = '';
-      const exts = (!isIncog && Array.isArray(state.extensions)) ? state.extensions : [];
       if (exts.length === 0) {
         const emptyEl = document.createElement('div');
         emptyEl.className = 'ext-empty';
@@ -2744,16 +3258,22 @@
 
     if (state.settings_section && state.settings_section_seq && state.settings_section_seq !== lastSettingsSectionSeq) {
       const targetMap = {
-        profiles: 'profiles-section',
+        profiles: 'get-started-section',
         appearance: 'appearance-section',
-        search: 'search-section',
-        tabs: 'tabs-section',
+        shields: 'shields-section',
         privacy: 'privacy-section',
-        passwords: 'passwords-section',
         vpn: 'vpn-section',
-        downloads: 'downloads-section',
+        search: 'search-section',
         extensions: 'extensions-section',
-        shortcuts: 'shortcuts-section',
+        passwords: 'passwords-section',
+        languages: 'languages-section',
+        downloads: 'downloads-section',
+        tabs: 'system-section',
+        shortcuts: 'system-section',
+        system: 'system-section',
+        reset: 'reset-section',
+        updates: 'about-section',
+        about: 'about-section',
       };
       const targetId = targetMap[state.settings_section];
       if (targetId) {
@@ -2774,9 +3294,12 @@
     const createProfBtn = document.getElementById('btn-create-profile');
     if (newProfInput) newProfInput.disabled = isIncog;
     if (createProfBtn) createProfBtn.disabled = isIncog;
-    if (profilesEl && Array.isArray(state.profiles)) {
+    const activeProfId = state.active_profile ? state.active_profile.id : 'default';
+    const profilesSig = `${isIncog ? 1 : 0}|${activeProfId}|${JSON.stringify(state.profiles || [])}`;
+    if (profilesEl && Array.isArray(state.profiles) && settingsListSigs.profiles !== profilesSig) {
+      settingsListSigs.profiles = profilesSig;
       profilesEl.textContent = '';
-      const activeId = state.active_profile ? state.active_profile.id : 'default';
+      const activeId = activeProfId;
       for (const prof of state.profiles) {
         const item = document.createElement('div');
         item.className = 'ext-item';
@@ -2790,7 +3313,7 @@
 
         const dot = document.createElement('span');
         dot.style.cssText = 'width:12px;height:12px;border-radius:999px;display:inline-block;flex:none;';
-        dot.style.backgroundColor = /^#[0-9a-fA-F]{6}$/.test(prof.color_hex || '') ? prof.color_hex : '#38bdf8';
+        dot.style.backgroundColor = /^#[0-9a-fA-F]{6}$/.test(prof.color_hex || '') ? prof.color_hex : '#e6e6e6';
         titleRow.appendChild(dot);
 
         const nameEl = document.createElement('span');
@@ -2869,7 +3392,6 @@
 
     const vpn = state.vpn || {};
     const vpnToggle = document.getElementById('vpn-enabled-toggle');
-    const quickBtn = document.getElementById('btn-vpn-quick-connect');
     const ksToggle = document.getElementById('vpn-kill-switch-toggle');
     const nsSel = document.getElementById('vpn-netshield-select');
     const nsCounters = document.getElementById('vpn-netshield-counters');
@@ -2877,8 +3399,6 @@
     const entrySel = document.getElementById('vpn-entry-server-select');
     const protoSel = document.getElementById('vpn-protocol-select');
     const portOvInp = document.getElementById('vpn-port-override-input');
-    const portApplyBtn = document.getElementById('btn-vpn-apply-port');
-    const optBtn = document.getElementById('btn-vpn-optimize');
     const autoOptToggle = document.getElementById('vpn-auto-optimize-toggle');
     const routeTelEl = document.getElementById('vpn-route-telemetry');
     const dohSel = document.getElementById('vpn-doh-select');
@@ -2887,10 +3407,6 @@
     const vpnBadge = document.getElementById('vpn-status-badge');
     const vpnDesc = document.getElementById('vpn-telemetry-desc');
     const bypassInp = document.getElementById('vpn-bypass-input');
-    const bypassSaveBtn = document.getElementById('btn-vpn-save-bypass');
-    const discoverBtn = document.getElementById('btn-vpn-discover');
-    const importInp = document.getElementById('vpn-import-input');
-    const importBtn = document.getElementById('btn-vpn-import');
     const srvListEl = document.getElementById('vpn-servers-list');
     const servers = Array.isArray(vpn.servers) ? vpn.servers : [];
     const getMetric = (s, key) => (
@@ -2913,19 +3429,23 @@
     if (mhToggle) mhToggle.checked = Boolean(vpn.multihop_enabled);
     if (entrySel && document.activeElement !== entrySel) {
       const entryCandidates = servers.filter((s) => s && s.id !== vpn.active_server_id && s.protocol !== 'direct_doh');
-      entrySel.textContent = '';
-      const autoOpt = document.createElement('option');
-      autoOpt.value = '';
-      autoOpt.textContent = 'Auto (Best Entry)';
-      entrySel.appendChild(autoOpt);
-      for (const s of entryCandidates) {
-        const o = document.createElement('option');
-        o.value = s.id;
-        const cc = getMetric(s, 'country_code') || s.country || '';
-        o.textContent = cc ? `[${cc}] ${s.name}` : (s.name || s.id);
-        entrySel.appendChild(o);
-      }
       const targetEntry = vpn.entry_server_id || '';
+      const entrySig = `${targetEntry}|${entryCandidates.map((s) => `${s.id}:${getMetric(s, 'country_code') || s.country || ''}:${s.name || ''}`).join('|')}`;
+      if (settingsListSigs.vpnEntry !== entrySig) {
+        settingsListSigs.vpnEntry = entrySig;
+        entrySel.textContent = '';
+        const autoOpt = document.createElement('option');
+        autoOpt.value = '';
+        autoOpt.textContent = 'Auto (Best Entry)';
+        entrySel.appendChild(autoOpt);
+        for (const s of entryCandidates) {
+          const o = document.createElement('option');
+          o.value = s.id;
+          const cc = getMetric(s, 'country_code') || s.country || '';
+          o.textContent = cc ? `[${cc}] ${s.name}` : (s.name || s.id);
+          entrySel.appendChild(o);
+        }
+      }
       entrySel.value = Array.from(entrySel.options).some((o) => o.value === targetEntry) ? targetEntry : '';
     }
     const activeSrv = servers.find((s) => s && s.id === vpn.active_server_id);
@@ -3049,12 +3569,15 @@
     }
 
     const syncBtn = document.getElementById('btn-vpn-sync-regions');
-    if (syncBtn && syncBtn.textContent === 'Syncing...') {
+    if (syncBtn && syncBtn.dataset.syncing === '1') {
+      syncBtn.dataset.syncing = '';
       syncBtn.textContent = 'Sync Multi-Region';
     }
     const onlineServers = servers.filter((s) => getMetric(s, 'reachable') !== false || s.id === vpn.active_server_id);
     const filteredServers = onlineServers;
-    if (srvListEl) {
+    const srvSig = `${isIncog ? 1 : 0}|${vpn.active_server_id || ''}|${JSON.stringify(filteredServers)}|${JSON.stringify(vpn.server_metrics || {})}`;
+    if (srvListEl && settingsListSigs.vpnServers !== srvSig) {
+      settingsListSigs.vpnServers = srvSig;
       srvListEl.textContent = '';
       for (const s of filteredServers) {
         const item = document.createElement('div');
@@ -3145,9 +3668,12 @@
     const shortcutsEl = document.getElementById('shortcuts-list');
     const resetShortcutsBtn = document.getElementById('btn-reset-shortcuts');
     if (resetShortcutsBtn) resetShortcutsBtn.disabled = isIncog;
-    if (shortcutsEl && Array.isArray(state.shortcuts)) {
+    const shortcutsQ = (searchInput && searchInput.value ? searchInput.value : '').trim().toLowerCase();
+    const shortcutsSig = `${isIncog ? 1 : 0}|${recordingShortcutAction || ''}|${shortcutsQ}|${JSON.stringify(state.shortcuts || [])}`;
+    if (shortcutsEl && Array.isArray(state.shortcuts) && settingsListSigs.shortcuts !== shortcutsSig) {
+      settingsListSigs.shortcuts = shortcutsSig;
       shortcutsEl.textContent = '';
-      const q = (searchInput && searchInput.value ? searchInput.value : '').trim().toLowerCase();
+      const q = shortcutsQ;
       for (const sc of state.shortcuts) {
         const row = document.createElement('div');
         row.className = 'shortcut-item';
@@ -3165,6 +3691,7 @@
         keyBtn.disabled = isIncog;
         keyBtn.addEventListener('click', () => {
           recordingShortcutAction = sc.action;
+          settingsListSigs.shortcuts = null;
           keyBtn.classList.add('recording');
           keyBtn.textContent = 'Press keys…';
         });

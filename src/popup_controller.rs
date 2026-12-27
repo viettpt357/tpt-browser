@@ -1,17 +1,108 @@
 use super::*;
 
+const EXTENSION_POPUP_INIT_JS: &str = r#"(function(){
+  if (window.__tptExtPopupInit) return;
+  window.__tptExtPopupInit = true;
+  function post(msg) {
+    try {
+      if (window.ipc && typeof window.ipc.postMessage === 'function') {
+        window.ipc.postMessage(JSON.stringify(msg));
+      }
+    } catch (_) {}
+  }
+  const origClose = window.close;
+  try {
+    window.close = function() {
+      post({ kind: 'close_extension_popup' });
+      try { if (typeof origClose === 'function') origClose.call(window); } catch (_) {}
+    };
+  } catch (_) {}
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !e.defaultPrevented) {
+      post({ kind: 'close_extension_popup' });
+    }
+  });
+  let lastW = 0, lastH = 0, raf = 0;
+  function measure() {
+    const body = document.body;
+    const de = document.documentElement;
+    if (body) {
+      const cs = getComputedStyle(body);
+      const mx = (parseFloat(cs.marginLeft) || 0) + (parseFloat(cs.marginRight) || 0);
+      const my = (parseFloat(cs.marginTop) || 0) + (parseFloat(cs.marginBottom) || 0);
+      const rect = body.getBoundingClientRect();
+      const w = Math.ceil(Math.max(rect.width, body.scrollWidth) + mx);
+      const h = Math.ceil(Math.max(rect.height, body.scrollHeight) + my);
+      if (w >= 60 && h >= 40) return [w, h];
+    }
+    const w = Math.ceil(de ? de.scrollWidth : 0);
+    const h = Math.ceil(de ? de.scrollHeight : 0);
+    return [w, h];
+  }
+  function reportSize() {
+    raf = 0;
+    const [w, h] = measure();
+    if (w >= 60 && h >= 40 && (Math.abs(w - lastW) >= 2 || Math.abs(h - lastH) >= 2)) {
+      lastW = w;
+      lastH = h;
+      post({ kind: 'resize_extension_popup', width: w, height: h });
+    }
+  }
+  function schedule() {
+    if (!raf) raf = requestAnimationFrame(reportSize);
+  }
+  function attachObservers() {
+    schedule();
+    try {
+      const ro = new ResizeObserver(schedule);
+      if (document.body) ro.observe(document.body);
+      else if (document.documentElement) ro.observe(document.documentElement);
+    } catch (_) {}
+    try {
+      if (document.body) {
+        const mo = new MutationObserver(schedule);
+        mo.observe(document.body, { childList: true, subtree: true, attributes: true });
+      }
+    } catch (_) {}
+  }
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', attachObservers, { once: true });
+  } else {
+    attachObservers();
+  }
+  window.addEventListener('load', schedule, { once: true });
+})();"#;
+
 impl BrowserController {
+    pub(super) fn cancel_all_permission_prompts(&mut self) {
+        if let Some(active) = self.active_permission_prompt.take() {
+            complete_pending_permission_request(active.request_id, false, false);
+        }
+        for queued in self.pending_permission_prompts.drain(..) {
+            complete_pending_permission_request(queued.request_id, false, false);
+        }
+    }
+
+    pub(super) fn dismiss_active_permission_prompt_only(&mut self) {
+        if let Some(active) = self.active_permission_prompt.take() {
+            complete_pending_permission_request(active.request_id, false, false);
+        }
+    }
+
     pub(super) fn hide_bookmark_popup_inner(&mut self, from_blur: bool, cancel_page_menu: bool) {
+        let was_perm_prompt = self
+            .bookmark_popup
+            .as_ref()
+            .is_some_and(|p| p.open_mode.as_deref() == Some("permission_prompt"));
         Self::hide_owned_popup(&mut self.bookmark_popup, from_blur);
         if cancel_page_menu {
             cancel_pending_page_context_menu();
             self.last_page_context_menu = None;
         }
-        if let Some(active) = self.active_permission_prompt.take() {
-            complete_pending_permission_request(active.request_id, false, false);
-            for queued in self.pending_permission_prompts.drain(..) {
-                complete_pending_permission_request(queued.request_id, false, false);
-            }
+        if from_blur && was_perm_prompt {
+            self.dismiss_active_permission_prompt_only();
+        } else if !from_blur {
+            self.cancel_all_permission_prompts();
         }
     }
 
@@ -30,6 +121,7 @@ impl BrowserController {
         for p in [
             &self.bookmark_popup,
             &self.settings_popup,
+            &self.extension_popup,
             &self.tab_hover_popup,
             &self.omnibox_popup,
         ]
@@ -47,6 +139,14 @@ impl BrowserController {
 
     pub(super) fn hide_settings_popup(&mut self, from_blur: bool) {
         Self::hide_owned_popup(&mut self.settings_popup, from_blur);
+    }
+
+    pub(super) fn hide_extension_popup(&mut self, from_blur: bool) {
+        self.extension_popup_shown_at = None;
+        Self::hide_owned_popup(&mut self.extension_popup, from_blur);
+        if let Some(p) = &self.extension_popup {
+            let _ = p.webview.load_url("about:blank");
+        }
     }
 
     pub(super) fn hide_tab_hover_popup(&mut self) {
@@ -223,6 +323,7 @@ impl BrowserController {
     pub(super) fn hide_all_popups(&mut self) {
         self.hide_bookmark_popup(false);
         self.hide_settings_popup(false);
+        self.hide_extension_popup(false);
         self.hide_tab_hover_popup();
         self.hide_omnibox_popup();
         self.hide_fullscreen_exit_popup();
@@ -247,6 +348,16 @@ impl BrowserController {
         Self::should_hide_popup_host_on_blur(self.settings_popup.as_ref())
     }
 
+    pub(super) fn should_hide_extension_popup_on_blur(&self) -> bool {
+        if self
+            .extension_popup_shown_at
+            .is_some_and(|at| at.elapsed() < Duration::from_millis(350))
+        {
+            return false;
+        }
+        Self::should_hide_popup_host_on_blur(self.extension_popup.as_ref())
+    }
+
     pub(super) fn default_new_tab_url(&self) -> String {
         self.state
             .read()
@@ -258,7 +369,14 @@ impl BrowserController {
     pub(super) fn apply_popup_theme_fields(&self, val: &mut serde_json::Value) {
         if let (Ok(st), Some(obj)) = (self.state.read(), val.as_object_mut()) {
             obj.insert("theme".into(), serde_json::json!(st.theme));
-            obj.insert("accent_hex".into(), serde_json::json!(st.accent_color.hex()));
+            obj.insert(
+                "accent_hex".into(),
+                serde_json::json!(st.effective_accent_hex()),
+            );
+            obj.insert(
+                "accent_tint_hex".into(),
+                serde_json::json!(st.accent_tint_hex()),
+            );
         }
     }
 
@@ -271,7 +389,7 @@ impl BrowserController {
                 .unwrap_or(false)
     }
 
-    pub(super) fn build_app_menu_payload(&self, fresh_open: bool) -> Option<String> {
+    pub(super) fn build_app_menu_value(&self, fresh_open: bool) -> Option<serde_json::Value> {
         let state_guard = self.state.read().ok()?;
         let active_tab = self.tabs.active_tab();
         let active_url = active_tab
@@ -304,8 +422,7 @@ impl BrowserController {
                 })
                 .collect()
         };
-        let active_origin_cred_count = active_origin_creds.len();
-        let mut val = serde_json::json!({
+        Some(serde_json::json!({
             "mode": "app_menu",
             "is_incognito": self.is_incognito,
             "fresh_open": fresh_open,
@@ -321,14 +438,17 @@ impl BrowserController {
             "force_dark_mode": self.is_force_dark_enabled(),
             "force_dark_for_active_site": self.is_force_dark_enabled_for_url(&active_url),
             "split_active": self.split_tabs.get().is_some(),
-            "active_origin_cred_count": active_origin_cred_count,
             "active_origin_creds": active_origin_creds,
             "active_url": active_url,
             "active_host": extract_host(&active_url),
             "theme": state_guard.theme,
-            "accent_hex": state_guard.accent_color.hex(),
-        });
-        let _ = &mut val;
+            "accent_hex": state_guard.effective_accent_hex(),
+            "accent_tint_hex": state_guard.accent_tint_hex(),
+        }))
+    }
+
+    pub(super) fn build_app_menu_payload(&self, fresh_open: bool) -> Option<String> {
+        let val = self.build_app_menu_value(fresh_open)?;
         serde_json::to_string(&val).ok()
     }
 
@@ -349,6 +469,49 @@ impl BrowserController {
         target_id: Option<u64>,
         parent_folder_id: Option<u64>,
     ) -> Option<serde_json::Value> {
+        if mode == "back_history" || mode == "forward_history" {
+            let tab = self.tabs.active_tab()?;
+            let is_back = mode == "back_history";
+            let stack = if is_back {
+                &tab.back_stack
+            } else {
+                &tab.forward_stack
+            };
+            if stack.is_empty() {
+                return None;
+            }
+            let state_guard = (!self.is_incognito).then(|| self.state.read().ok()).flatten();
+            let entries: Vec<serde_json::Value> = stack
+                .iter()
+                .rev()
+                .take(15)
+                .enumerate()
+                .map(|(i, url)| {
+                    let title = state_guard
+                        .as_ref()
+                        .and_then(|st| {
+                            st.history
+                                .iter()
+                                .find(|h| h.url == *url && !h.title.trim().is_empty())
+                                .map(|h| h.title.clone())
+                        })
+                        .unwrap_or_else(|| {
+                            tpt_browser::tab_manager::TabInfo::default_title_for_url(url)
+                        });
+                    serde_json::json!({
+                        "steps": i + 1,
+                        "title": title,
+                        "url": url,
+                    })
+                })
+                .collect();
+            return Some(serde_json::json!({
+                "mode": mode,
+                "is_incognito": self.is_incognito,
+                "tab_history_dir": if is_back { "back" } else { "forward" },
+                "tab_history": entries,
+            }));
+        }
         if mode == "tab_context" {
             let tab_id = target_id?;
             let tabs = self.tabs.tabs();
@@ -371,7 +534,6 @@ impl BrowserController {
                     "volume": t.volume,
                     "group_id": t.group_id,
                     "in_split": self.split_tabs.get().is_some_and(|(l, r)| l == t.id || r == t.id),
-                    "split_active": self.split_tabs.get().is_some(),
                 },
                 "groups": self.tabs.groups(),
                 "tab_index": tab_index,
@@ -456,9 +618,7 @@ impl BrowserController {
             return Some(val);
         }
         if mode == "app_menu" {
-            return self
-                .build_app_menu_payload(true)
-                .and_then(|s| serde_json::from_str(&s).ok());
+            return self.build_app_menu_value(true);
         }
         if mode == "profile_menu" {
             let reg = self.profiles.read().ok()?;
@@ -482,6 +642,24 @@ impl BrowserController {
             });
             return Some(val);
         }
+        if mode == "extensions_menu" {
+            let val = serde_json::json!({
+                "mode": "extensions_menu",
+                "is_incognito": self.is_incognito,
+                "extensions": self.cached_extensions,
+                "status": self.extension_status,
+            });
+            return Some(val);
+        }
+        if mode == "search_engine_menu" {
+            let val = serde_json::json!({
+                "mode": "search_engine_menu",
+                "is_incognito": self.is_incognito,
+                "search_engine": self.search_engine(),
+                "search_engine_label": self.search_engine().label(),
+            });
+            return Some(val);
+        }
         if mode == "volume_menu" {
             let active_id = self.tabs.active_tab_id();
             let tabs: Vec<serde_json::Value> = self
@@ -493,7 +671,6 @@ impl BrowserController {
                         "id": t.id,
                         "title": t.title,
                         "url": t.url,
-                        "favicon_data_url": t.favicon_data_url,
                         "active": t.id == active_id,
                         "audible": t.audible,
                         "muted": t.muted,
@@ -505,7 +682,6 @@ impl BrowserController {
             let val = serde_json::json!({
                 "mode": "volume_menu",
                 "is_incognito": self.is_incognito,
-                "active_tab_id": active_id,
                 "tabs": tabs,
             });
             return Some(val);
@@ -529,7 +705,6 @@ impl BrowserController {
                 "origin": prompt.origin,
                 "host": prompt.host,
                 "kind": prompt.kind,
-                "kind_label": prompt.kind.label(),
                 "queued_count": self.pending_permission_prompts.len(),
             });
             return Some(val);
@@ -630,6 +805,26 @@ impl BrowserController {
                 BrowserState::default_permission_entries(&state_guard.default_permissions),
             )
         };
+        let (allowed_popup_hosts, allowed_local_network_hosts) = if self.is_incognito {
+            let popups = self
+                .incognito_allowed_popup_hosts
+                .as_ref()
+                .and_then(|l| l.read().ok())
+                .map(|g| g.clone())
+                .unwrap_or_default();
+            let local_net = self
+                .incognito_allowed_local_network_hosts
+                .as_ref()
+                .and_then(|l| l.read().ok())
+                .map(|g| g.clone())
+                .unwrap_or_default();
+            (popups, local_net)
+        } else {
+            (
+                state_guard.allowed_popup_hosts.clone(),
+                state_guard.allowed_local_network_hosts.clone(),
+            )
+        };
         let val = serde_json::json!({
             "is_incognito": self.is_incognito,
             "active_url": active_url,
@@ -640,12 +835,29 @@ impl BrowserController {
             "site_permissions": site_permissions,
             "default_permissions": default_permissions,
             "observed_permissions": self.observed_permissions,
+            "block_popups": state_guard.block_popups,
+            "allowed_popup_hosts": allowed_popup_hosts,
+            "block_local_network": state_guard.block_local_network,
+            "allowed_local_network_hosts": allowed_local_network_hosts,
             "cookies": self.cached_cookies,
             "force_default_tab": force_default_tab,
             "theme": state_guard.theme,
-            "accent_hex": state_guard.accent_color.hex(),
+            "accent_hex": state_guard.effective_accent_hex(),
+            "accent_tint_hex": state_guard.accent_tint_hex(),
         });
         serde_json::to_string(&val).ok()
+    }
+
+    pub(super) fn popup_lang_script(&self) -> String {
+        let lang = self
+            .state
+            .read()
+            .ok()
+            .and_then(|s| s.preferred_language.clone())
+            .unwrap_or_else(|| "en-US".to_string());
+        let lang_raw = serde_json::to_string(&lang).unwrap_or_else(|_| "\"en-US\"".to_string());
+        let lang_js = Self::escape_script_json(&lang_raw);
+        format!("window.__veloApplyLang && window.__veloApplyLang({lang_js});")
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -697,6 +909,7 @@ impl BrowserController {
             .with_transparent(transparent)
             .with_background_color(if transparent { (0, 0, 0, 0) } else { popup_bg })
             .with_additional_browser_args(browser_args)
+            .with_initialization_script(UI_I18N_JS)
             .with_html(html)
             .with_devtools(false)
             .with_navigation_handler(move |url| {
@@ -730,6 +943,145 @@ impl BrowserController {
             open_folder_id: None,
             last_blur_hide: None,
         })
+    }
+
+    pub(super) fn ensure_extension_popup(
+        &mut self,
+        target_loop: &EventLoopWindowTarget<UserEvent>,
+        initial_url: &str,
+    ) -> Option<(&mut FloatingPopupHost, bool)> {
+        let is_light = self.is_light_popup_theme();
+        let mut newly_created = false;
+        if self.extension_popup.is_none() {
+            newly_created = true;
+            let popup_bg = if is_light { (248, 250, 252, 255) } else { POPUP_BG };
+            let init_w = 380.0;
+            let init_h = 480.0;
+            let popup_window = WindowBuilder::new()
+                .with_title("")
+                .with_decorations(false)
+                .with_resizable(false)
+                .with_visible(false)
+                .with_transparent(false)
+                .with_undecorated_shadow(false)
+                .with_skip_taskbar(true)
+                .with_owner_window(self.window.hwnd())
+                .with_inner_size(LogicalSize::new(init_w, init_h))
+                .build(target_loop)
+                .ok()?;
+            popup_window.set_background_color(Some(popup_bg));
+            apply_popup_dark_rounded_dwm(&popup_window, !is_light);
+
+            let main_window_id = self.window.id();
+            let scale = self.window.scale_factor();
+            let init_w_px = (init_w * scale).round().max(1.0) as i32;
+            let init_h_px = (init_h * scale).round().max(1.0) as i32;
+            let init_bounds = physical_rect(0, 0, init_w_px, init_h_px);
+            let proxy_nav = self.proxy.clone();
+            let proxy_ipc = self.proxy.clone();
+            let active_tab_id = self.tabs.active_tab_id();
+            let popup_webview = Self::new_webview_builder(&mut self.web_context, false)
+                .with_bounds(init_bounds)
+                .with_transparent(false)
+                .with_background_color(popup_bg)
+                .with_additional_browser_args(&self.browser_args)
+                .with_initialization_script(EXTENSION_POPUP_INIT_JS)
+                .with_url(initial_url)
+                .with_devtools(false)
+                .with_navigation_handler(|url| {
+                    let u = url.trim();
+                    u.eq_ignore_ascii_case("about:blank") || is_extension_url(u)
+                })
+                .with_new_window_req_handler(move |url, _| {
+                    if is_http_or_https(&url) || is_extension_url(&url) {
+                        let _ = proxy_nav.send_event(UserEvent::Window {
+                            window_id: main_window_id,
+                            kind: WindowEventKind::OpenPopupInNewTab {
+                                url,
+                                after_tab_id: active_tab_id,
+                            },
+                        });
+                    }
+                    NewWindowResponse::Deny
+                })
+                .with_ipc_handler(move |req| {
+                    let _ = proxy_ipc.send_event(UserEvent::Window {
+                        window_id: main_window_id,
+                        kind: WindowEventKind::ExtensionPopupIpcMessage {
+                            raw: req.body().clone(),
+                        },
+                    });
+                })
+                .build_as_child(&popup_window)
+                .ok()?;
+            self.extension_popup = Some(FloatingPopupHost {
+                window: popup_window,
+                webview: popup_webview,
+                visible: false,
+                pending_show: false,
+                ready: true,
+                pending_script: None,
+                desired_screen_xy: (0, 0),
+                last_size_px: (init_w_px, init_h_px),
+                anchor_right: true,
+                open_mode: Some("extension_popup".to_string()),
+                open_folder_id: None,
+                last_blur_hide: None,
+            });
+        }
+        self.extension_popup.as_mut().map(|p| (p, newly_created))
+    }
+
+    pub(super) fn show_extension_popup(
+        &mut self,
+        target_loop: &EventLoopWindowTarget<UserEvent>,
+        url: &str,
+    ) {
+        if self.is_incognito || !is_extension_url(url) {
+            return;
+        }
+        let ext_id = url
+            .split("://")
+            .nth(1)
+            .and_then(|rest| rest.split('/').next())
+            .unwrap_or("");
+        let is_disabled = self
+            .cached_extensions
+            .iter()
+            .any(|e| e.id.eq_ignore_ascii_case(ext_id) && !e.enabled);
+        if is_disabled {
+            return;
+        }
+        let anchor = self
+            .bookmark_popup
+            .as_ref()
+            .map(|p| (p.desired_screen_xy, p.anchor_right))
+            .unwrap_or_else(|| {
+                let (origin_x, origin_y) = window_client_origin_px(&self.window);
+                let (cw, _) = client_size_px(&self.window);
+                let scale = self.window.scale_factor();
+                let chrome_h = (CHROME_COMPACT_HEIGHT * scale).round() as i32;
+                ((origin_x + (cw - 12).max(8), origin_y + chrome_h), true)
+            });
+
+        self.hide_settings_popup(false);
+        self.hide_tab_hover_popup();
+        self.hide_omnibox_popup();
+
+        let Some((popup, newly_created)) = self.ensure_extension_popup(target_loop, url) else {
+            return;
+        };
+        popup.desired_screen_xy = anchor.0;
+        popup.anchor_right = anchor.1;
+        popup.pending_show = true;
+        popup.last_blur_hide = None;
+        if !newly_created {
+            let _ = popup.webview.load_url(url);
+        }
+        self.extension_popup_shown_at = Some(Instant::now());
+        // Show and focus extension popup before hiding bookmark popup so focus transfers directly.
+        self.resize_extension_popup(380.0, 480.0);
+        self.hide_bookmark_popup(false);
     }
 
     pub(super) fn ensure_bookmark_popup(
@@ -797,8 +1149,8 @@ impl BrowserController {
                 &self.browser_args,
                 self.is_incognito,
                 TAB_HOVER_POPUP_HTML,
-                200.0,
-                190.0,
+                236.0,
+                56.0,
                 true,
                 true,
                 false,
@@ -849,12 +1201,11 @@ impl BrowserController {
             return;
         }
         self.hide_settings_popup(false);
+        self.hide_extension_popup(false);
         self.hide_tab_hover_popup();
         self.hide_omnibox_popup();
         if mode != "permission_prompt" {
-            if let Some(active) = self.active_permission_prompt.take() {
-                complete_pending_permission_request(active.request_id, false, false);
-            }
+            self.cancel_all_permission_prompts();
         }
         if mode == "folder" {
             if let Some(fid) = target_id {
@@ -875,7 +1226,14 @@ impl BrowserController {
             }
         } else if matches!(
             mode,
-            "app_menu" | "profile_menu" | "vpn_menu" | "volume_menu" | "tab_search" | "task_manager"
+            "app_menu"
+                | "profile_menu"
+                | "vpn_menu"
+                | "volume_menu"
+                | "search_engine_menu"
+                | "extensions_menu"
+                | "tab_search"
+                | "task_manager"
         ) {
             if let Some(popup) = &mut self.bookmark_popup {
                 if popup.visible && popup.open_mode.as_deref() == Some(mode) {
@@ -918,6 +1276,8 @@ impl BrowserController {
             "profile_menu" => (312.0, 440.0),
             "vpn_menu" => (396.0, 660.0),
             "volume_menu" => (340.0, 420.0),
+            "search_engine_menu" => (220.0, 268.0),
+            "extensions_menu" => (336.0, 420.0),
             "group_context" => (272.0, 220.0),
             "password_prompt" => (310.0, 210.0),
             "permission_prompt" => (336.0, 176.0),
@@ -928,10 +1288,10 @@ impl BrowserController {
         let est_h_px = (est_h_log * scale).round().max(1.0) as i32;
 
         let open_folder = (mode == "folder").then_some(target_id).flatten();
+        let lang_js = self.popup_lang_script();
         let Some(popup) = self.ensure_bookmark_popup(target_loop) else {
             return;
         };
-        let was_visible = popup.visible;
         popup.desired_screen_xy = (desired_x, desired_y);
         popup.last_size_px = (est_w_px, est_h_px);
         popup.anchor_right = matches!(
@@ -940,6 +1300,7 @@ impl BrowserController {
                 | "profile_menu"
                 | "vpn_menu"
                 | "volume_menu"
+                | "extensions_menu"
                 | "password_prompt"
                 | "tab_search"
                 | "task_manager"
@@ -953,9 +1314,14 @@ impl BrowserController {
             popup.pending_script = None;
             set_webview_memory_level(&popup.webview, false);
             let _ = popup.webview.set_visible(true);
-            let _ = popup.webview.evaluate_script(&js);
+            let _ = popup.webview.evaluate_script(&format!("{js}{lang_js}"));
         } else {
-            popup.pending_script = Some(js);
+            popup.pending_script = Some(format!("{js}{lang_js}"));
+        }
+        if mode == "extensions_menu" && !self.is_incognito {
+            fetch_webview_extensions(&self.chrome_webview, self.window.id(), self.proxy.clone());
+        } else if mode == "task_manager" {
+            self.refresh_tab_memory_usage_if_needed(true);
         }
     }
 
@@ -982,9 +1348,7 @@ impl BrowserController {
         self.hide_settings_popup(false);
         self.hide_tab_hover_popup();
         self.hide_omnibox_popup();
-        if let Some(active) = self.active_permission_prompt.take() {
-            complete_pending_permission_request(active.request_id, false, false);
-        }
+        self.cancel_all_permission_prompts();
 
         let active_tab = self.tabs.active_tab();
         let can_go_back = active_tab.is_some_and(|t| t.can_go_back());
@@ -1058,11 +1422,11 @@ impl BrowserController {
         let est_w_px = (300.0 * scale).round().max(1.0) as i32;
         let est_h_px = (420.0 * scale).round().max(1.0) as i32;
 
+        let lang_js = self.popup_lang_script();
         let Some(popup) = self.ensure_bookmark_popup(target_loop) else {
             cancel_pending_page_context_menu();
             return;
         };
-        let was_visible = popup.visible;
         popup.desired_screen_xy = (desired_x, desired_y);
         popup.last_size_px = (est_w_px, est_h_px);
         popup.anchor_right = false;
@@ -1075,9 +1439,9 @@ impl BrowserController {
             popup.pending_script = None;
             set_webview_memory_level(&popup.webview, false);
             let _ = popup.webview.set_visible(true);
-            let _ = popup.webview.evaluate_script(&js);
+            let _ = popup.webview.evaluate_script(&format!("{js}{lang_js}"));
         } else {
-            popup.pending_script = Some(js);
+            popup.pending_script = Some(format!("{js}{lang_js}"));
         }
         self.last_page_context_menu = Some(data);
     }
@@ -1092,9 +1456,7 @@ impl BrowserController {
         self.hide_settings_popup(false);
         self.hide_tab_hover_popup();
         self.hide_omnibox_popup();
-        if let Some(active) = self.active_permission_prompt.take() {
-            complete_pending_permission_request(active.request_id, false, false);
-        }
+        self.cancel_all_permission_prompts();
 
         let url = if raw_url.trim().is_empty() {
             self.tabs
@@ -1141,10 +1503,10 @@ impl BrowserController {
         let est_w_px = (292.0 * scale).round().max(1.0) as i32;
         let est_h_px = (320.0 * scale).round().max(1.0) as i32;
 
+        let lang_js = self.popup_lang_script();
         let Some(popup) = self.ensure_bookmark_popup(target_loop) else {
             return;
         };
-        let was_visible = popup.visible;
         popup.desired_screen_xy = (origin_x + cw - 14, origin_y + chrome_h);
         popup.anchor_right = true;
         popup.last_size_px = (est_w_px, est_h_px);
@@ -1157,9 +1519,9 @@ impl BrowserController {
             popup.pending_script = None;
             set_webview_memory_level(&popup.webview, false);
             let _ = popup.webview.set_visible(true);
-            let _ = popup.webview.evaluate_script(&js);
+            let _ = popup.webview.evaluate_script(&format!("{js}{lang_js}"));
         } else {
-            popup.pending_script = Some(js);
+            popup.pending_script = Some(format!("{js}{lang_js}"));
         }
     }
 
@@ -1174,6 +1536,7 @@ impl BrowserController {
             return;
         }
         self.hide_bookmark_popup(false);
+        self.hide_extension_popup(false);
         self.hide_tab_hover_popup();
         self.hide_omnibox_popup();
         if let Some(popup) = &mut self.settings_popup {
@@ -1224,10 +1587,10 @@ impl BrowserController {
 
         let est_w_px = pop_w_px.max(1);
         let est_h_px = (460.0 * scale).round().max(1.0) as i32;
+        let lang_js = self.popup_lang_script();
         let Some(popup) = self.ensure_settings_popup(target_loop) else {
             return;
         };
-        let was_visible = popup.visible;
         popup.desired_screen_xy = (desired_x, desired_y);
         popup.last_size_px = (est_w_px, est_h_px);
         popup.last_blur_hide = None;
@@ -1237,9 +1600,9 @@ impl BrowserController {
             popup.pending_script = None;
             set_webview_memory_level(&popup.webview, false);
             let _ = popup.webview.set_visible(true);
-            let _ = popup.webview.evaluate_script(&js);
+            let _ = popup.webview.evaluate_script(&format!("{js}{lang_js}"));
         } else {
-            popup.pending_script = Some(js);
+            popup.pending_script = Some(format!("{js}{lang_js}"));
         }
     }
 
@@ -1302,6 +1665,11 @@ impl BrowserController {
     }
 
     pub(super) fn resize_bookmark_popup(&mut self, width_log: f64, height_log: f64) {
+        let activate_on_show = self
+            .bookmark_popup
+            .as_ref()
+            .and_then(|p| p.open_mode.as_deref())
+            != Some("password_prompt");
         Self::resize_owned_popup(
             &self.window,
             &mut self.bookmark_popup,
@@ -1311,7 +1679,7 @@ impl BrowserController {
             620.0,
             48.0,
             680.0,
-            true,
+            activate_on_show,
         );
     }
 
@@ -1329,14 +1697,28 @@ impl BrowserController {
         );
     }
 
+    pub(super) fn resize_extension_popup(&mut self, width_log: f64, height_log: f64) {
+        Self::resize_owned_popup(
+            &self.window,
+            &mut self.extension_popup,
+            width_log,
+            height_log,
+            120.0,
+            800.0,
+            60.0,
+            600.0,
+            true,
+        );
+    }
+
     pub(super) fn resize_tab_hover_popup(&mut self, width_log: f64, height_log: f64) {
         Self::resize_owned_popup(
             &self.window,
             &mut self.tab_hover_popup,
             width_log,
             height_log,
-            180.0,
             200.0,
+            280.0,
             32.0,
             260.0,
             false,
@@ -1356,30 +1738,6 @@ impl BrowserController {
             420.0,
             false,
         );
-    }
-
-    pub(super) fn capture_active_tab_preview_if_needed(&self, force: bool) {
-        if self.window.is_minimized() {
-            return;
-        }
-        let active_id = self.tabs.active_tab_id();
-        let Some(tab) = self.tabs.get_tab(active_id) else {
-            return;
-        };
-        if is_internal_url(&tab.url) || tab.hibernated {
-            return;
-        }
-        if !force
-            && self
-                .tab_previews
-                .get(&active_id)
-                .is_some_and(|(_, at)| at.elapsed() < Duration::from_secs(5))
-        {
-            return;
-        }
-        if let Some(tw) = self.content_webviews.get(&active_id) {
-            capture_tab_preview_jpeg(&tw.webview, self.window.id(), active_id, self.proxy.clone());
-        }
     }
 
     pub(super) fn refresh_tab_memory_usage_if_needed(&mut self, force: bool) {
@@ -1409,36 +1767,14 @@ impl BrowserController {
 
     pub(super) fn build_tab_hover_payload(&self, tab_id: u64, fresh_open: bool, slide_dir: i8) -> Option<String> {
         let tab = self.tabs.get_tab(tab_id)?;
-        let is_unloaded = tab.hibernated || !self.content_webviews.contains_key(&tab_id);
-        let preview_data_url = if is_unloaded {
-            None
-        } else {
-            self.tab_previews
-                .get(&tab_id)
-                .map(|(url, _)| url.as_str())
-        };
-        let memory_bytes = if is_unloaded {
-            None
-        } else {
-            self.tab_memory_bytes.get(&tab_id).copied()
-        };
         let mut val = serde_json::json!({
             "id": tab.id,
             "is_incognito": self.is_incognito,
             "title": tab.title,
-            "url": tab.url,
-            "host": extract_host(&tab.url),
             "favicon_data_url": tab.favicon_data_url,
-            "preview_data_url": preview_data_url,
-            "memory_bytes": memory_bytes,
-            "unloaded": is_unloaded,
             "audible": tab.audible,
             "muted": tab.muted,
-            "volume": tab.volume,
-            "hibernated": tab.hibernated,
-            "pinned": tab.pinned,
-            "loading": tab.loading,
-            "blocked_count": tab.blocked_count,
+            "card_width": self.hovered_tab_width_log,
             "fresh_open": fresh_open,
             "slide_dir": slide_dir,
         });
@@ -1460,7 +1796,10 @@ impl BrowserController {
             return;
         };
         let escaped = Self::escape_script_json(&raw_json);
-        let js = format!("window.__veloSetTabHoverState && window.__veloSetTabHoverState({escaped});");
+        let js = format!(
+            "window.__veloSetTabHoverState && window.__veloSetTabHoverState({escaped});{}",
+            self.popup_lang_script()
+        );
         let _ = popup.webview.evaluate_script(&js);
     }
 
@@ -1488,6 +1827,10 @@ impl BrowserController {
                 .as_ref()
                 .is_some_and(|p| p.visible || p.pending_show)
             || self
+                .extension_popup
+                .as_ref()
+                .is_some_and(|p| p.visible || p.pending_show)
+            || self
                 .omnibox_popup
                 .as_ref()
                 .is_some_and(|p| p.visible || p.pending_show);
@@ -1495,30 +1838,27 @@ impl BrowserController {
             self.hide_tab_hover_popup();
             return;
         }
-        let is_unloaded = self.tabs.get_tab(tab_id).is_none_or(|t| t.hibernated)
-            || !self.content_webviews.contains_key(&tab_id);
-        if !is_unloaded {
-            if tab_id == self.tabs.active_tab_id() {
-                self.capture_active_tab_preview_if_needed(false);
-            }
-            self.refresh_tab_memory_usage_if_needed(false);
-        }
         self.hovered_tab_id = Some(tab_id);
 
         let (origin_x, origin_y) = window_client_origin_px(&self.window);
         let scale = self.window.scale_factor();
         let desired_x = origin_x + (x * scale).round() as i32;
         let desired_y = origin_y + (y * scale).round() as i32;
-        let tab_w_px = (if width > 0.0 { width } else { 200.0 } * scale).round() as i32;
+        let card_w_log = (if width > 0.0 { width } else { 236.0 })
+            .clamp(200.0, 280.0)
+            .round();
+        self.hovered_tab_width_log = card_w_log;
+        let tab_w_px = (card_w_log * scale).round() as i32;
+        let is_media = self.tabs.get_tab(tab_id).is_some_and(|t| t.audible || t.muted);
+        let est_h_log = if is_media { 78.0 } else { 48.0 };
+        let est_w_px = (card_w_log * scale).round().max(1.0) as i32;
+        let est_h_px = (est_h_log * scale).round().max(1.0) as i32;
         self.hovered_tab_rect_px = Some((
             desired_x - 2,
             origin_y - 2,
-            desired_x + tab_w_px + 2,
+            desired_x + tab_w_px.max(est_w_px) + 2,
             desired_y + 2,
         ));
-        let est_h_log = if is_unloaded { 40.0 } else { 190.0 };
-        let est_w_px = (200.0 * scale).round().max(1.0) as i32;
-        let est_h_px = (est_h_log * scale).round().max(1.0) as i32;
 
         let (was_visible, prev_x) = self
             .tab_hover_popup
@@ -1543,6 +1883,7 @@ impl BrowserController {
         let escaped = Self::escape_script_json(&raw_json);
         let js = format!("window.__veloSetTabHoverState && window.__veloSetTabHoverState({escaped});");
 
+        let lang_js = self.popup_lang_script();
         let Some(popup) = self.ensure_tab_hover_popup(target_loop) else {
             return;
         };
@@ -1555,9 +1896,9 @@ impl BrowserController {
             popup.pending_script = None;
             set_webview_memory_level(&popup.webview, false);
             let _ = popup.webview.set_visible(true);
-            let _ = popup.webview.evaluate_script(&js);
+            let _ = popup.webview.evaluate_script(&format!("{js}{lang_js}"));
         } else {
-            popup.pending_script = Some(js);
+            popup.pending_script = Some(format!("{js}{lang_js}"));
         }
         self.start_tab_hover_cursor_watch();
     }
@@ -1593,6 +1934,7 @@ impl BrowserController {
                     history: &st.history,
                     is_incognito: self.is_incognito,
                     search_engine: st.search_engine,
+                    strip_tracking_params: st.strip_tracking_params,
                 },
                 8,
             )
@@ -1622,10 +1964,10 @@ impl BrowserController {
         let est_w_px = (width_log * scale).round().max(1.0) as i32;
         let est_h_px = (220.0 * scale).round().max(1.0) as i32;
 
+        let lang_js = self.popup_lang_script();
         let Some(popup) = self.ensure_omnibox_popup(target_loop) else {
             return;
         };
-        let was_visible = popup.visible;
         popup.desired_screen_xy = (desired_x, desired_y);
         popup.last_size_px = (est_w_px, est_h_px);
         popup.anchor_right = false;
@@ -1635,9 +1977,9 @@ impl BrowserController {
             popup.pending_script = None;
             set_webview_memory_level(&popup.webview, false);
             let _ = popup.webview.set_visible(true);
-            let _ = popup.webview.evaluate_script(&js);
+            let _ = popup.webview.evaluate_script(&format!("{js}{lang_js}"));
         } else {
-            popup.pending_script = Some(js);
+            popup.pending_script = Some(format!("{js}{lang_js}"));
         }
     }
 
@@ -1663,7 +2005,11 @@ impl BrowserController {
             }
             _ => {
                 if background {
-                    let resolved = resolve_input(target);
+                    let resolved = resolve_input_with_options(
+                        target,
+                        self.search_engine(),
+                        self.strip_tracking_params(),
+                    );
                     if is_safe_navigation_url_for_tab(&resolved, is_file_url(&resolved)) {
                         let new_id = self.tabs.new_background_tab(&resolved);
                         self.spawn_or_rebuild_tab_webview(new_id);
@@ -1677,6 +2023,24 @@ impl BrowserController {
                     self.focus_active_content();
                 }
             }
+        }
+    }
+
+    pub(super) fn handle_extension_popup_ipc(&mut self, raw: &str) {
+        let Some(cmd) = parse_ipc_command(raw) else {
+            return;
+        };
+        if !is_extension_popup_ipc_command_allowed(&cmd) {
+            return;
+        }
+        match cmd {
+            IpcCommand::ResizeExtensionPopup { width, height } => {
+                self.resize_extension_popup(width, height);
+            }
+            IpcCommand::CloseExtensionPopup => {
+                self.hide_extension_popup(false);
+            }
+            _ => {}
         }
     }
 
@@ -1799,7 +2163,8 @@ impl BrowserController {
         };
         let escaped_json = Self::escape_script_json(&raw_json);
         let js = format!(
-            "window.__veloSetSettingsPopupState && window.__veloSetSettingsPopupState({escaped_json});"
+            "window.__veloSetSettingsPopupState && window.__veloSetSettingsPopupState({escaped_json});{}",
+            self.popup_lang_script()
         );
         let _ = popup.webview.evaluate_script(&js);
     }
@@ -1816,7 +2181,10 @@ impl BrowserController {
         };
         if let Some(raw_json) = self.build_bookmark_popup_payload("folder", Some(fid), None) {
             let escaped = Self::escape_script_json(&raw_json);
-            let js = format!("window.__veloSetPopupState && window.__veloSetPopupState({escaped});");
+            let js = format!(
+                "window.__veloSetPopupState && window.__veloSetPopupState({escaped});{}",
+                self.popup_lang_script()
+            );
             let _ = popup.webview.evaluate_script(&js);
         }
     }
@@ -1830,7 +2198,10 @@ impl BrowserController {
         }
         if let Some(raw_json) = self.build_app_menu_payload(false) {
             let escaped = Self::escape_script_json(&raw_json);
-            let js = format!("window.__veloSetPopupState && window.__veloSetPopupState({escaped});");
+            let js = format!(
+                "window.__veloSetPopupState && window.__veloSetPopupState({escaped});{}",
+                self.popup_lang_script()
+            );
             let _ = popup.webview.evaluate_script(&js);
         }
     }

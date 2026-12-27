@@ -1,10 +1,11 @@
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
-use crate::url_cleaner::{extract_host, is_internal_url, DOWNLOADS_URL, HISTORY_URL, NEWTAB_URL};
+use crate::url_cleaner::{
+    extract_host, is_internal_url, BOOKMARKS_URL, DOWNLOADS_URL, HISTORY_URL, NEWTAB_URL,
+    SETTINGS_URL, WELCOME_URL,
+};
 
-pub const IDLE_HIBERNATE_DURATION: Duration = Duration::from_secs(60);
-pub const MAX_LIVE_BACKGROUND_TABS: usize = 2;
 pub const MAX_TAB_HISTORY: usize = 64;
 const HISTORY_TRAVERSAL_WINDOW: Duration = Duration::from_secs(2);
 
@@ -60,6 +61,7 @@ pub struct TabInfo {
     pub webview_can_go_forward: bool,
     pub webview_back_floor: usize,
     pub history_traversal: Option<(HistoryTraversalDirection, Instant)>,
+    pub has_loaded_content: bool,
     last_auto_nav: Option<LastAutoNav>,
 }
 
@@ -69,6 +71,12 @@ impl TabInfo {
             "History".to_string()
         } else if url.eq_ignore_ascii_case(DOWNLOADS_URL) {
             "Downloads".to_string()
+        } else if url.eq_ignore_ascii_case(SETTINGS_URL) {
+            "Settings".to_string()
+        } else if url.eq_ignore_ascii_case(BOOKMARKS_URL) {
+            "Bookmarks".to_string()
+        } else if url.eq_ignore_ascii_case(WELCOME_URL) {
+            "Welcome".to_string()
         } else if is_internal_url(url) {
             "New Tab".to_string()
         } else {
@@ -277,6 +285,7 @@ impl TabStateMachine {
             webview_can_go_forward: false,
             webview_back_floor: 0,
             history_traversal: None,
+            has_loaded_content: false,
             last_auto_nav: None,
         };
         if pinned {
@@ -308,6 +317,11 @@ impl TabStateMachine {
     ) -> u64 {
         let hibernated = !make_active && !pinned && !is_internal_url(url);
         let id = self.push_tab(url, Some(title), make_active, hibernated, pinned);
+        if !is_internal_url(url) {
+            if let Some(tab) = self.get_tab_mut(id) {
+                tab.has_loaded_content = true;
+            }
+        }
         if !make_active {
             self.set_loading(id, false);
         }
@@ -545,11 +559,16 @@ impl TabStateMachine {
         true
     }
 
-    pub fn hibernate_background_tabs(&mut self) -> Vec<u64> {
+    pub fn hibernate_background_tabs(&mut self, busy_ids: &HashSet<u64>) -> Vec<u64> {
         let active_id = self.active_tab_id;
         let mut hibernated_ids = Vec::new();
         for tab in &mut self.tabs {
-            if tab.id != active_id && !tab.pinned && !tab.hibernated {
+            if tab.id != active_id
+                && !tab.pinned
+                && !tab.hibernated
+                && !tab.audible
+                && !busy_ids.contains(&tab.id)
+            {
                 tab.hibernated = true;
                 tab.loading = false;
                 tab.audible = false;
@@ -559,6 +578,7 @@ impl TabStateMachine {
         hibernated_ids
     }
 
+    #[cfg(test)]
     pub fn collect_idle_tabs_for_hibernation(
         &mut self,
         now: Instant,
@@ -592,43 +612,49 @@ impl TabStateMachine {
         hibernated_ids
     }
 
-    pub fn enforce_live_tab_limit(
-        &mut self,
-        max_live_background: usize,
-        busy_ids: &HashSet<u64>,
-    ) -> Vec<u64> {
-        let active_id = self.active_tab_id;
-        let mut live_bg: Vec<(u64, Instant)> = self
-            .tabs
-            .iter()
-            .filter(|t| {
-                t.id != active_id && !t.pinned && !t.hibernated && !busy_ids.contains(&t.id)
-            })
-            .map(|t| (t.id, t.last_active))
-            .collect();
-        if live_bg.len() <= max_live_background {
-            return Vec::new();
-        }
-        live_bg.sort_by_key(|(_, ts)| *ts);
-        let excess = live_bg.len() - max_live_background;
-        let to_hibernate: HashSet<u64> = live_bg.into_iter().take(excess).map(|(id, _)| id).collect();
-        let mut hibernated = Vec::with_capacity(to_hibernate.len());
-        for tab in &mut self.tabs {
-            if to_hibernate.contains(&tab.id) {
-                tab.hibernated = true;
-                tab.loading = false;
-                tab.audible = false;
-                hibernated.push(tab.id);
+    pub fn mark_loaded_content(&mut self, id: u64) {
+        if let Some(tab) = self.get_tab_mut(id) {
+            if !is_internal_url(&tab.url) && !tab.url.eq_ignore_ascii_case("about:blank") {
+                tab.has_loaded_content = true;
             }
         }
-        hibernated
+    }
+
+    pub fn is_transient_download_tab(&self, id: u64) -> bool {
+        if self.tabs.len() <= 1 {
+            return false;
+        }
+        let Some(tab) = self.get_tab(id) else {
+            return false;
+        };
+        !tab.pinned
+            && !tab.has_loaded_content
+            && !is_internal_url(&tab.url)
+            && !tab.webview_can_go_back
+            && !tab
+                .back_stack
+                .iter()
+                .any(|u| !is_internal_url(u) && !u.eq_ignore_ascii_case("about:blank"))
     }
 
     pub fn close_tab(&mut self, id: u64) -> Option<CloseOutcome> {
+        self.close_tab_inner(id, true, false)
+    }
+
+    pub fn close_transient_tab(&mut self, id: u64) -> Option<CloseOutcome> {
+        self.close_tab_inner(id, false, true)
+    }
+
+    fn close_tab_inner(
+        &mut self,
+        id: u64,
+        record_history: bool,
+        prefer_left_neighbor: bool,
+    ) -> Option<CloseOutcome> {
         let idx = self.tabs.iter().position(|t| t.id == id)?;
         let removed = self.tabs.remove(idx);
         self.prune_empty_groups();
-        if !is_internal_url(&removed.url) {
+        if record_history && !is_internal_url(&removed.url) {
             self.closed_tabs.push(ClosedTab {
                 title: removed.title,
                 url: removed.url,
@@ -653,7 +679,11 @@ impl TabStateMachine {
 
         let mut woke = false;
         if self.active_tab_id == id {
-            let fallback_idx = idx.min(self.tabs.len() - 1);
+            let fallback_idx = if prefer_left_neighbor {
+                idx.saturating_sub(1)
+            } else {
+                idx.min(self.tabs.len() - 1)
+            };
             let next_id = self.tabs[fallback_idx].id;
             if let Some(outcome) = self.activate_tab(next_id) {
                 woke = outcome.woke_from_hibernation;
@@ -704,6 +734,12 @@ impl TabStateMachine {
 
     pub fn recently_closed_tabs(&self) -> &[ClosedTab] {
         &self.closed_tabs
+    }
+
+    pub fn remove_recently_closed_url(&mut self, url: &str) -> bool {
+        let before = self.closed_tabs.len();
+        self.closed_tabs.retain(|c| c.url != url);
+        self.closed_tabs.len() != before
     }
 
     pub fn has_recently_closed_tabs(&self) -> bool {
@@ -905,7 +941,18 @@ impl TabStateMachine {
         self.groups = groups;
         let max_id = self.groups.iter().map(|g| g.id).max().unwrap_or(0);
         self.next_group_id = self.next_group_id.max(max_id.saturating_add(1));
-        self.prune_empty_groups();
+    }
+
+    /// Assigns a saved `group_id` during session restore without pruning other restored groups.
+    pub fn assign_restored_tab_group(&mut self, tab_id: u64, group_id: u64) -> bool {
+        if !self.groups.iter().any(|g| g.id == group_id) {
+            return false;
+        }
+        let Some(tab) = self.get_tab_mut(tab_id) else {
+            return false;
+        };
+        tab.group_id = Some(group_id);
+        true
     }
 
     pub fn update_tab_meta(&mut self, id: u64, title: Option<String>, url: Option<String>) {
@@ -1140,6 +1187,55 @@ impl TabStateMachine {
         Some(target)
     }
 
+    pub fn jump_history(
+        &mut self,
+        id: u64,
+        dir: HistoryTraversalDirection,
+        steps: usize,
+    ) -> Option<String> {
+        if steps == 0 {
+            return None;
+        }
+        let tab = self.get_tab_mut(id)?;
+        let target = match dir {
+            HistoryTraversalDirection::Back => {
+                if steps > tab.back_stack.len() {
+                    return None;
+                }
+                let mut cur = tab.url.clone();
+                let mut dest = None;
+                for _ in 0..steps {
+                    let prev = tab.back_stack.pop()?;
+                    push_bounded_history_url(&mut tab.forward_stack, cur);
+                    cur = prev.clone();
+                    dest = Some(prev);
+                }
+                if tab.webview_back_floor > tab.back_stack.len() {
+                    tab.webview_back_floor = tab.back_stack.len();
+                }
+                dest?
+            }
+            HistoryTraversalDirection::Forward => {
+                if steps > tab.forward_stack.len() {
+                    return None;
+                }
+                let mut cur = tab.url.clone();
+                let mut dest = None;
+                for _ in 0..steps {
+                    let next = tab.forward_stack.pop()?;
+                    push_tab_back_entry(tab, cur);
+                    cur = next.clone();
+                    dest = Some(next);
+                }
+                dest?
+            }
+        };
+        tab.last_auto_nav = None;
+        tab.history_traversal = Some((dir, Instant::now() + HISTORY_TRAVERSAL_WINDOW));
+        self.update_tab_meta(id, None, Some(target.clone()));
+        Some(target)
+    }
+
     pub fn record_blocked(&mut self, id: u64, count: u64) {
         self.total_session_blocked = self.total_session_blocked.saturating_add(count);
         if let Some(tab) = self.get_tab_mut(id) {
@@ -1186,13 +1282,13 @@ mod tests {
         assert!(!sm.hibernate_tab(tab3));
         assert!(!sm.hibernate_tab(tab1));
 
-        assert_eq!(IDLE_HIBERNATE_DURATION, Duration::from_secs(60));
+        let idle_threshold = Duration::from_secs(60);
 
         // Tab idle for 40s should remain awake (< 1 minute)
         let now = Instant::now();
         sm.set_last_active_for_test(tab2, now - Duration::from_secs(40));
         assert!(sm
-            .collect_idle_tabs_for_hibernation(now, IDLE_HIBERNATE_DURATION)
+            .collect_idle_tabs_for_hibernation(now, idle_threshold)
             .is_empty());
 
         // Backdate tab1 and tab2 beyond 1 minute
@@ -1200,8 +1296,7 @@ mod tests {
         sm.set_last_active_for_test(tab1, over_one_min_ago);
         sm.set_last_active_for_test(tab2, over_one_min_ago);
 
-        let idle_hibernated =
-            sm.collect_idle_tabs_for_hibernation(now, IDLE_HIBERNATE_DURATION);
+        let idle_hibernated = sm.collect_idle_tabs_for_hibernation(now, idle_threshold);
         assert_eq!(idle_hibernated, vec![tab2]);
         assert!(sm.get_tab(tab2).unwrap().hibernated);
         assert!(!sm.get_tab(tab1).unwrap().hibernated);
@@ -1221,9 +1316,12 @@ mod tests {
         let tab2 = sm.new_tab("https://rust-lang.org/");
         let tab3 = sm.new_tab("https://crates.io/");
 
-        // Active is tab3; hibernate_background_tabs should hibernate tab1 and tab2
-        let slept = sm.hibernate_background_tabs();
-        assert_eq!(slept, vec![tab1, tab2]);
+        // Active is tab3; hibernate_background_tabs should hibernate tab1 and tab2 (respecting busy_ids)
+        let busy = HashSet::from([tab2]);
+        assert_eq!(sm.hibernate_background_tabs(&busy), vec![tab1]);
+        assert!(!sm.get_tab(tab2).unwrap().hibernated);
+        let slept = sm.hibernate_background_tabs(&HashSet::new());
+        assert_eq!(slept, vec![tab2]);
 
         // Close all tabs one by one; closing the last tab signals the browser window to close
         sm.close_tab(tab1).unwrap();
@@ -1387,40 +1485,6 @@ mod tests {
     }
 
     #[test]
-    fn test_live_background_tab_cap_hibernates_oldest_and_skips_busy_or_pinned() {
-        let mut sm = TabStateMachine::new();
-        let pinned = sm.active_tab_id();
-        assert_eq!(sm.toggle_pin(pinned), Some(true));
-
-        let t1 = sm.new_tab("https://one.example/");
-        let t2 = sm.new_tab("https://two.example/");
-        let t3 = sm.new_tab("https://three.example/");
-        let active = sm.new_tab("https://four.example/");
-
-        let base = Instant::now();
-        sm.set_last_active_for_test(pinned, base - Duration::from_secs(500));
-        sm.set_last_active_for_test(t1, base - Duration::from_secs(300));
-        sm.set_last_active_for_test(t2, base - Duration::from_secs(200));
-        sm.set_last_active_for_test(t3, base - Duration::from_secs(100));
-
-        // t1 is marked busy (e.g. playing audio), so oldest evictable excess over MAX_LIVE_BACKGROUND_TABS (2)
-        // is skipped for t1 -> nothing evicted because only t2, t3 are evictable (<= 2).
-        let mut busy = HashSet::new();
-        busy.insert(t1);
-        assert!(sm.enforce_live_tab_limit(MAX_LIVE_BACKGROUND_TABS, &busy).is_empty());
-
-        // Without busy lock on t1, 3 unpinned background tabs exceed cap=2 -> t1 (oldest) is hibernated.
-        busy.clear();
-        let evicted = sm.enforce_live_tab_limit(MAX_LIVE_BACKGROUND_TABS, &busy);
-        assert_eq!(evicted, vec![t1]);
-        assert!(sm.get_tab(t1).unwrap().hibernated);
-        assert!(!sm.get_tab(t2).unwrap().hibernated);
-        assert!(!sm.get_tab(t3).unwrap().hibernated);
-        assert!(!sm.get_tab(pinned).unwrap().hibernated);
-        assert_eq!(sm.active_tab_id(), active);
-    }
-
-    #[test]
     fn test_navigation_stacks_cross_webview_and_hibernation() {
         let mut sm = TabStateMachine::new();
         let tab_id = sm.active_tab_id();
@@ -1474,6 +1538,56 @@ mod tests {
         sm.clear_history_traversal(tab_id);
         assert!(sm.navigate_to_url(tab_id, "https://rust-lang.org/"));
         assert!(!sm.get_tab(tab_id).unwrap().can_go_forward());
+
+        // 6. Multi-step jump_history moves directly across back and forward stacks.
+        assert_eq!(
+            sm.jump_history(tab_id, HistoryTraversalDirection::Back, 2),
+            Some("velo://newtab".to_string())
+        );
+        assert_eq!(sm.get_tab(tab_id).unwrap().url, "velo://newtab");
+        assert_eq!(
+            sm.jump_history(tab_id, HistoryTraversalDirection::Forward, 2),
+            Some("https://rust-lang.org/".to_string())
+        );
+        assert_eq!(sm.get_tab(tab_id).unwrap().url, "https://rust-lang.org/");
+        assert_eq!(
+            sm.jump_history(tab_id, HistoryTraversalDirection::Forward, 1),
+            None
+        );
+    }
+
+    #[test]
+    fn test_restore_groups_preserves_multiple_saved_groups_until_prune() {
+        let mut sm = TabStateMachine::new();
+        let t1 = sm.active_tab_id();
+        sm.restore_groups(vec![
+            TabGroup {
+                id: 1,
+                name: "Work".to_string(),
+                color: "#38bdf8".to_string(),
+                collapsed: false,
+            },
+            TabGroup {
+                id: 2,
+                name: "Media".to_string(),
+                color: "#a78bfa".to_string(),
+                collapsed: true,
+            },
+            TabGroup {
+                id: 3,
+                name: "Empty".to_string(),
+                color: "#f97316".to_string(),
+                collapsed: false,
+            },
+        ]);
+        assert!(sm.assign_restored_tab_group(t1, 1));
+        let t2 = sm.new_restored_tab("https://example.com/2", "Two", false, false);
+        assert!(sm.assign_restored_tab_group(t2, 2));
+        sm.prune_empty_groups();
+
+        assert_eq!(sm.groups().len(), 2);
+        assert_eq!(sm.get_tab(t1).unwrap().group_id, Some(1));
+        assert_eq!(sm.get_tab(t2).unwrap().group_id, Some(2));
     }
 
     #[test]
@@ -1762,5 +1876,64 @@ mod tests {
             after_move,
             vec![pinned_a, pinned_b, unpinned_second, unpinned_first]
         );
+    }
+
+    #[test]
+    fn test_transient_download_tab_detection_and_close() {
+        // Single-tab window must never auto-close.
+        let mut single = TabStateMachine::new();
+        let only = single.active_tab_id();
+        single.navigate_to_url(only, "https://dl.example/file.zip");
+        assert!(!single.is_transient_download_tab(only));
+
+        // Multi-tab window: popup/new tab directly hitting download URL is transient.
+        let mut sm = TabStateMachine::new();
+        let opener = sm.active_tab_id();
+        sm.navigate_to_url(opener, "https://origin.example/");
+        sm.mark_loaded_content(opener);
+        assert!(!sm.is_transient_download_tab(opener));
+
+        let popup = sm.new_tab("https://dl.example/file.zip");
+        assert!(sm.is_transient_download_tab(popup));
+
+        // Tab starting from NEWTAB_URL and navigating to download URL is still transient.
+        let from_newtab = sm.new_tab(NEWTAB_URL);
+        assert!(!sm.is_transient_download_tab(from_newtab));
+        sm.navigate_to_url(from_newtab, "https://dl.example/other.zip");
+        assert!(sm.is_transient_download_tab(from_newtab));
+
+        // about:blank must not count as loaded content.
+        let blank_dl = sm.new_tab("about:blank");
+        sm.mark_loaded_content(blank_dl);
+        assert!(!sm.get_tab(blank_dl).unwrap().has_loaded_content);
+        sm.navigate_to_url(blank_dl, "https://dl.example/blank.zip");
+        assert!(sm.is_transient_download_tab(blank_dl));
+
+        // Restored tabs are never transient.
+        let restored = sm.new_restored_tab("https://dl.example/saved.zip", "Saved", false, false);
+        assert!(!sm.is_transient_download_tab(restored));
+
+        // Pinned tab is never transient.
+        let pinned_dl = sm.new_tab("https://dl.example/pinned.zip");
+        assert!(sm.is_transient_download_tab(pinned_dl));
+        sm.toggle_pin(pinned_dl);
+        assert!(!sm.is_transient_download_tab(pinned_dl));
+
+        // Tab with non-internal back_stack or webview_can_go_back is not transient.
+        let with_back = sm.new_tab("https://page.example/");
+        sm.navigate_to_url(with_back, "https://dl.example/next.zip");
+        assert!(!sm.is_transient_download_tab(with_back));
+
+        let with_wv_back = sm.new_tab("https://dl.example/wv.zip");
+        sm.get_tab_mut(with_wv_back).unwrap().webview_can_go_back = true;
+        assert!(!sm.is_transient_download_tab(with_wv_back));
+
+        // Closing transient tab does not record in closed_tabs and prefers left neighbor.
+        let _right = sm.new_tab("https://right.example/");
+        sm.activate_tab(popup);
+        let outcome = sm.close_transient_tab(popup).unwrap();
+        assert_eq!(outcome.new_active_id, opener);
+        assert!(!outcome.closed_last_tab);
+        assert!(!sm.has_recently_closed_tabs());
     }
 }

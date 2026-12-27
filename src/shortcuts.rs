@@ -33,11 +33,12 @@ pub fn should_dispatch_native_shortcut(
     }
 }
 
+static LAST_NEW_TAB_SENT_MS: AtomicU64 = AtomicU64::new(0);
+
 /// Atomically gates native key events (from both WebView2 accelerators and the host HWND)
 /// using a shared epoch and cooldown slots so held keys never double-fire or flood `UserEvent`.
 pub fn claim_native_shortcut_dispatch(action: &str, is_repeat: bool) -> bool {
     static SHORTCUT_EPOCH: OnceLock<Instant> = OnceLock::new();
-    static LAST_NEW_TAB_SENT_MS: AtomicU64 = AtomicU64::new(0);
     static LAST_CYCLE_TAB_SENT_MS: AtomicU64 = AtomicU64::new(0);
 
     let slot = match action {
@@ -310,9 +311,9 @@ fn match_default_browser_shortcut(
             0x54 => Some("new_tab"),                    // Ctrl+T
             0x4E if shift => Some("new_incognito_window"), // Ctrl+Shift+N
             0x4E => Some("new_window"),                 // Ctrl+N
-            0x57 | 0x73 => Some("close_tab"),           // Ctrl+W / Ctrl+F4
-            0x4C => Some("focus_address"),              // Ctrl+L
-            0x46 => Some("find_in_page"),               // Ctrl+F
+            0x57 | 0x73 if !shift => Some("close_tab"), // Ctrl+W / Ctrl+F4
+            0x4C if !shift => Some("focus_address"),    // Ctrl+L
+            0x46 if !shift => Some("find_in_page"),     // Ctrl+F
             0x47 => Some(if shift { "find_prev" } else { "find_next" }), // Ctrl+G / Ctrl+Shift+G
             0x50 if !shift => Some("print_page"),       // Ctrl+P
             0x52 if shift => Some("hard_reload"),       // Ctrl+Shift+R
@@ -326,7 +327,7 @@ fn match_default_browser_shortcut(
             0x44 if shift => Some("bookmark_all_tabs"), // Ctrl+Shift+D
             0x44 => Some("toggle_bookmark"),            // Ctrl+D
             0x4F if shift => Some("open_bookmarks"),    // Ctrl+Shift+O
-            0x48 => Some("open_history"),               // Ctrl+H
+            0x48 if !shift => Some("open_history"),     // Ctrl+H
             0x4A if shift => Some("toggle_devtools"),   // Ctrl+Shift+J
             0x4A => Some("open_downloads"),             // Ctrl+J
             0x49 if shift => Some("toggle_devtools"),   // Ctrl+Shift+I
@@ -353,12 +354,12 @@ fn match_default_browser_shortcut(
             0x44 if !shift => Some("focus_address"),      // Alt+D
             0x24 if !shift => Some("go_home"),            // Alt+Home
             0x52 if !shift => Some("toggle_reader_mode"), // Alt+R
-            0x53 => Some("sleep_background"), // S
+            0x53 if !shift => Some("sleep_background"), // Alt+S
             0x25 => Some("back"),             // Left
             0x27 => Some("forward"),          // Right
             _ => None,
         }
-    } else {
+    } else if !ctrl && !alt {
         match vk {
             0x1B if shift => Some("task_manager"), // Shift+Esc
             0x72 => Some(if shift { "find_prev" } else { "find_next" }), // F3 / Shift+F3
@@ -372,6 +373,8 @@ fn match_default_browser_shortcut(
             0xAA => Some("focus_address"),     // VK_BROWSER_SEARCH
             _ => None,
         }
+    } else {
+        None
     }
 }
 
@@ -394,10 +397,28 @@ mod tests {
 
     static TEST_SHORTCUT_LOCK: Mutex<()> = Mutex::new(());
 
+    #[allow(dead_code)]
+    struct ShortcutTestGuard(std::sync::MutexGuard<'static, ()>);
+
+    impl ShortcutTestGuard {
+        fn acquire() -> Self {
+            let g = TEST_SHORTCUT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            set_shortcut_overrides(&BTreeMap::new());
+            LAST_NEW_TAB_SENT_MS.store(0, Ordering::Release);
+            Self(g)
+        }
+    }
+
+    impl Drop for ShortcutTestGuard {
+        fn drop(&mut self) {
+            set_shortcut_overrides(&BTreeMap::new());
+            LAST_NEW_TAB_SENT_MS.store(0, Ordering::Release);
+        }
+    }
+
     #[test]
     fn test_match_browser_shortcut_covers_ctrl_w_and_ctrl_numbers() {
-        let _guard = TEST_SHORTCUT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        set_shortcut_overrides(&BTreeMap::new());
+        let _guard = ShortcutTestGuard::acquire();
         assert_eq!(match_browser_shortcut(0x57, true, false, false), Some("close_tab"));
         assert_eq!(match_browser_shortcut(0x54, true, false, false), Some("new_tab"));
         assert_eq!(match_browser_shortcut(0x48, true, false, false), Some("open_history"));
@@ -418,6 +439,9 @@ mod tests {
         assert_eq!(match_browser_shortcut(0xBD, true, false, false), Some("zoom_out"));
         assert_eq!(match_browser_shortcut(0x7B, false, false, false), Some("toggle_devtools"));
         assert_eq!(match_browser_shortcut(0x49, true, false, true), Some("toggle_devtools"));
+        assert_eq!(match_browser_shortcut(0x74, true, true, false), None);
+        assert_eq!(match_browser_shortcut(0x7A, true, true, false), None);
+        assert_eq!(match_browser_shortcut(0x1B, true, true, true), None);
         assert_eq!(match_browser_shortcut(0x42, true, false, true), Some("toggle_bookmarks_bar"));
         assert_eq!(match_browser_shortcut(0x44, true, false, false), Some("toggle_bookmark"));
         assert_eq!(match_browser_shortcut(0x44, true, false, true), Some("bookmark_all_tabs"));
@@ -557,7 +581,7 @@ mod tests {
 
     #[test]
     fn test_shortcut_audit_edge_cases_and_atomic_claim() {
-        let _guard = TEST_SHORTCUT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = ShortcutTestGuard::acquire();
         // Sign-extended negative LPARAM from 32-bit WM_APPCOMMAND
         let sign_extended = (0x8001_0000u32 as i32) as isize;
         assert_eq!(match_app_command(sign_extended), Some("back"));
@@ -589,6 +613,38 @@ mod tests {
                 });
             }
         });
-        assert!(wins.load(Ordering::Relaxed) <= 1);
+        assert_eq!(wins.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn test_shifted_browser_shortcuts_do_not_hijack_web_apps() {
+        let _guard = ShortcutTestGuard::acquire();
+        // Ctrl+Shift+F/H/W/L and Alt+Shift+S must pass through to web apps.
+        assert_eq!(match_default_browser_shortcut(0x46, true, false, true), None);
+        assert_eq!(match_default_browser_shortcut(0x48, true, false, true), None);
+        assert_eq!(match_default_browser_shortcut(0x57, true, false, true), None);
+        assert_eq!(match_default_browser_shortcut(0x4C, true, false, true), None);
+        assert_eq!(match_default_browser_shortcut(0x53, false, true, true), None);
+        // Unshifted counterparts continue to match.
+        assert_eq!(
+            match_default_browser_shortcut(0x46, true, false, false),
+            Some("find_in_page")
+        );
+        assert_eq!(
+            match_default_browser_shortcut(0x48, true, false, false),
+            Some("open_history")
+        );
+        assert_eq!(
+            match_default_browser_shortcut(0x57, true, false, false),
+            Some("close_tab")
+        );
+        assert_eq!(
+            match_default_browser_shortcut(0x4C, true, false, false),
+            Some("focus_address")
+        );
+        assert_eq!(
+            match_default_browser_shortcut(0x53, false, true, false),
+            Some("sleep_background")
+        );
     }
 }

@@ -7,7 +7,7 @@ use crate::storage::{
 use crate::url_cleaner::{
     clean_tracking_url, is_extension_url, is_file_url, is_http_or_https, is_internal_url,
     is_privileged_internal_url, BOOKMARKS_URL, DOWNLOADS_URL, HISTORY_URL, NEWTAB_URL,
-    SETTINGS_URL,
+    SETTINGS_URL, WELCOME_URL,
 };
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -175,6 +175,13 @@ pub enum IpcCommand {
     ToggleForceDarkMode,
     ImportBookmarks,
     ExportBookmarks,
+    ImportFromBrowser {
+        source_id: String,
+        #[serde(default)]
+        import_bookmarks: bool,
+        #[serde(default)]
+        import_settings: bool,
+    },
     ImportPasswordsCsv,
     ExportPasswordsCsv,
     MoveTab {
@@ -346,6 +353,7 @@ pub enum IpcCommand {
     Back,
     Forward,
     Reload,
+    StopLoading,
     WindowMinimize,
     WindowMaximize,
     WindowClose,
@@ -356,6 +364,8 @@ pub enum IpcCommand {
     },
     OpenBackgroundTab {
         url: String,
+        #[serde(default)]
+        activate: bool,
     },
     SetFullscreen {
         fullscreen: bool,
@@ -427,8 +437,19 @@ pub enum IpcCommand {
     OpenExtensionPage {
         url: String,
     },
+    OpenExtensionPopup {
+        url: String,
+    },
+    ResizeExtensionPopup {
+        width: f64,
+        height: f64,
+    },
+    CloseExtensionPopup,
     SetAccentColor {
         color: AccentColor,
+    },
+    SetCustomAccentColor {
+        hex: String,
     },
     SetSearchEngine {
         engine: SearchEngine,
@@ -469,8 +490,16 @@ pub enum IpcCommand {
     SetCompactTabs {
         enabled: bool,
     },
+    SetCollapseTabs {
+        enabled: bool,
+    },
     SetMinimalUrl {
         enabled: bool,
+    },
+    SetPreferredLanguage {
+        language: String,
+        #[serde(default)]
+        complete_welcome: bool,
     },
     SetShortcutOverride {
         action: String,
@@ -584,15 +613,36 @@ pub enum IpcCommand {
     },
     PickNewtabBackground,
     ClearNewtabBackground,
+    SelectNewtabBackground {
+        filename: String,
+    },
+    DeleteNewtabBackground {
+        filename: String,
+    },
     UpdateNewtabConfig {
         config: crate::storage::NewTabConfig,
     },
+    RemoveRecentTab {
+        url: String,
+    },
     ToggleAllowPopupsForSite {
+        host: String,
+    },
+    ToggleAllowLocalNetworkForSite {
         host: String,
     },
     OpenBookmarks,
     OpenTabSearch,
     OpenTaskManager,
+    JumpTabHistory {
+        direction: String,
+        steps: usize,
+    },
+    CheckForUpdate,
+    RestartToUpdate,
+    SetAutoUpdateOnExit {
+        enabled: bool,
+    },
 }
 
 fn default_true() -> bool {
@@ -612,8 +662,15 @@ pub fn normalize_find_counts(active_raw: i32, count_raw: i32) -> (u32, u32) {
     (active, total)
 }
 
+pub const MAX_EXTERNAL_IPC_BYTES: usize = 16_384;
+pub const MAX_TRUSTED_IPC_BYTES: usize = 131_072;
+
 pub fn parse_ipc_command(raw: &str) -> Option<IpcCommand> {
-    if raw.len() > 16_384 {
+    parse_ipc_command_with_limit(raw, MAX_EXTERNAL_IPC_BYTES)
+}
+
+pub fn parse_ipc_command_with_limit(raw: &str, max_bytes: usize) -> Option<IpcCommand> {
+    if raw.len() > max_bytes {
         return None;
     }
     serde_json::from_str::<IpcCommand>(raw.trim()).ok()
@@ -632,6 +689,8 @@ pub fn is_ipc_command_allowed(
             cmd,
             IpcCommand::NewtabReady
                 | IpcCommand::Navigate { .. }
+                | IpcCommand::OpenBackgroundTab { .. }
+                | IpcCommand::CopyText { .. }
                 | IpcCommand::SleepBackground
                 | IpcCommand::ClearHistory
                 | IpcCommand::ClearBrowsingData
@@ -666,9 +725,11 @@ pub fn is_ipc_command_allowed(
                 | IpcCommand::SetExtensionEnabled { .. }
                 | IpcCommand::RemoveExtension { .. }
                 | IpcCommand::OpenExtensionPage { .. }
+                | IpcCommand::OpenExtensionPopup { .. }
                 | IpcCommand::SetBookmarkBarVisibility { .. }
                 | IpcCommand::ToggleYtNonstop
                 | IpcCommand::SetAccentColor { .. }
+                | IpcCommand::SetCustomAccentColor { .. }
                 | IpcCommand::SetSearchEngine { .. }
                 | IpcCommand::SetRestoreSessionOnStartup { .. }
                 | IpcCommand::SetTabHoverPreviewEnabled { .. }
@@ -682,7 +743,9 @@ pub fn is_ipc_command_allowed(
                 | IpcCommand::SetTheme { .. }
                 | IpcCommand::SetToolbarLayout { .. }
                 | IpcCommand::SetCompactTabs { .. }
+                | IpcCommand::SetCollapseTabs { .. }
                 | IpcCommand::SetMinimalUrl { .. }
+                | IpcCommand::SetPreferredLanguage { .. }
                 | IpcCommand::ToggleVerticalTabs
                 | IpcCommand::ToggleForceDarkMode
                 | IpcCommand::RevealCredential { .. }
@@ -690,6 +753,7 @@ pub fn is_ipc_command_allowed(
                 | IpcCommand::DeleteCredential { .. }
                 | IpcCommand::ImportBookmarks
                 | IpcCommand::ExportBookmarks
+                | IpcCommand::ImportFromBrowser { .. }
                 | IpcCommand::ImportPasswordsCsv
                 | IpcCommand::ExportPasswordsCsv
                 | IpcCommand::SetShortcutOverride { .. }
@@ -730,9 +794,16 @@ pub fn is_ipc_command_allowed(
                 | IpcCommand::SetShowNewtabRecentTabs { .. }
                 | IpcCommand::PickNewtabBackground
                 | IpcCommand::ClearNewtabBackground
+                | IpcCommand::SelectNewtabBackground { .. }
+                | IpcCommand::DeleteNewtabBackground { .. }
                 | IpcCommand::UpdateNewtabConfig { .. }
+                | IpcCommand::RemoveRecentTab { .. }
                 | IpcCommand::ToggleAllowPopupsForSite { .. }
+                | IpcCommand::ToggleAllowLocalNetworkForSite { .. }
                 | IpcCommand::OpenBookmarks
+                | IpcCommand::CheckForUpdate
+                | IpcCommand::RestartToUpdate
+                | IpcCommand::SetAutoUpdateOnExit { .. }
         ),
         // External web content WebViews are strictly sandboxed to telemetry/meta/background-link/fullscreen only
         Some(_) => matches!(
@@ -824,6 +895,15 @@ pub fn is_internal_tab_url_allowed_for_command(cmd: &IpcCommand, tab_url: &str) 
                     | IpcCommand::ExportBookmarks
             );
     }
+    if trimmed.eq_ignore_ascii_case(WELCOME_URL) {
+        return matches!(
+            cmd,
+            IpcCommand::NewtabReady
+                | IpcCommand::SetPreferredLanguage { .. }
+                | IpcCommand::Shortcut { .. }
+                | IpcCommand::PageMeta { .. }
+        );
+    }
     if trimmed.eq_ignore_ascii_case(NEWTAB_URL) {
         return matches!(
             cmd,
@@ -839,7 +919,11 @@ pub fn is_internal_tab_url_allowed_for_command(cmd: &IpcCommand, tab_url: &str) 
                 | IpcCommand::SetShowNewtabRecentTabs { .. }
                 | IpcCommand::PickNewtabBackground
                 | IpcCommand::ClearNewtabBackground
+                | IpcCommand::SelectNewtabBackground { .. }
+                | IpcCommand::DeleteNewtabBackground { .. }
                 | IpcCommand::UpdateNewtabConfig { .. }
+                | IpcCommand::RemoveRecentTab { .. }
+                | IpcCommand::SetSearchEngine { .. }
         );
     }
     false
@@ -927,6 +1011,7 @@ pub fn is_popup_ipc_command_allowed(cmd: &IpcCommand) -> bool {
             | IpcCommand::Back
             | IpcCommand::Forward
             | IpcCommand::Reload
+            | IpcCommand::StopLoading
             | IpcCommand::OpenBookmarkNewTab { .. }
             | IpcCommand::OpenBookmarkNewWindow { .. }
             | IpcCommand::OpenAllFolderNewTabs { .. }
@@ -962,6 +1047,23 @@ pub fn is_popup_ipc_command_allowed(cmd: &IpcCommand) -> bool {
             | IpcCommand::MoveBookmarkNode { .. }
             | IpcCommand::SortBookmarks { .. }
             | IpcCommand::SetBookmarkBarVisibility { .. }
+            | IpcCommand::SetSearchEngine { .. }
+            | IpcCommand::JumpTabHistory { .. }
+            | IpcCommand::RefreshExtensions
+            | IpcCommand::InstallUnpackedExtension
+            | IpcCommand::InstallPackedExtension
+            | IpcCommand::SetExtensionEnabled { .. }
+            | IpcCommand::RemoveExtension { .. }
+            | IpcCommand::OpenExtensionPage { .. }
+            | IpcCommand::OpenExtensionPopup { .. }
+    )
+}
+
+/// Strictly limits commands accepted from a floating extension popup WebView.
+pub fn is_extension_popup_ipc_command_allowed(cmd: &IpcCommand) -> bool {
+    matches!(
+        cmd,
+        IpcCommand::ResizeExtensionPopup { .. } | IpcCommand::CloseExtensionPopup
     )
 }
 
@@ -985,6 +1087,7 @@ pub fn is_settings_popup_ipc_command_allowed(cmd: &IpcCommand) -> bool {
             | IpcCommand::ClearSitePermissions { .. }
             | IpcCommand::SetDefaultPermission { .. }
             | IpcCommand::ToggleAllowPopupsForSite { .. }
+            | IpcCommand::ToggleAllowLocalNetworkForSite { .. }
     )
 }
 
@@ -1023,6 +1126,15 @@ pub fn validate_page_meta_update(
     reported_url: &str,
     reported_title: &str,
 ) -> (Option<String>, Option<String>) {
+    validate_page_meta_update_with_options(current_tab_url, reported_url, reported_title, true)
+}
+
+pub fn validate_page_meta_update_with_options(
+    current_tab_url: &str,
+    reported_url: &str,
+    reported_title: &str,
+    strip_tracking: bool,
+) -> (Option<String>, Option<String>) {
     if is_internal_url(current_tab_url) {
         return (None, None);
     }
@@ -1038,7 +1150,11 @@ pub fn validate_page_meta_update(
     let url_opt = if !safe_reported {
         None
     } else if is_http_or_https(trimmed_reported) {
-        let cleaned = clean_tracking_url(trimmed_reported);
+        let cleaned = if strip_tracking {
+            clean_tracking_url(trimmed_reported)
+        } else {
+            trimmed_reported.to_string()
+        };
         match (
             url::Url::parse(current_tab_url.trim()),
             url::Url::parse(&cleaned),
@@ -1575,6 +1691,7 @@ mod tests {
             r#"{"kind":"remove_extension","id":"abcdefghijklmnopabcdefghijklmnop"}"#,
             r#"{"kind":"open_extension_page","url":"chrome-extension://abcdefghijklmnopabcdefghijklmnop/popup.html"}"#,
             r#"{"kind":"set_accent_color","color":"emerald"}"#,
+            r##"{"kind":"set_custom_accent_color","hex":"#ff55aa"}"##,
             r#"{"kind":"set_search_engine","engine":"duck_duck_go"}"#,
             r#"{"kind":"set_restore_session_on_startup","enabled":false}"#,
             r#"{"kind":"set_tab_hover_preview_enabled","enabled":false}"#,
@@ -1585,7 +1702,9 @@ mod tests {
             r#"{"kind":"set_theme","theme":"nord"}"#,
             r#"{"kind":"set_toolbar_layout","layout":"centered"}"#,
             r#"{"kind":"set_compact_tabs","enabled":true}"#,
+            r#"{"kind":"set_collapse_tabs","enabled":false}"#,
             r#"{"kind":"set_minimal_url","enabled":true}"#,
+            r#"{"kind":"set_preferred_language","language":"vi-VN","complete_welcome":true}"#,
             r#"{"kind":"set_shortcut_override","action":"new_tab","combo":"Ctrl+Alt+T"}"#,
             r#"{"kind":"reset_shortcuts"}"#,
             r#"{"kind":"switch_profile","id":"profile_2"}"#,
@@ -1750,6 +1869,7 @@ mod tests {
         for raw in [
             r#"{"kind":"import_bookmarks"}"#,
             r#"{"kind":"export_bookmarks"}"#,
+            r#"{"kind":"import_from_browser","source_id":"chrome:Default","import_bookmarks":true,"import_settings":true}"#,
             r#"{"kind":"import_passwords_csv"}"#,
             r#"{"kind":"export_passwords_csv"}"#,
             r#"{"kind":"set_https_only_mode","enabled":true}"#,
@@ -1777,6 +1897,15 @@ mod tests {
         assert!(is_internal_tab_url_allowed_for_command(&reveal, SETTINGS_URL));
         assert!(is_internal_tab_url_allowed_for_command(&toggle_vpn, SETTINGS_URL));
         assert!(is_internal_tab_url_allowed_for_command(&install_ext, SETTINGS_URL));
+        let imp_browser = IpcCommand::ImportFromBrowser {
+            source_id: "chrome:Default".to_string(),
+            import_bookmarks: true,
+            import_settings: false,
+        };
+        assert!(is_internal_tab_url_allowed_for_command(&imp_browser, SETTINGS_URL));
+        assert!(!is_internal_tab_url_allowed_for_command(&imp_browser, HISTORY_URL));
+        assert!(!is_internal_tab_url_allowed_for_command(&imp_browser, NEWTAB_URL));
+        assert!(!is_popup_ipc_command_allowed(&imp_browser));
         assert!(!is_internal_tab_url_allowed_for_command(&reveal, NEWTAB_URL));
         assert!(!is_internal_tab_url_allowed_for_command(&toggle_vpn, NEWTAB_URL));
         assert!(!is_internal_tab_url_allowed_for_command(&install_ext, HISTORY_URL));
@@ -1785,27 +1914,39 @@ mod tests {
         assert!(is_internal_tab_url_allowed_for_command(&clear_dl, DOWNLOADS_URL));
         assert!(!is_internal_tab_url_allowed_for_command(&clear_dl, BOOKMARKS_URL));
         assert!(is_internal_tab_url_allowed_for_command(&nav, NEWTAB_URL));
+        let set_lang = IpcCommand::SetPreferredLanguage {
+            language: "vi-VN".to_string(),
+            complete_welcome: true,
+        };
+        assert!(is_internal_tab_url_allowed_for_command(&set_lang, WELCOME_URL));
+        assert!(is_internal_tab_url_allowed_for_command(&set_lang, SETTINGS_URL));
+        assert!(!is_internal_tab_url_allowed_for_command(&set_lang, NEWTAB_URL));
+        assert!(!is_internal_tab_url_allowed_for_command(&set_lang, "https://example.com"));
         assert!(is_internal_tab_url_allowed_for_command(
             &IpcCommand::OpenBackgroundTab {
-                url: "https://example.com".to_string()
+                url: "https://example.com".to_string(),
+                activate: false,
             },
             BOOKMARKS_URL
         ));
         assert!(is_internal_tab_url_allowed_for_command(
             &IpcCommand::OpenBackgroundTab {
-                url: "https://example.com".to_string()
+                url: "https://example.com".to_string(),
+                activate: false,
             },
             NEWTAB_URL
         ));
         assert!(is_internal_tab_url_allowed_for_command(
             &IpcCommand::OpenBackgroundTab {
-                url: "https://example.com".to_string()
+                url: "https://example.com".to_string(),
+                activate: false,
             },
             HISTORY_URL
         ));
         assert!(is_internal_tab_url_allowed_for_command(
             &IpcCommand::OpenBackgroundTab {
-                url: "https://example.com".to_string()
+                url: "https://example.com".to_string(),
+                activate: false,
             },
             DOWNLOADS_URL
         ));
@@ -1835,6 +1976,12 @@ mod tests {
         assert!(is_internal_tab_url_allowed_for_command(
             &IpcCommand::UpdateNewtabConfig {
                 config: crate::storage::NewTabConfig::default()
+            },
+            NEWTAB_URL
+        ));
+        assert!(is_internal_tab_url_allowed_for_command(
+            &IpcCommand::RemoveRecentTab {
+                url: "https://example.com/".to_string()
             },
             NEWTAB_URL
         ));
@@ -1888,6 +2035,168 @@ mod tests {
                 Some("Doc".to_string()),
                 Some("file:///C:/docs/other.html".to_string())
             )
+        );
+        assert!(is_popup_ipc_command_allowed(&IpcCommand::RefreshExtensions));
+        assert!(is_popup_ipc_command_allowed(
+            &IpcCommand::SetExtensionEnabled {
+                id: "ext-1".to_string(),
+                enabled: true,
+            }
+        ));
+        assert!(is_popup_ipc_command_allowed(
+            &IpcCommand::OpenExtensionPage {
+                url: "chrome-extension://ext-1/popup.html".to_string(),
+            }
+        ));
+        let open_ext_popup = parse_ipc_command(
+            r#"{"kind":"open_extension_popup","url":"chrome-extension://abcdefghijklmnopabcdefghijklmnop/popup.html"}"#,
+        )
+        .expect("parse open_extension_popup");
+        assert_eq!(
+            open_ext_popup,
+            IpcCommand::OpenExtensionPopup {
+                url: "chrome-extension://abcdefghijklmnopabcdefghijklmnop/popup.html".to_string(),
+            }
+        );
+        assert!(is_popup_ipc_command_allowed(&open_ext_popup));
+        assert!(!is_ipc_command_allowed(&open_ext_popup, Some(1), false));
+        assert!(!is_extension_popup_ipc_command_allowed(&open_ext_popup));
+
+        let resize_ext_popup =
+            parse_ipc_command(r#"{"kind":"resize_extension_popup","width":380,"height":520}"#)
+                .expect("parse resize_extension_popup");
+        assert_eq!(
+            resize_ext_popup,
+            IpcCommand::ResizeExtensionPopup {
+                width: 380.0,
+                height: 520.0,
+            }
+        );
+        assert!(is_extension_popup_ipc_command_allowed(&resize_ext_popup));
+
+        let close_ext_popup = parse_ipc_command(r#"{"kind":"close_extension_popup"}"#)
+            .expect("parse close_extension_popup");
+        assert_eq!(close_ext_popup, IpcCommand::CloseExtensionPopup);
+        assert!(is_extension_popup_ipc_command_allowed(&close_ext_popup));
+
+        assert!(!is_extension_popup_ipc_command_allowed(
+            &IpcCommand::OpenSettings { site: None }
+        ));
+        assert!(!is_extension_popup_ipc_command_allowed(
+            &IpcCommand::Navigate {
+                input: "https://example.com".to_string(),
+            }
+        ));
+        assert!(is_settings_popup_ipc_command_allowed(
+            &IpcCommand::ToggleAllowLocalNetworkForSite {
+                host: "coding.uet.edu.vn".to_string(),
+            }
+        ));
+        // Both internal-tab IPC gates must permit OpenBackgroundTab and CopyText on eligible pages
+        let bg_cmd = IpcCommand::OpenBackgroundTab {
+            url: "https://example.com/".to_string(),
+            activate: false,
+        };
+        assert_eq!(
+            parse_ipc_command(r#"{"kind":"open_background_tab","url":"https://example.com","activate":true}"#),
+            Some(IpcCommand::OpenBackgroundTab {
+                url: "https://example.com".to_string(),
+                activate: true,
+            })
+        );
+        assert_eq!(
+            parse_ipc_command(r#"{"kind":"open_background_tab","url":"https://example.com"}"#),
+            Some(IpcCommand::OpenBackgroundTab {
+                url: "https://example.com".to_string(),
+                activate: false,
+            })
+        );
+        assert!(is_ipc_command_allowed(&bg_cmd, Some(1), true));
+        assert!(is_internal_tab_url_allowed_for_command(&bg_cmd, NEWTAB_URL));
+        assert!(is_internal_tab_url_allowed_for_command(&bg_cmd, HISTORY_URL));
+        assert!(is_internal_tab_url_allowed_for_command(&bg_cmd, DOWNLOADS_URL));
+        assert!(is_internal_tab_url_allowed_for_command(
+            &IpcCommand::SetSearchEngine {
+                engine: SearchEngine::Brave,
+            },
+            NEWTAB_URL
+        ));
+        let copy_cmd = IpcCommand::CopyText {
+            text: "secret".to_string(),
+        };
+        assert!(is_ipc_command_allowed(&copy_cmd, Some(1), true));
+        assert!(is_internal_tab_url_allowed_for_command(&copy_cmd, DOWNLOADS_URL));
+        assert!(is_internal_tab_url_allowed_for_command(&copy_cmd, SETTINGS_URL));
+        assert!(!is_internal_tab_url_allowed_for_command(&copy_cmd, NEWTAB_URL));
+        // Trusted IPC limit permits >16 KB UpdateNewtabConfig payloads while default 16 KB rejects them
+        let big_notes = "a".repeat(20_000);
+        let big_json = format!(
+            r#"{{"kind":"update_newtab_config","config":{{"notes_text":"{big_notes}"}}}}"#
+        );
+        assert!(parse_ipc_command(&big_json).is_none());
+        assert!(parse_ipc_command_with_limit(&big_json, MAX_TRUSTED_IPC_BYTES).is_some());
+
+        // New IPC commands parse cleanly and are strictly rejected from external web tabs
+        for raw in [
+            r#"{"kind":"check_for_update"}"#,
+            r#"{"kind":"restart_to_update"}"#,
+            r#"{"kind":"set_auto_update_on_exit","enabled":true}"#,
+            r#"{"kind":"select_newtab_background","filename":"bg.png"}"#,
+            r#"{"kind":"delete_newtab_background","filename":"bg.png"}"#,
+            r#"{"kind":"jump_tab_history","direction":"back","steps":1}"#,
+            r#"{"kind":"sync_vpn_regions"}"#,
+            r#"{"kind":"toggle_allow_local_network_for_site","host":"coding.uet.edu.vn"}"#,
+        ] {
+            let cmd = parse_ipc_command(raw).unwrap_or_else(|| panic!("failed to parse {raw}"));
+            assert!(
+                !is_ipc_command_allowed(&cmd, Some(1), false),
+                "external tab must not be allowed to invoke {raw}"
+            );
+        }
+
+        let set_eng = IpcCommand::SetSearchEngine {
+            engine: SearchEngine::DuckDuckGo,
+        };
+        assert!(is_popup_ipc_command_allowed(&set_eng));
+        let show_menu_raw = r#"{"kind":"show_bookmark_popup","mode":"search_engine_menu","target_id":null,"parent_folder_id":null,"x":12,"y":34,"anchor_height":24}"#;
+        let show_menu = parse_ipc_command(show_menu_raw).expect("parse search_engine_menu popup");
+        assert!(matches!(
+            show_menu,
+            IpcCommand::ShowBookmarkPopup { ref mode, .. } if mode == "search_engine_menu"
+        ));
+        assert!(!is_ipc_command_allowed(&show_menu, Some(1), false));
+
+        let stop_cmd = parse_ipc_command(r#"{"kind":"stop_loading"}"#).expect("parse stop_loading");
+        assert!(matches!(stop_cmd, IpcCommand::StopLoading));
+        assert!(is_popup_ipc_command_allowed(&stop_cmd));
+        assert!(is_ipc_command_allowed(&stop_cmd, None, false));
+        assert!(!is_ipc_command_allowed(&stop_cmd, Some(1), false));
+
+        // Direct checks for check_source_internal, bookmarks gate, and strip_tracking=false opt-out
+        assert!(check_source_internal(Some(SETTINGS_URL)));
+        assert!(check_source_internal(Some(BOOKMARKS_URL)));
+        assert!(!check_source_internal(Some("about:blank")));
+        assert!(!check_source_internal(Some("https://example.com/")));
+        assert!(!check_source_internal(None));
+
+        let export_pw = parse_ipc_command(r#"{"kind":"export_passwords_csv"}"#).unwrap();
+        let reveal_pw = parse_ipc_command(r#"{"kind":"reveal_credential","id":1}"#).unwrap();
+        let del_cookies = parse_ipc_command(r#"{"kind":"delete_all_cookies"}"#).unwrap();
+        for priv_cmd in [&export_pw, &reveal_pw, &del_cookies] {
+            assert!(!is_ipc_command_allowed(priv_cmd, Some(1), false));
+            assert!(!is_bookmarks_tab_ipc_allowed(priv_cmd));
+            assert!(!is_internal_tab_url_allowed_for_command(priv_cmd, NEWTAB_URL));
+        }
+        assert_eq!(
+            validate_page_meta_update_with_options(
+                "https://shop.example/item",
+                "https://shop.example/item?utm_source=partner",
+                "Item",
+                false
+            )
+            .1
+            .as_deref(),
+            Some("https://shop.example/item?utm_source=partner")
         );
     }
 }

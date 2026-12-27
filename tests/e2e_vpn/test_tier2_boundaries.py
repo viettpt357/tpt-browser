@@ -25,16 +25,11 @@ from harness import (  # noqa: E402
     MockMultiHopPair,
     MockOriginServer,
     MockSocks5Server,
+    get_unused_port as _get_unused_port,
     make_ui_state,
     make_vpn_server,
     make_vpn_snapshot,
 )
-
-
-def _get_unused_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", 0))
-        return int(s.getsockname()[1])
 
 
 class _BaseUiTier2(unittest.TestCase):
@@ -156,9 +151,20 @@ class TestTier2F2VpnMenuBoundaries(_BaseUiTier2):
     def test_f2_b4_keyboard_arrow_navigation_survives_live_refresh(self) -> None:
         self.ui.open_surface("bookmark_popup.html", width=360, height=640)
         self.ui.push_popup_state({"mode": "vpn_menu", "is_incognito": False, "vpn": make_vpn_snapshot(enabled=True, rx_bytes=100)})
+        self.ui.page.click("#vpn-menu-more-btn")
         self.ui.page.keyboard.press("ArrowDown")
         self.ui.page.keyboard.press("ArrowDown")
-        self.ui.eval_main("() => { window.__navFocused = document.activeElement; }")
+        focused_menu_item = self.ui.eval_main(
+            """() => {
+                window.__navFocused = document.activeElement;
+                return Boolean(
+                    window.__navFocused
+                    && window.__navFocused !== document.body
+                    && window.__navFocused.classList.contains('menu-item')
+                );
+            }"""
+        )
+        self.assertTrue(focused_menu_item, "ArrowDown did not focus a visible .menu-item")
         self.ui.push_popup_state({"mode": "vpn_menu", "is_incognito": False, "vpn": make_vpn_snapshot(enabled=True, rx_bytes=9999)})
         same = self.ui.eval_main("() => Boolean(window.__navFocused && document.activeElement === window.__navFocused)")
         self.assertTrue(same, "Live telemetry push broke keyboard navigation focus")
@@ -171,20 +177,28 @@ class TestTier2F2VpnMenuBoundaries(_BaseUiTier2):
             "is_incognito": False,
             "vpn": make_vpn_snapshot(
                 enabled=True,
+                active_server_id="xss",
                 active_server_name="<script>window.__xss=2</script>",
                 last_error="<img src=x onerror=\"window.__xss=3\">",
                 servers=[xss_srv],
             ),
         })
+        more_btn = self.ui.page.locator("#vpn-menu-more-btn")
+        if more_btn.count() > 0 and more_btn.first.is_visible():
+            more_btn.first.click()
         xss_flag = self.ui.eval_main("() => window.__xss || null")
         self.assertIsNone(xss_flag)
-        self.assertIn("onerror", self.ui.page.inner_text("#main-card"))
+        card_text = self.ui.page.inner_text("#main-card")
+        self.assertIn("onerror", card_text)
+        self.assertIn("<script>", card_text)
 
-    def test_f2_b6_incognito_popup_has_incognito_class_and_guard(self) -> None:
+    def test_f2_b6_incognito_popup_has_incognito_class_and_renders(self) -> None:
         self.ui.open_surface("bookmark_popup.html", width=380, height=680)
         self.ui.push_popup_state({"mode": "vpn_menu", "is_incognito": True, "vpn": make_vpn_snapshot(enabled=True)})
         has_incog = self.ui.eval_main("() => document.body.classList.contains('incognito')")
         self.assertTrue(has_incog)
+        self.assertEqual(self.ui.page_errors, [])
+        self.assertTrue(self.ui.page.inner_text("#main-card").strip())
 
 
 class TestTier2F3SettingsBoundaries(_BaseUiTier2):
@@ -195,7 +209,7 @@ class TestTier2F3SettingsBoundaries(_BaseUiTier2):
 
         inline_err = self.ui.eval_main(
             """() => {
-                const sels = ['#vpn-srv-error', '#vpn-form-error', '#vpn-add-error', '.form-error.visible', '[role="alert"]', '[data-vpn-error]', '[class*="error"]'];
+                const sels = ['#vpn-srv-error', '.form-error.visible', '[role="alert"]', '[data-vpn-error]', '[class*="error"]'];
                 for (const s of sels) {
                     for (const el of document.querySelectorAll('#vpn-section ' + s)) {
                         if (el && el.offsetParent !== null && getComputedStyle(el).display !== 'none' && (el.textContent || '').trim()) {
@@ -232,6 +246,7 @@ class TestTier2F3SettingsBoundaries(_BaseUiTier2):
         initial_txt = self.ui.page.inner_text("#vpn-section")
         for bad_port in ("0", "65536", "-5"):
             self.ui.clear_ipc()
+            self.ui.eval_main("() => { const e = document.getElementById('vpn-srv-error'); if (e) { e.textContent = ''; e.classList.remove('visible'); } }")
             self.ui.page.fill("#vpn-srv-host", "127.0.0.1")
             self.ui.page.fill("#vpn-srv-port", bad_port)
             self.ui.page.click("#btn-vpn-add-server")
@@ -250,12 +265,14 @@ class TestTier2F3SettingsBoundaries(_BaseUiTier2):
 
     def test_f3_b3_policy_select_width_not_forced_175px_on_compact_inputs(self) -> None:
         self.ui.open_surface("settings.html")
-        self.ui.push_settings_state(make_ui_state())
+        self.ui.push_settings_state(make_ui_state(settings_section="vpn", settings_section_seq=1))
         country_box = self.ui.bounding_box("#vpn-srv-country")
         port_box = self.ui.bounding_box("#vpn-srv-port")
         self.assertIsNotNone(country_box)
         self.assertIsNotNone(port_box)
         assert country_box is not None and port_box is not None
+        self.assertGreater(country_box["width"], 0.0, f"#vpn-srv-country is hidden: {country_box}")
+        self.assertGreater(port_box["width"], 0.0, f"#vpn-srv-port is hidden: {port_box}")
         self.assertLess(country_box["width"], 120.0, f"#vpn-srv-country overridden by .policy-select min-width: {country_box}")
         self.assertLess(port_box["width"], 120.0, f"#vpn-srv-port overridden by .policy-select min-width: {port_box}")
 
@@ -263,15 +280,21 @@ class TestTier2F3SettingsBoundaries(_BaseUiTier2):
         self.ui.open_surface("settings.html")
         self.ui.push_settings_state(make_ui_state(is_incognito=True))
         disabled_state = self.ui.eval_main(
-            """() => ({
-                toggleDisabled: Boolean(document.getElementById('vpn-enabled-toggle')?.disabled),
-                ksDisabled: Boolean(document.getElementById('vpn-kill-switch-toggle')?.disabled),
-                addDisabled: Boolean(document.getElementById('btn-vpn-add-server')?.disabled),
-                txt: document.getElementById('vpn-section')?.textContent || ''
-            })"""
+            """() => {
+                const note = document.getElementById('vpn-incognito-note');
+                return {
+                    toggleDisabled: Boolean(document.getElementById('vpn-enabled-toggle')?.disabled),
+                    ksDisabled: Boolean(document.getElementById('vpn-kill-switch-toggle')?.disabled),
+                    addDisabled: Boolean(document.getElementById('btn-vpn-add-server')?.disabled),
+                    noteVisible: Boolean(note && getComputedStyle(note).display !== 'none'),
+                };
+            }"""
         )
         self.assertTrue(
-            disabled_state["toggleDisabled"] or disabled_state["addDisabled"] or ("incognito" in disabled_state["txt"].lower()),
+            disabled_state["toggleDisabled"]
+            and disabled_state["ksDisabled"]
+            and disabled_state["addDisabled"]
+            and disabled_state["noteVisible"],
             f"Incognito mode did not guard persistent VPN controls in settings.html: {disabled_state}",
         )
 
@@ -330,8 +353,11 @@ class TestTier2F4ConnectivityBoundaries(unittest.TestCase):
             }
             with BrowserSandbox(vpn_config=vpn_cfg) as sb:
                 sb.launch(f"http://large.test:{origin.port}/large?bytes=131072")
-                ok = sb.wait_for(lambda: any(r.path == "/large" for r in origin.snapshot_requests()), timeout=10.0)
-                self.assertTrue(ok)
+                ok = sb.wait_for(
+                    lambda: any(r.bytes_rx >= 131072 for r in proxy.snapshot_requests()),
+                    timeout=10.0,
+                )
+                self.assertTrue(ok, f"128KB response was truncated through HTTP proxy: {proxy.snapshot_requests()}")
 
     def test_f4_b5_http_proxy_connect_with_query_only_path_succeeds(self) -> None:
         with MockOriginServer() as origin, MockHttpProxyServer(host_map={"qonly.test": "127.0.0.1"}) as proxy:
@@ -375,6 +401,8 @@ class TestTier2F5MultiRegionBoundaries(unittest.TestCase):
             ui.open_surface("bookmark_popup.html")
             s = make_vpn_server("s-max", "MaxLoad", "DE", "DE", "Berlin", "socks5", "127.0.0.1", 1080, load_pct=100, latency_ms=None, reachable=False)
             ui.push_popup_state({"mode": "vpn_menu", "is_incognito": False, "vpn": make_vpn_snapshot(servers=[s], latency_ms=None)})
+            ui.page.click("#vpn-menu-more-btn")
+            ui.page.click("#vpn-menu-advanced-btn")
             txt = ui.page.inner_text("#main-card")
             self.assertNotIn("NaN", txt)
             self.assertNotIn("undefined", txt)
@@ -416,13 +444,17 @@ class TestTier2F5MultiRegionBoundaries(unittest.TestCase):
             ui.open_surface("settings.html")
             ui.push_settings_state(make_ui_state(vpn=make_vpn_snapshot(active_server_id="does-not-exist")))
             self.assertEqual(ui.page_errors, [])
+            txt = ui.page.inner_text("#vpn-section")
+            self.assertTrue(txt.strip())
+            self.assertNotIn("undefined", txt)
+            self.assertNotIn("NaN", txt)
 
 
 class TestTier2F6KillSwitchBoundaries(unittest.TestCase):
     """F6 boundaries: SOCKS5 auth fail, HTTP 407 auth fail, EOF fail-close ON/OFF, VPN disabled."""
 
     def test_f6_b1_kill_switch_on_socks5_wrong_password_blocks_origin(self) -> None:
-        with MockOriginServer() as origin, MockSocks5Server(username="u", password="correct", host_map={"ksauth.test": "127.0.0.1"}) as socks:
+        with MockOriginServer(host="127.0.0.2") as origin, MockSocks5Server(username="u", password="correct") as socks:
             vpn_cfg = {
                 "enabled": True,
                 "active_server_id": "s1",
@@ -432,7 +464,7 @@ class TestTier2F6KillSwitchBoundaries(unittest.TestCase):
                 "servers": [make_vpn_server("s1", "AuthSocks", "CH", "CH", "Zurich", "socks5", socks.host, socks.port, username="u", password="WRONG")],
             }
             with BrowserSandbox(vpn_config=vpn_cfg) as sb:
-                sb.launch(f"http://ksauth.test:{origin.port}/probe")
+                sb.launch(f"http://127.0.0.2:{origin.port}/probe")
                 sb.assert_stays_alive_and_blocked(
                     lambda: len(origin.snapshot_requests()) == 0,
                     wait_sec=2.0,
@@ -441,7 +473,7 @@ class TestTier2F6KillSwitchBoundaries(unittest.TestCase):
                 )
 
     def test_f6_b2_kill_switch_on_http_proxy_407_blocks_origin(self) -> None:
-        with MockOriginServer() as origin, MockHttpProxyServer(username="u", password="correct", host_map={"ks407.test": "127.0.0.1"}) as proxy:
+        with MockOriginServer(host="127.0.0.2") as origin, MockHttpProxyServer(username="u", password="correct") as proxy:
             vpn_cfg = {
                 "enabled": True,
                 "active_server_id": "h1",
@@ -451,7 +483,7 @@ class TestTier2F6KillSwitchBoundaries(unittest.TestCase):
                 "servers": [make_vpn_server("h1", "AuthHttp", "CH", "CH", "Zurich", "http", proxy.host, proxy.port, username="u", password="WRONG")],
             }
             with BrowserSandbox(vpn_config=vpn_cfg) as sb:
-                sb.launch(f"http://ks407.test:{origin.port}/probe")
+                sb.launch(f"http://127.0.0.2:{origin.port}/probe")
                 sb.assert_stays_alive_and_blocked(
                     lambda: len(origin.snapshot_requests()) == 0,
                     wait_sec=2.0,
@@ -631,6 +663,10 @@ class TestTier2F8DnsWebRtcBoundaries(unittest.TestCase):
             ui.open_surface("settings.html")
             ui.push_settings_state(make_ui_state(vpn=make_vpn_snapshot(doh_provider="custom_unknown")))
             self.assertEqual(ui.page_errors, [])
+            txt = ui.page.inner_text("#vpn-section")
+            self.assertTrue(txt.strip())
+            self.assertNotIn("undefined", txt)
+            self.assertNotIn("NaN", txt)
 
     def test_f8_b3_socks5_ipv4_literal_uses_atyp01_without_error(self) -> None:
         with MockOriginServer(host="127.0.0.2") as origin, MockSocks5Server() as socks:
@@ -656,6 +692,7 @@ class TestTier2F8DnsWebRtcBoundaries(unittest.TestCase):
                 self.assertTrue(ok)
                 post_req = [r for r in origin.snapshot_requests() if r.path == "/echo" and r.method == "POST"][0]
                 report = json.loads(post_req.body.decode("utf-8"))
+                self.assertIsNone(report.get("error"), f"WebRTC probe errored: {report}")
                 host_cands = [c for c in report.get("candidates", []) if " typ host" in c or " typ srflx" in c]
                 self.assertEqual(host_cands, [], f"WebRTC leaked local ICE candidates: {host_cands}")
 
@@ -743,7 +780,9 @@ class TestTier2F9NetShieldBoundaries(unittest.TestCase):
                 ),
             })
             ui.page.click("#vpn-menu-more-btn")
-            txt = ui.page.inner_text("#main-card")
+            ui.page.click("#vpn-menu-advanced-btn")
+            txt = ui.page.inner_text("#vpn-menu-netshield-stats")
+            self.assertIn("0", txt)
             self.assertNotIn("NaN", txt)
             self.assertNotIn("undefined", txt)
 
@@ -777,11 +816,13 @@ class TestTier2F9NetShieldBoundaries(unittest.TestCase):
         with EdgeBrowserManager() as mgr, mgr.new_page(380, 700) as ui:
             ui.open_surface("bookmark_popup.html")
             ui.push_popup_state({"mode": "vpn_menu", "is_incognito": False, "vpn": make_vpn_snapshot(enabled=True, netshield="ads_trackers_malware")})
+            ui.page.click("#vpn-menu-more-btn")
+            ui.page.click("#vpn-menu-advanced-btn")
             ui.clear_ipc()
             ok = ui.eval_main(
                 r"""() => {
                     const root = document.getElementById('main-card');
-                    const els = Array.from(root.querySelectorAll('select, button, input, [role="switch"]'));
+                    const els = Array.from(root.querySelectorAll('select, button, input, [role="switch"]')).filter((e) => e.offsetParent !== null);
                     const matchNetShield = (e) => /net.?shield/i.test(
                         (e.id || '') + ' ' +
                         (e.getAttribute('aria-label') || '') + ' ' +
@@ -834,7 +875,7 @@ class TestTier2F10MultihopProtocolBoundaries(unittest.TestCase):
     """F10 boundaries: dead entry, dead exit, missing entry_server_id, port bounds, https protocol mismatch."""
 
     def test_f10_b1_multihop_dead_entry_kill_switch_on_blocks_exit_and_origin(self) -> None:
-        with MockOriginServer() as origin, MockSocks5Server(host_map={"mh.test": "127.0.0.1"}) as exit_proxy:
+        with MockOriginServer(host="127.0.0.2") as origin, MockSocks5Server() as exit_proxy:
             vpn_cfg = {
                 "enabled": True,
                 "active_server_id": "exit",
@@ -850,7 +891,7 @@ class TestTier2F10MultihopProtocolBoundaries(unittest.TestCase):
                 ],
             }
             with BrowserSandbox(vpn_config=vpn_cfg) as sb:
-                sb.launch(f"http://mh.test:{origin.port}/probe")
+                sb.launch(f"http://127.0.0.2:{origin.port}/probe")
                 sb.assert_stays_alive_and_blocked(
                     lambda: len(exit_proxy.snapshot_connections()) == 0 and len(origin.snapshot_requests()) == 0,
                     wait_sec=3.0,
@@ -858,7 +899,7 @@ class TestTier2F10MultihopProtocolBoundaries(unittest.TestCase):
                 )
 
     def test_f10_b2_multihop_dead_exit_kill_switch_on_blocks_origin(self) -> None:
-        with MockOriginServer() as origin, MockHttpProxyServer() as entry_proxy:
+        with MockOriginServer(host="127.0.0.2") as origin, MockHttpProxyServer() as entry_proxy:
             vpn_cfg = {
                 "enabled": True,
                 "active_server_id": "dead-exit",
@@ -874,10 +915,11 @@ class TestTier2F10MultihopProtocolBoundaries(unittest.TestCase):
                 ],
             }
             with BrowserSandbox(vpn_config=vpn_cfg) as sb:
-                sb.launch(f"http://mh2.test:{origin.port}/probe")
+                sb.launch(f"http://127.0.0.2:{origin.port}/probe")
                 sb.assert_stays_alive_and_blocked(
                     lambda: len(origin.snapshot_requests()) == 0,
                     wait_sec=3.0,
+                    readiness_fn=lambda: entry_proxy.raw_accepts > 0,
                     failure_msg="Multihop with dead exit leaked to origin",
                 )
 
@@ -886,17 +928,37 @@ class TestTier2F10MultihopProtocolBoundaries(unittest.TestCase):
             ui.open_surface("settings.html")
             ui.push_settings_state(make_ui_state(vpn=make_vpn_snapshot(multihop_enabled=True, entry_server_id=None)))
             self.assertEqual(ui.page_errors, [])
+            txt = ui.page.inner_text("#vpn-section")
+            self.assertTrue(txt.strip())
+            self.assertNotIn("undefined", txt)
+            self.assertNotIn("NaN", txt)
 
     def test_f10_b4_protocol_port_override_boundary_1_and_65535_in_ui(self) -> None:
         with EdgeBrowserManager() as mgr, mgr.new_page() as ui:
             ui.open_surface("settings.html")
-            ui.push_settings_state(make_ui_state(vpn=make_vpn_snapshot(port_override=65535)))
+            ui.push_settings_state(make_ui_state(vpn=make_vpn_snapshot(port_override=65535), settings_section="vpn", settings_section_seq=1))
             self.assertEqual(ui.page_errors, [])
-            ui.push_settings_state(make_ui_state(vpn=make_vpn_snapshot(port_override=1)))
+            self.assertEqual(ui.page.input_value("#vpn-port-override-input"), "65535")
+            ui.push_settings_state(make_ui_state(vpn=make_vpn_snapshot(port_override=1), settings_section="vpn", settings_section_seq=2))
             self.assertEqual(ui.page_errors, [])
+            self.assertEqual(ui.page.input_value("#vpn-port-override-input"), "1")
+            for invalid in ["0", "65536"]:
+                ui.clear_ipc()
+                ui.eval_main("() => { const e = document.getElementById('vpn-port-error'); if (e) { e.textContent = ''; e.classList.remove('visible'); } }")
+                ui.page.fill("#vpn-port-override-input", invalid)
+                ui.page.click("#btn-vpn-apply-port")
+                self.assertEqual(ui.ipc_of_kind("set_vpn_protocol_port"), [], f"Invalid port {invalid} emitted IPC")
+                self.assertTrue(ui.page.inner_text("#vpn-port-error").strip(), f"Missing inline error for port {invalid}")
+            for valid in [1, 65535]:
+                ui.clear_ipc()
+                ui.page.fill("#vpn-port-override-input", str(valid))
+                ui.page.click("#btn-vpn-apply-port")
+                evs = ui.ipc_of_kind("set_vpn_protocol_port")
+                self.assertEqual(len(evs), 1, f"Expected IPC for port {valid}, got {evs}")
+                self.assertEqual(evs[0].get("port"), valid)
 
     def test_f10_b5_https_protocol_against_plain_http_port_fails_closed(self) -> None:
-        with MockOriginServer() as origin, MockHttpProxyServer(host_map={"tlsfail.test": "127.0.0.1"}) as plain_http_proxy:
+        with MockOriginServer(host="127.0.0.2") as origin, MockHttpProxyServer() as plain_http_proxy:
             vpn_cfg = {
                 "enabled": True,
                 "active_server_id": "https-bad",
@@ -909,7 +971,7 @@ class TestTier2F10MultihopProtocolBoundaries(unittest.TestCase):
                 ],
             }
             with BrowserSandbox(vpn_config=vpn_cfg) as sb:
-                sb.launch(f"http://tlsfail.test:{origin.port}/probe")
+                sb.launch(f"http://127.0.0.2:{origin.port}/probe")
                 sb.assert_stays_alive_and_blocked(
                     lambda: len(origin.snapshot_requests()) == 0,
                     wait_sec=2.5,
@@ -965,8 +1027,12 @@ class TestTier2F11ExitLagBoundaries(unittest.TestCase):
                 sb.launch(f"http://tied.test:{origin.port}/probe")
                 ok = sb.wait_for(lambda: any(r.path == "/probe" for r in origin.snapshot_requests()), timeout=10.0)
                 self.assertTrue(ok)
-                total_proxy_hits = len(p1.snapshot_connections()) + len(p2.snapshot_connections())
-                self.assertGreater(total_proxy_hits, 0)
+                p1_hits = [c for c in p1.snapshot_connections() if c.dest_host == "tied.test"]
+                p2_hits = [c for c in p2.snapshot_connections() if c.dest_host == "tied.test"]
+                self.assertTrue(
+                    (len(p1_hits) > 0) ^ (len(p2_hits) > 0),
+                    f"Expected tied candidates to route deterministically to one node, got p1={len(p1_hits)}, p2={len(p2_hits)}",
+                )
 
     def test_f11_b3_ui_null_telemetry_values_render_without_nan_or_null(self) -> None:
         with EdgeBrowserManager() as mgr, mgr.new_page(380, 680) as ui:
@@ -988,6 +1054,7 @@ class TestTier2F11ExitLagBoundaries(unittest.TestCase):
                 ),
             })
             ui.page.click("#vpn-menu-more-btn")
+            ui.page.click("#vpn-menu-advanced-btn")
             txt = ui.page.inner_text("#main-card")
             self.assertNotIn("NaN", txt)
             self.assertNotIn("null", txt.lower())
@@ -997,6 +1064,8 @@ class TestTier2F11ExitLagBoundaries(unittest.TestCase):
         with EdgeBrowserManager() as mgr, mgr.new_page(380, 680) as ui:
             ui.open_surface("settings.html")
             ui.push_settings_state(make_ui_state(
+                settings_section="vpn",
+                settings_section_seq=1,
                 vpn=make_vpn_snapshot(
                     enabled=True,
                     route_telemetry={
@@ -1010,6 +1079,9 @@ class TestTier2F11ExitLagBoundaries(unittest.TestCase):
                     },
                 ),
             ))
+            txt = ui.page.inner_text("#vpn-section")
+            self.assertIn("Direct", txt)
+            self.assertNotIn("NaN", txt)
             self.assertEqual(ui.page_errors, [])
 
     def test_f11_b5_browser_auto_optimize_false_honors_selected_server(self) -> None:

@@ -7,6 +7,7 @@ pub const HISTORY_URL: &str = "velo://history";
 pub const DOWNLOADS_URL: &str = "velo://downloads";
 pub const SETTINGS_URL: &str = "velo://settings";
 pub const BOOKMARKS_URL: &str = "velo://bookmarks";
+pub const WELCOME_URL: &str = "velo://welcome";
 
 const TRACKING_PARAMS: &[&str] = &[
     "utm_source",
@@ -42,8 +43,6 @@ const TRACKING_PARAMS: &[&str] = &[
     "fb_source",
     "fb_ref",
     "li_fat_id",
-    "trk",
-    "trkinfo",
     "sccid",
     "epik",
     "rdt_cid",
@@ -82,6 +81,7 @@ pub fn is_privileged_internal_url(raw_url: &str) -> bool {
         || trimmed.eq_ignore_ascii_case(DOWNLOADS_URL)
         || trimmed.eq_ignore_ascii_case(SETTINGS_URL)
         || trimmed.eq_ignore_ascii_case(BOOKMARKS_URL)
+        || trimmed.eq_ignore_ascii_case(WELCOME_URL)
 }
 
 pub fn is_internal_url(raw_url: &str) -> bool {
@@ -104,23 +104,31 @@ fn is_safe_file_parsed_url(parsed: &Url) -> bool {
         return false;
     }
     if let Some(host) = parsed.host_str() {
-        if matches!(host, "." | "?") {
+        if !host.is_empty() && !host.eq_ignore_ascii_case("localhost") {
             return false;
         }
     }
     let path = parsed.path();
+    let path_lower = path.to_ascii_lowercase();
     if path.starts_with("/./")
         || path.starts_with("/?/")
         || path.starts_with("//./")
         || path.starts_with("//?/")
+        || path_lower.contains("%5c%5c.%5c")
+        || path_lower.contains("%5c%5c?%5c")
+        || path_lower.starts_with("/%2e/")
+        || path_lower.starts_with("/%3f/")
+        || path_lower.starts_with("//%2e/")
+        || path_lower.starts_with("//%3f/")
     {
         return false;
     }
-    if let Ok(fp) = parsed.to_file_path() {
-        if let Some(s) = fp.to_str() {
-            if is_windows_device_namespace(s) {
-                return false;
-            }
+    let Ok(fp) = parsed.to_file_path() else {
+        return false;
+    };
+    if let Some(s) = fp.to_str() {
+        if is_windows_device_namespace(s) {
+            return false;
         }
     }
     true
@@ -175,6 +183,46 @@ pub fn is_safe_navigation_url(raw_url: &str) -> bool {
     is_safe_navigation_url_for_tab(raw_url, false)
 }
 
+pub fn is_safe_diagnostic_edge_url(raw_url: &str) -> bool {
+    let base = raw_url.trim().split('#').next().unwrap_or("");
+    base.eq_ignore_ascii_case("edge://gpu")
+        || base.eq_ignore_ascii_case("edge://gpu/")
+        || base.eq_ignore_ascii_case("edge://media-internals")
+        || base.eq_ignore_ascii_case("edge://media-internals/")
+}
+
+pub fn is_allowed_external_protocol_url(raw_url: &str) -> bool {
+    let trimmed = raw_url.trim();
+    if trimmed.is_empty() || trimmed.len() > 2048 || trimmed.chars().any(char::is_control) {
+        return false;
+    }
+    let Some((scheme, rest)) = trimmed.split_once(':') else {
+        return false;
+    };
+    if rest.is_empty() {
+        return false;
+    }
+    matches!(
+        scheme.to_ascii_lowercase().as_str(),
+        "mailto"
+            | "tel"
+            | "zoommtg"
+            | "msteams"
+            | "discord"
+            | "steam"
+            | "vscode"
+            | "vscode-insiders"
+            | "magnet"
+            | "slack"
+            | "spotify"
+            | "tg"
+            | "whatsapp"
+            | "figma"
+            | "notion"
+            | "obsidian"
+    )
+}
+
 pub fn is_safe_navigation_url_for_tab(raw_url: &str, allow_file: bool) -> bool {
     let trimmed = raw_url.trim();
     if trimmed.eq_ignore_ascii_case("about:blank") {
@@ -192,6 +240,7 @@ pub fn is_safe_navigation_url_for_tab(raw_url: &str, allow_file: bool) -> bool {
     is_http_or_https(trimmed)
         || is_extension_url(trimmed)
         || is_view_source_http_url(trimmed)
+        || is_safe_diagnostic_edge_url(trimmed)
         || (allow_file && is_file_url(trimmed))
 }
 
@@ -203,49 +252,105 @@ pub fn extract_host(raw_url: &str) -> Option<String> {
     }
 }
 
-fn is_tracking_param(key: &str) -> bool {
+fn is_tracking_param(key: &str, host: Option<&str>) -> bool {
     let lower = key.to_ascii_lowercase();
+    if matches!(lower.as_str(), "trk" | "trkinfo") {
+        return host.is_some_and(|h| {
+            let hl = h.to_ascii_lowercase();
+            hl == "linkedin.com" || hl.ends_with(".linkedin.com")
+        });
+    }
     lower.starts_with("utm_")
         || lower.starts_with("mtm_")
         || lower.starts_with("hsa_")
-        || lower.starts_with("_hs")
         || lower.starts_with("vero_")
         || lower.starts_with("oly_")
+        || matches!(lower.as_str(), "_hsenc" | "_hsmi" | "_hstc" | "_hssc" | "_hsfp")
         || TRACKING_PARAMS.iter().any(|&p| p == lower)
+}
+
+fn is_auth_or_signed_param(key: &str) -> bool {
+    matches!(
+        key.to_ascii_lowercase().as_str(),
+        "code"
+            | "state"
+            | "nonce"
+            | "id_token"
+            | "access_token"
+            | "client_id"
+            | "redirect_uri"
+            | "response_type"
+            | "response_mode"
+            | "samlrequest"
+            | "samlresponse"
+            | "relaystate"
+            | "signature"
+            | "sig"
+            | "sigalg"
+            | "wctx"
+            | "wreply"
+            | "wa"
+            | "session_state"
+            | "code_challenge"
+            | "code_challenge_method"
+            | "x-amz-signature"
+            | "x-goog-signature"
+            | "hmac"
+    )
 }
 
 pub fn clean_tracking_url(raw_url: &str) -> String {
     let trimmed = raw_url.trim();
-    let Ok(mut parsed) = Url::parse(trimmed) else {
+    if !trimmed.contains('?') {
+        return trimmed.to_string();
+    }
+    let Ok(parsed) = Url::parse(trimmed) else {
         return trimmed.to_string();
     };
-
-    if !matches!(parsed.scheme(), "http" | "https") || parsed.query().is_none() {
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return trimmed.to_string();
+    }
+    let host = parsed.host_str();
+    let Some(q_idx) = trimmed.find('?') else {
+        return trimmed.to_string();
+    };
+    let (before_q, after_q) = trimmed.split_at(q_idx);
+    let after_q = &after_q[1..];
+    let (raw_query, fragment) = match after_q.find('#') {
+        Some(f_idx) => (&after_q[..f_idx], &after_q[f_idx..]),
+        None => (after_q, ""),
+    };
+    if raw_query.is_empty() {
         return trimmed.to_string();
     }
 
-    let has_tracking = parsed.query_pairs().any(|(k, _)| is_tracking_param(&k));
+    let mut has_tracking = false;
+    for seg in raw_query.split('&') {
+        let key = seg.split('=').next().unwrap_or("");
+        if is_auth_or_signed_param(key) {
+            return trimmed.to_string();
+        }
+        if is_tracking_param(key, host) {
+            has_tracking = true;
+        }
+    }
     if !has_tracking {
         return trimmed.to_string();
     }
 
-    let kept: Vec<(String, String)> = parsed
-        .query_pairs()
-        .filter(|(k, _)| !is_tracking_param(k))
-        .map(|(k, v)| (k.into_owned(), v.into_owned()))
+    let kept: Vec<&str> = raw_query
+        .split('&')
+        .filter(|seg| {
+            let key = seg.split('=').next().unwrap_or("");
+            !is_tracking_param(key, host)
+        })
         .collect();
 
     if kept.is_empty() {
-        parsed.set_query(None);
+        format!("{before_q}{fragment}")
     } else {
-        let mut pairs = parsed.query_pairs_mut();
-        pairs.clear();
-        for (k, v) in kept {
-            pairs.append_pair(&k, &v);
-        }
+        format!("{before_q}?{}{fragment}", kept.join("&"))
     }
-
-    parsed.to_string()
 }
 
 fn looks_like_host_or_domain(input: &str) -> bool {
@@ -459,12 +564,26 @@ pub fn local_path_from_input(input: &str) -> Option<std::path::PathBuf> {
 }
 
 fn path_to_file_url(path: &std::path::Path) -> Option<String> {
-    let normalized = path
+    let owned_unc;
+    let normalized = if let Some(s) = path.to_str() {
+        if let Some(unc_rest) = s
+            .strip_prefix(r"\\?\UNC\")
+            .or_else(|| s.strip_prefix(r"\\?\unc\"))
+        {
+            owned_unc = format!(r"\\{unc_rest}");
+            std::path::Path::new(&owned_unc)
+        } else if let Some(stripped) = s.strip_prefix(r"\\?\") {
+            std::path::Path::new(stripped)
+        } else {
+            path
+        }
+    } else {
+        path
+    };
+    let is_unc = normalized
         .to_str()
-        .and_then(|s| s.strip_prefix(r"\\?\"))
-        .map(std::path::Path::new)
-        .unwrap_or(path);
-    if normalized.is_dir() {
+        .is_some_and(|s| s.starts_with(r"\\"));
+    if !is_unc && normalized.is_dir() {
         Url::from_directory_path(normalized)
             .ok()
             .map(|u| u.to_string())
@@ -509,7 +628,12 @@ fn resolve_local_path_to_file_url(trimmed: &str) -> Option<String> {
         return path_to_file_url(std::path::Path::new(&expanded));
     }
 
-    if unquoted.contains(['/', '\\']) {
+    if !unquoted.contains("://")
+        && (unquoted.starts_with("./")
+            || unquoted.starts_with("../")
+            || unquoted.starts_with(".\\")
+            || unquoted.starts_with("..\\"))
+    {
         let p = std::path::Path::new(unquoted);
         if p.exists() {
             if let Ok(abs) = std::fs::canonicalize(p) {
@@ -563,6 +687,13 @@ pub fn resolve_input_with_options(input: &str, engine: SearchEngine, strip_track
         return BOOKMARKS_URL.to_string();
     }
 
+    if trimmed.eq_ignore_ascii_case(WELCOME_URL)
+        || trimmed.eq_ignore_ascii_case("tpt://welcome")
+        || trimmed.eq_ignore_ascii_case("about:welcome")
+    {
+        return WELCOME_URL.to_string();
+    }
+
     if trimmed.eq_ignore_ascii_case(SETTINGS_URL)
         || trimmed.eq_ignore_ascii_case("tpt://settings")
         || trimmed.eq_ignore_ascii_case("about:settings")
@@ -573,6 +704,10 @@ pub fn resolve_input_with_options(input: &str, engine: SearchEngine, strip_track
         || trimmed.eq_ignore_ascii_case("about:extensions")
     {
         return SETTINGS_URL.to_string();
+    }
+
+    if is_safe_diagnostic_edge_url(trimmed) {
+        return trimmed.to_ascii_lowercase();
     }
 
     if is_extension_url(trimmed) {
@@ -588,10 +723,6 @@ pub fn resolve_input_with_options(input: &str, engine: SearchEngine, strip_track
         }
     }
 
-    if let Some(file_url) = resolve_local_path_to_file_url(trimmed) {
-        return file_url;
-    }
-
     if trimmed.get(..7).is_some_and(|s| s.eq_ignore_ascii_case("http://"))
         || trimmed.get(..8).is_some_and(|s| s.eq_ignore_ascii_case("https://"))
     {
@@ -600,9 +731,16 @@ pub fn resolve_input_with_options(input: &str, engine: SearchEngine, strip_track
         }
     }
 
+    if let Some(file_url) = resolve_local_path_to_file_url(trimmed) {
+        return file_url;
+    }
+
     if looks_like_host_or_domain(trimmed) {
         let candidate = format!("https://{trimmed}");
-        if let Ok(parsed) = Url::parse(&candidate) {
+        if let Ok(mut parsed) = Url::parse(&candidate) {
+            if parsed.host_str().is_some_and(is_local_or_private_host) {
+                let _ = parsed.set_scheme("http");
+            }
             return maybe_clean(parsed.as_str());
         }
     }
@@ -614,28 +752,54 @@ pub fn resolve_input_with_options(input: &str, engine: SearchEngine, strip_track
     )
 }
 
-/// Resolves dragged words/URLs dropped on the tab bar into a safe HTTP/HTTPS search or target URL.
-pub fn resolve_quick_find_url(raw_input: &str) -> Option<String> {
-    let normalized: String = raw_input
-        .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect::<String>()
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    let clipped: String = normalized.chars().take(2000).collect();
-    let trimmed = clipped.trim();
-    if trimmed.is_empty() {
-        return None;
+fn normalize_clipped_text(raw: &str, max_chars: usize) -> Option<String> {
+    let mut out = String::new();
+    let mut in_space = true;
+    let mut count = 0usize;
+    for ch in raw.chars() {
+        let c = if ch.is_control() || ch.is_whitespace() {
+            ' '
+        } else {
+            ch
+        };
+        if c == ' ' {
+            if !in_space && count < max_chars {
+                out.push(' ');
+                count += 1;
+                in_space = true;
+            }
+        } else {
+            if count >= max_chars {
+                break;
+            }
+            out.push(c);
+            count += 1;
+            in_space = false;
+        }
     }
+    let trimmed = out.trim_end();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
 
-    let resolved = resolve_input(trimmed);
+/// Resolves dragged words/URLs dropped on the tab bar into a safe HTTP/HTTPS search or target URL.
+pub fn resolve_quick_find_url(
+    raw_input: &str,
+    engine: SearchEngine,
+    strip_tracking: bool,
+) -> Option<String> {
+    let trimmed = normalize_clipped_text(raw_input, 2000)?;
+    let resolved = resolve_input_with_options(&trimmed, engine, strip_tracking);
     if is_http_or_https(&resolved) {
         Some(resolved)
     } else {
         Some(format!(
-            "https://www.google.com/search?q={}",
-            percent_encode_query(trimmed)
+            "{}{}",
+            engine.search_url_prefix(),
+            percent_encode_query(&trimmed)
         ))
     }
 }
@@ -652,21 +816,10 @@ pub fn build_google_translate_url(raw_url: &str) -> Option<String> {
 }
 
 pub fn build_google_translate_text_url(text: &str) -> Option<String> {
-    let normalized: String = text
-        .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect::<String>()
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    let clipped: String = normalized.chars().take(2000).collect();
-    let trimmed = clipped.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
+    let trimmed = normalize_clipped_text(text, 2000)?;
     Some(format!(
         "https://translate.google.com/?sl=auto&tl=en&text={}&op=translate",
-        percent_encode_query(trimmed)
+        percent_encode_query(&trimmed)
     ))
 }
 
@@ -675,22 +828,11 @@ pub fn build_google_search_url(query: &str) -> Option<String> {
 }
 
 pub fn build_search_url_with_engine(query: &str, engine: SearchEngine) -> Option<String> {
-    let normalized: String = query
-        .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect::<String>()
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    let clipped: String = normalized.chars().take(500).collect();
-    let trimmed = clipped.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
+    let trimmed = normalize_clipped_text(query, 500)?;
     Some(format!(
         "{}{}",
         engine.search_url_prefix(),
-        percent_encode_query(trimmed)
+        percent_encode_query(&trimmed)
     ))
 }
 
@@ -830,14 +972,18 @@ pub fn upgrade_http_to_https_if_eligible(raw_url: &str) -> Option<String> {
 }
 
 pub fn should_block_local_network_request(request_url: &str, tab_host: Option<&str>) -> bool {
-    let Some(req_host) = extract_host(request_url) else {
+    let req_host = Url::parse(request_url.trim())
+        .ok()
+        .filter(|u| matches!(u.scheme(), "http" | "https" | "ws" | "wss"))
+        .and_then(|u| u.host_str().map(str::to_string));
+    let Some(req_host) = req_host else {
         return false;
     };
     if !is_local_or_private_host(&req_host) {
         return false;
     }
     let Some(page_host) = tab_host else {
-        return false;
+        return true;
     };
     !is_local_or_private_host(page_host)
 }
@@ -865,11 +1011,38 @@ mod tests {
             resolve_input("docs.rs/wry/latest"),
             "https://docs.rs/wry/latest"
         );
-        assert_eq!(resolve_input("localhost:3000"), "https://localhost:3000/");
+        assert_eq!(resolve_input("localhost:3000"), "http://localhost:3000/");
         assert_eq!(
             resolve_input("127.0.0.1:8080/health"),
-            "https://127.0.0.1:8080/health"
+            "http://127.0.0.1:8080/health"
         );
+        assert_eq!(resolve_input("192.168.1.1"), "http://192.168.1.1/");
+    }
+
+    #[test]
+    fn test_clean_tracking_url_preserves_oauth_and_signed_urls_and_raw_encoding() {
+        // Mixed OAuth + tracking param must not strip or re-encode %20/+
+        let oauth = "https://login.microsoftonline.com/common/oauth2/v2.0/authorize?client_id=abc&scope=openid%20profile&state=a+b&utm_source=mail";
+        assert_eq!(clean_tracking_url(oauth), oauth);
+        // Preserves raw encoding on non-auth URLs when stripping utm
+        assert_eq!(
+            clean_tracking_url("https://example.com/search?q=hello%20world&utm_source=x&flag"),
+            "https://example.com/search?q=hello%20world&flag"
+        );
+        // trk stripped only on linkedin.com, kept on shipment trackers
+        assert_eq!(
+            clean_tracking_url("https://ship.example.com/track?trk=1Z999"),
+            "https://ship.example.com/track?trk=1Z999"
+        );
+        assert_eq!(
+            clean_tracking_url("https://www.linkedin.com/in/user?trk=public_profile"),
+            "https://www.linkedin.com/in/user"
+        );
+        // External protocol allowlist
+        assert!(is_allowed_external_protocol_url("mailto:a@b.com"));
+        assert!(is_allowed_external_protocol_url("zoommtg://zoom.us/join?confno=1"));
+        assert!(!is_allowed_external_protocol_url("javascript:alert(1)"));
+        assert!(!is_allowed_external_protocol_url("ms-msdt:/id"));
     }
 
     #[test]
@@ -987,29 +1160,33 @@ mod tests {
 
     #[test]
     fn test_resolve_quick_find_url_searches_words_and_opens_urls_safely() {
-        assert_eq!(resolve_quick_find_url("   \n\t  "), None);
+        assert_eq!(resolve_quick_find_url("   \n\t  ", SearchEngine::Google, true), None);
         assert_eq!(
-            resolve_quick_find_url("rust  async\nruntime"),
+            resolve_quick_find_url("rust  async\nruntime", SearchEngine::Google, true),
             Some("https://www.google.com/search?q=rust%20async%20runtime".to_string())
         );
         assert_eq!(
-            resolve_quick_find_url("github.com"),
+            resolve_quick_find_url("rust async", SearchEngine::DuckDuckGo, true),
+            Some("https://duckduckgo.com/?q=rust%20async".to_string())
+        );
+        assert_eq!(
+            resolve_quick_find_url("github.com", SearchEngine::DuckDuckGo, true),
             Some("https://github.com/".to_string())
         );
         assert_eq!(
-            resolve_quick_find_url("https://example.com/page?utm_source=x&id=2"),
+            resolve_quick_find_url("https://example.com/page?utm_source=x&id=2", SearchEngine::Google, true),
             Some("https://example.com/page?id=2".to_string())
         );
         assert_eq!(
-            resolve_quick_find_url("velo://history"),
-            Some("https://www.google.com/search?q=velo%3A%2F%2Fhistory".to_string())
+            resolve_quick_find_url("velo://history", SearchEngine::Brave, true),
+            Some("https://search.brave.com/search?q=velo%3A%2F%2Fhistory".to_string())
         );
     }
 
     #[test]
     fn test_resolve_ipv6_hosts_and_ports() {
-        assert_eq!(resolve_input("[::1]"), "https://[::1]/");
-        assert_eq!(resolve_input("[::1]:3000"), "https://[::1]:3000/");
+        assert_eq!(resolve_input("[::1]"), "http://[::1]/");
+        assert_eq!(resolve_input("[::1]:3000"), "http://[::1]:3000/");
         assert_eq!(
             resolve_input("[2001:db8::1]:8080/health"),
             "https://[2001:db8::1]:8080/health"
@@ -1112,6 +1289,12 @@ mod tests {
         assert_eq!(resolve_input("chrome://extensions"), SETTINGS_URL);
         assert_eq!(resolve_input("edge://extensions"), SETTINGS_URL);
         assert_eq!(resolve_input("velo://extensions"), SETTINGS_URL);
+        assert!(is_safe_navigation_url_for_tab("edge://gpu", false));
+        assert!(is_safe_navigation_url_for_tab("edge://media-internals/", false));
+        assert_eq!(resolve_input("EDGE://GPU"), "edge://gpu");
+        assert_eq!(resolve_input("edge://media-internals"), "edge://media-internals");
+        assert!(!is_safe_navigation_url_for_tab("edge://settings", false));
+        assert!(!is_safe_navigation_url_for_tab("edge://flags", false));
         assert_eq!(
             resolve_input("chrome-extension://abcdefghijklmnopabcdefghijklmnop/popup.html"),
             "chrome-extension://abcdefghijklmnopabcdefghijklmnop/popup.html"
@@ -1328,5 +1511,28 @@ mod tests {
             "http://[::ffff:0:127.0.0.1]/",
             Some("evil.example")
         ));
+        assert!(should_block_local_network_request(
+            "ws://127.0.0.1:8001/socket",
+            Some("evil.example")
+        ));
+        assert!(should_block_local_network_request(
+            "wss://192.168.1.5:8443/ws",
+            Some("evil.example")
+        ));
+        assert!(!should_block_local_network_request(
+            "ws://127.0.0.1:8001/socket",
+            Some("localhost")
+        ));
+        assert!(should_block_local_network_request(
+            "http://127.0.0.1:8080/admin",
+            None
+        ));
+        assert_eq!(
+            resolve_input("https://example.com/src/main.rs"),
+            "https://example.com/src/main.rs"
+        );
+        assert!(is_safe_diagnostic_edge_url("edge://gpu/#workarounds"));
+        assert!(is_safe_diagnostic_edge_url("edge://media-internals/#players"));
+        assert!(!is_safe_diagnostic_edge_url("edge://settings"));
     }
 }

@@ -45,10 +45,8 @@ def main(argv: list[str] | None = None) -> int:
         os.environ["TPT_BROWSER_BIN"] = str(Path(args.binary).resolve())
     if args.offline:
         os.environ["TPT_E2E_OFFLINE"] = "1"
-    else:
-        os.environ.pop("TPT_E2E_OFFLINE", None)
 
-    tiers = ["1", "2", "3", "4"] if tier_choice == "all" else [tier_choice]
+    tiers = ["self-check", "1", "2", "3", "4"] if tier_choice == "all" else [tier_choice]
 
     loader = unittest.TestLoader()
     verbosity = 2 if args.verbose else 1
@@ -65,9 +63,11 @@ def main(argv: list[str] | None = None) -> int:
         failures = len(result.failures)
         errors = len(result.errors)
         skipped = len(result.skipped)
-        passed = ran - failures - errors - skipped
+        expected_failures = len(result.expectedFailures)
+        unexpected_successes = len(result.unexpectedSuccesses)
+        passed = ran - failures - errors - skipped - expected_failures - unexpected_successes
         summaries.append((t, ran, passed, failures, errors, skipped))
-        if not result.wasSuccessful():
+        if not result.wasSuccessful() or ran == 0 or passed <= 0:
             all_ok = False
 
     print("\n=== E2E Summary ===", flush=True)

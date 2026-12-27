@@ -10,3 +10,4 @@
 /.agents/
 /graphify-out/
 **/__pycache__/
+/tpt-browser.exe.sha256

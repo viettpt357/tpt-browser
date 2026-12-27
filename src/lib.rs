@@ -7,5 +7,6 @@ pub mod shortcuts;
 pub mod storage;
 pub mod tab_manager;
 pub mod ui;
+pub mod updater;
 pub mod url_cleaner;
 pub mod vpn;

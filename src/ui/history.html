@@ -2,18 +2,19 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:; font-src data:;">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>History &amp; Site Data — TPT</title>
 <style>
   :root {
-    --bg: #0b0f17;
-    --card: #131a27;
-    --card-alt: #0f1521;
-    --input-bg: #0e1420;
-    --border: #233047;
-    --text: #e5ecf6;
-    --muted: #8a99b5;
-    --accent: #38bdf8;
+    --bg: #0f0f0f;
+    --card: #1f1f1f;
+    --card-alt: #171717;
+    --input-bg: #171717;
+    --border: rgba(255, 255, 255, 0.08);
+    --text: #ffffff;
+    --muted: #9a9a9a;
+    --accent: #e6e6e6;
     --success: #10b981;
     --warn: #f59e0b;
     --danger: #ef4444;
@@ -21,7 +22,9 @@
   :root[data-theme="midnight"] { --bg: #07080b; --card: #101218; --card-alt: #0c0e13; --input-bg: #0b0d11; --border: #222632; }
   :root[data-theme="nord"] { --bg: #1b2029; --card: #2e3440; --card-alt: #242933; --input-bg: #222731; --border: #434c5e; --text: #eceff4; --muted: #b8c2d1; }
   :root[data-theme="catppuccin"] { --bg: #141421; --card: #1e1e2e; --card-alt: #181825; --input-bg: #14141f; --border: #45475a; --text: #cdd6f4; --muted: #a6adc8; }
-  :root[data-theme="light"] { --bg: #f3f5f8; --card: #ffffff; --card-alt: #eceff4; --input-bg: #eef1f6; --border: #d5dce6; --text: #1a1d24; --muted: #525866; }
+  :root[data-theme="light"] { --bg: #f5f6f8; --card: #ffffff; --card-alt: #eef0f3; --input-bg: #f0f2f5; --border: rgba(15, 23, 42, 0.10); --text: #181a1f; --muted: #5c6270; --accent: #1f1f1f; }
+  :root[data-tinted="true"] { --bg: color-mix(in srgb, var(--accent-tint) 6%, #0f0f0f); --card: color-mix(in srgb, var(--accent-tint) 7%, #1f1f1f); --card-alt: color-mix(in srgb, var(--accent-tint) 6%, #171717); }
+  :root[data-theme="light"][data-tinted="true"] { --bg: color-mix(in srgb, var(--accent-tint) 6%, #f5f6f8); --card: color-mix(in srgb, var(--accent-tint) 4%, #ffffff); --card-alt: color-mix(in srgb, var(--accent-tint) 7%, #eef0f3); }
   :root[data-theme="light"] body { background: var(--bg); }
   :root[data-theme="light"] .tab-pill.active { color: #0369a1; background: rgba(2, 132, 199, 0.12); border-color: rgba(2, 132, 199, 0.35); }
   :root[data-theme="light"] .badge { color: #0369a1; background: rgba(2, 132, 199, 0.1); }
@@ -39,11 +42,11 @@
     box-sizing: border-box;
     margin: 0;
     padding: 0;
-    font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
+    font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
   }
   body {
     min-height: 100vh;
-    background: radial-gradient(circle at top, #152238 0%, var(--bg) 65%);
+    background: var(--bg);
     color: var(--text);
     display: flex;
     flex-direction: column;
@@ -98,7 +101,7 @@
     color: var(--text);
   }
   .tab-pill.active {
-    background: rgba(56, 189, 248, 0.16);
+    background: color-mix(in srgb, var(--accent) 16%, transparent);
     color: #e0f2fe;
   }
   .incognito-note {
@@ -178,8 +181,8 @@
     display: block;
   }
   .btn, .clear-btn {
-    background: rgba(56, 189, 248, 0.12);
-    border: 1px solid rgba(56, 189, 248, 0.35);
+    background: color-mix(in srgb, var(--accent) 12%, transparent);
+    border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
     color: #bae6fd;
     border-radius: 8px;
     padding: 8px 12px;
@@ -192,7 +195,7 @@
     white-space: nowrap;
   }
   .btn:hover {
-    background: rgba(56, 189, 248, 0.22);
+    background: color-mix(in srgb, var(--accent) 22%, transparent);
   }
   :root[data-theme="light"] .btn {
     background: rgba(2, 132, 199, 0.1);
@@ -220,6 +223,7 @@
     font-size: 11.5px;
   }
   .checkbox-pill {
+    position: relative;
     display: inline-flex;
     align-items: center;
     gap: 8px;
@@ -232,10 +236,49 @@
     cursor: pointer;
   }
   .checkbox-pill input {
-    accent-color: var(--accent);
-    width: 14px;
-    height: 14px;
-    cursor: pointer;
+    position: absolute;
+    opacity: 0;
+    width: 1px;
+    height: 1px;
+    margin: 0;
+  }
+  .switch-track {
+    position: relative;
+    width: 32px;
+    height: 18px;
+    border-radius: 999px;
+    background: #3b3e45;
+    border: 1px solid var(--border);
+    transition: background 140ms ease, border-color 140ms ease;
+    flex-shrink: 0;
+  }
+  :root[data-theme="light"] .switch-track { background: #cbd5e1; }
+  .switch-track::after {
+    content: "";
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 12px;
+    height: 12px;
+    border-radius: 999px;
+    background: #9aa0a6;
+    transition: transform 140ms ease, background 140ms ease;
+  }
+  :root[data-theme="light"] .switch-track::after { background: #ffffff; }
+  .checkbox-pill input:checked + .switch-track {
+    background: var(--accent);
+    border-color: var(--accent);
+  }
+  .checkbox-pill input:checked + .switch-track::after {
+    transform: translateX(14px);
+    background: #0f0f0f;
+  }
+  :root[data-theme="light"] .checkbox-pill input:checked + .switch-track::after {
+    background: #ffffff;
+  }
+  .checkbox-pill input:focus-visible + .switch-track {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
   }
   .stats-row {
     display: flex;
@@ -358,7 +401,7 @@
     font-weight: 600;
     padding: 3px 8px;
     border-radius: 999px;
-    background: rgba(56, 189, 248, 0.14);
+    background: color-mix(in srgb, var(--accent) 14%, transparent);
     color: #bae6fd;
   }
   .badge-muted {
@@ -507,13 +550,33 @@
     font-size: 13px;
     padding: 36px 16px;
   }
+  @keyframes histFadeRise {
+    from { opacity: 0; transform: translateY(8px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+  .panel:not(.hidden), .history-row, .site-card {
+    animation: histFadeRise 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+  button, .tab-btn, .history-row, .site-card, input, select {
+    transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, transform 110ms cubic-bezier(0.22, 1, 0.36, 1), opacity 140ms ease;
+  }
+  button:active:not(:disabled), .tab-btn:active {
+    transform: scale(0.96);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
 </style>
 </head>
 <body>
   <div class="container">
     <div class="page-header">
       <h1 class="page-title">
-        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 15"/></svg>
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 15"/></svg>
         <span>History &amp; Site Data</span>
       </h1>
       <div class="tab-pills" role="tablist" aria-label="History and site data sections">
@@ -562,7 +625,8 @@
           <option value="strict">Strict</option>
         </select>
         <label class="checkbox-pill" title="Clear stored cookies when the last normal browser window exits">
-          <input type="checkbox" id="clear-cookies-on-exit" />
+          <input type="checkbox" role="switch" id="clear-cookies-on-exit" />
+          <span class="switch-track"></span>
           <span>Clear cookies on exit</span>
         </label>
         <button class="btn btn-danger" id="delete-all-cookies-btn" type="button" style="margin-left:auto;">Delete All Cookies</button>
@@ -622,6 +686,7 @@
   let lastAppliedTabSeq = 0;
   let lastAppliedFilterSite = null;
   let confirmDeleteAllUntil = 0;
+  const panelSigs = { history: null, cookies: null, permissions: null };
 
   const historyFilterInput = document.getElementById('history-filter');
   const cookieFilterInput = document.getElementById('mgr-filter');
@@ -650,6 +715,10 @@
     });
     if (normalized === 'cookies' || normalized === 'permissions') {
       postIpc({ kind: 'refresh_cookies' });
+    }
+    if (latestState) {
+      panelSigs[normalized] = null;
+      renderAll();
     }
   }
 
@@ -1086,12 +1155,28 @@
       coe.checked = Boolean(latestState.clear_cookies_on_exit);
       coe.disabled = isIncog;
     }
-    renderHistory();
-    renderCookies();
-    renderPermissions();
+    if (activeTab === 'history') {
+      const sig = `${isIncog ? 1 : 0}|${historyFilterInput.value}|${JSON.stringify(latestState.history || [])}`;
+      if (panelSigs.history !== sig) {
+        panelSigs.history = sig;
+        renderHistory();
+      }
+    } else if (activeTab === 'cookies') {
+      const sig = `${isIncog ? 1 : 0}|${cookieFilterInput.value}|${JSON.stringify(latestState.cookies || [])}`;
+      if (panelSigs.cookies !== sig) {
+        panelSigs.cookies = sig;
+        renderCookies();
+      }
+    } else if (activeTab === 'permissions') {
+      const sig = `${isIncog ? 1 : 0}|${permFilterInput.value}|${JSON.stringify(latestState.default_permissions || [])}|${JSON.stringify(latestState.site_permissions || [])}|${JSON.stringify(latestState.observed_permissions || [])}`;
+      if (panelSigs.permissions !== sig) {
+        panelSigs.permissions = sig;
+        renderPermissions();
+      }
+    }
   }
 
-  historyFilterInput.addEventListener('input', renderHistory);
+  historyFilterInput.addEventListener('input', () => { panelSigs.history = null; renderHistory(); });
   document.getElementById('history-autodelete').addEventListener('change', (e) => {
     postIpc({ kind: 'set_history_auto_delete', policy: e.target.value });
   });
@@ -1140,20 +1225,24 @@
   clearCookieFilterBtn.addEventListener('click', () => {
     cookieFilterInput.value = '';
     clearCookieFilterBtn.style.display = 'none';
-    renderCookies();
+    panelSigs.cookies = null;
+    renderAll();
   });
   cookieFilterInput.addEventListener('input', () => {
     clearCookieFilterBtn.style.display = cookieFilterInput.value.trim() ? 'inline-flex' : 'none';
-    renderCookies();
+    panelSigs.cookies = null;
+    renderAll();
   });
   clearPermFilterBtn.addEventListener('click', () => {
     permFilterInput.value = '';
     clearPermFilterBtn.style.display = 'none';
-    renderPermissions();
+    panelSigs.permissions = null;
+    renderAll();
   });
   permFilterInput.addEventListener('input', () => {
     clearPermFilterBtn.style.display = permFilterInput.value.trim() ? 'inline-flex' : 'none';
-    renderPermissions();
+    panelSigs.permissions = null;
+    renderAll();
   });
 
   document.getElementById('tracking-prevention-select').addEventListener('change', (e) => {
@@ -1259,6 +1348,13 @@
       document.documentElement.style.setProperty('--accent', state.accent_hex);
     } else if (state.is_incognito) {
       document.documentElement.style.setProperty('--accent', '#a78bfa');
+    }
+    if (!state.is_incognito && typeof state.accent_tint_hex === 'string' && /^#[0-9a-fA-F]{6}$/.test(state.accent_tint_hex)) {
+      document.documentElement.style.setProperty('--accent-tint', state.accent_tint_hex);
+      document.documentElement.dataset.tinted = 'true';
+    } else {
+      delete document.documentElement.dataset.tinted;
+      document.documentElement.style.removeProperty('--accent-tint');
     }
     const tabSeqChanged = Boolean(state.history_tab_seq && state.history_tab_seq !== lastAppliedTabSeq);
     if (tabSeqChanged) {

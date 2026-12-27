@@ -2,17 +2,18 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:; font-src data:;">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Downloads — TPT</title>
 <style>
   :root {
-    --bg: #0b0f17;
-    --card: #131a27;
-    --input-bg: #0e1420;
-    --border: #233047;
-    --text: #e5ecf6;
-    --muted: #8a99b5;
-    --accent: #38bdf8;
+    --bg: #0f0f0f;
+    --card: #1f1f1f;
+    --input-bg: #171717;
+    --border: rgba(255, 255, 255, 0.08);
+    --text: #ffffff;
+    --muted: #9a9a9a;
+    --accent: #e6e6e6;
     --success: #10b981;
     --warn: #f59e0b;
     --danger: #ef4444;
@@ -20,7 +21,9 @@
   :root[data-theme="midnight"] { --bg: #07080b; --card: #101218; --input-bg: #0b0d11; --border: #222632; }
   :root[data-theme="nord"] { --bg: #1b2029; --card: #2e3440; --input-bg: #222731; --border: #434c5e; --text: #eceff4; --muted: #b8c2d1; }
   :root[data-theme="catppuccin"] { --bg: #141421; --card: #1e1e2e; --input-bg: #14141f; --border: #45475a; --text: #cdd6f4; --muted: #a6adc8; }
-  :root[data-theme="light"] { --bg: #f3f5f8; --card: #ffffff; --input-bg: #eef1f6; --border: #d5dce6; --text: #1a1d24; --muted: #525866; }
+  :root[data-theme="light"] { --bg: #f5f6f8; --card: #ffffff; --input-bg: #f0f2f5; --border: rgba(15, 23, 42, 0.10); --text: #181a1f; --muted: #5c6270; --accent: #1f1f1f; }
+  :root[data-tinted="true"] { --bg: color-mix(in srgb, var(--accent-tint) 6%, #0f0f0f); --card: color-mix(in srgb, var(--accent-tint) 7%, #1f1f1f); --input-bg: color-mix(in srgb, var(--accent-tint) 6%, #171717); }
+  :root[data-theme="light"][data-tinted="true"] { --bg: color-mix(in srgb, var(--accent-tint) 6%, #f5f6f8); --card: color-mix(in srgb, var(--accent-tint) 4%, #ffffff); --input-bg: color-mix(in srgb, var(--accent-tint) 7%, #f0f2f5); }
   :root[data-theme="light"] body { background: #f3f5f8; }
   :root[data-theme="light"] .btn { color: var(--text); border-color: var(--border); background: #eef1f6; }
   :root[data-theme="light"] .btn:hover { background: #e2e8f0; }
@@ -28,15 +31,25 @@
   :root[data-theme="light"] .filter-tab.active { color: #0369a1; background: rgba(2, 132, 199, 0.12); border-color: rgba(2, 132, 199, 0.35); }
   :root[data-theme="light"] .link-btn { color: #0369a1; }
   :root[data-theme="light"] .dl-meta.error { color: #b91c1c; }
+  :root[data-theme="light"] .btn.subtle { background: rgba(15, 23, 42, 0.05); border-color: var(--border); color: var(--text); }
+  :root[data-theme="light"] .btn.subtle:hover { background: rgba(15, 23, 42, 0.10); }
+  :root[data-theme="light"] .filter-tab { background: rgba(15, 23, 42, 0.04); }
+  :root[data-theme="light"] .filter-tab:hover { background: rgba(15, 23, 42, 0.08); }
+  :root[data-theme="light"] .dl-item { background: rgba(15, 23, 42, 0.025); border-color: rgba(15, 23, 42, 0.09); }
+  :root[data-theme="light"] .dl-item:hover { background: rgba(15, 23, 42, 0.05); }
+  :root[data-theme="light"] .dl-progress-track { background: rgba(15, 23, 42, 0.12); }
+  :root[data-theme="light"] .dl-action-btn { background: rgba(15, 23, 42, 0.05); border-color: rgba(15, 23, 42, 0.14); color: var(--text); }
+  :root[data-theme="light"] .dl-action-btn:hover { background: rgba(15, 23, 42, 0.11); }
+  :root[data-theme="light"] .dl-action-btn.danger:hover { color: #b91c1c; background: rgba(220, 38, 38, 0.12); border-color: rgba(220, 38, 38, 0.35); }
   * {
     box-sizing: border-box;
     margin: 0;
     padding: 0;
-    font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
+    font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
   }
   body {
     min-height: 100vh;
-    background: radial-gradient(circle at top, #152238 0%, var(--bg) 65%);
+    background: var(--bg);
     color: var(--text);
     display: flex;
     flex-direction: column;
@@ -44,7 +57,7 @@
     padding: 36px 24px 64px;
   }
   body.incognito {
-    background: radial-gradient(circle at top, #1f1733 0%, #0b0a12 65%);
+    background: #15131b;
   }
   .container {
     width: 100%;
@@ -114,8 +127,8 @@
     outline-offset: 2px;
   }
   .btn {
-    background: rgba(56, 189, 248, 0.12);
-    border: 1px solid rgba(56, 189, 248, 0.35);
+    background: color-mix(in srgb, var(--accent) 12%, transparent);
+    border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
     color: #bae6fd;
     border-radius: 8px;
     padding: 8px 13px;
@@ -127,7 +140,7 @@
     gap: 6px;
   }
   .btn:hover {
-    background: rgba(56, 189, 248, 0.22);
+    background: color-mix(in srgb, var(--accent) 22%, transparent);
   }
   .btn.danger {
     background: rgba(239, 68, 68, 0.14);
@@ -177,8 +190,8 @@
     background: rgba(255, 255, 255, 0.08);
   }
   .filter-tab.active {
-    background: rgba(56, 189, 248, 0.16);
-    border-color: rgba(56, 189, 248, 0.45);
+    background: color-mix(in srgb, var(--accent) 16%, transparent);
+    border-color: color-mix(in srgb, var(--accent) 45%, transparent);
     color: #bae6fd;
   }
   .filter-count {
@@ -217,8 +230,8 @@
     cursor: pointer;
   }
   .link-btn:hover {
-    background: rgba(56, 189, 248, 0.14);
-    border-color: rgba(56, 189, 248, 0.4);
+    background: color-mix(in srgb, var(--accent) 14%, transparent);
+    border-color: color-mix(in srgb, var(--accent) 40%, transparent);
   }
   body.incognito .non-incognito-only {
     display: none;
@@ -249,7 +262,7 @@
     width: 34px;
     height: 34px;
     border-radius: 8px;
-    background: rgba(56, 189, 248, 0.12);
+    background: color-mix(in srgb, var(--accent) 12%, transparent);
     color: var(--accent);
     display: flex;
     align-items: center;
@@ -391,9 +404,25 @@
       flex-wrap: wrap;
     }
   }
+  @keyframes dlFadeRise {
+    from { opacity: 0; transform: translateY(8px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+  .dl-card, .dl-row {
+    animation: dlFadeRise 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+    transition: background-color 140ms ease, border-color 140ms ease, transform 130ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  button, input {
+    transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, transform 110ms cubic-bezier(0.22, 1, 0.36, 1), opacity 140ms ease;
+  }
+  button:active:not(:disabled) {
+    transform: scale(0.96);
+  }
   @media (prefers-reduced-motion: reduce) {
-    .dl-progress-bar {
-      transition: none;
+    *, *::before, *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
     }
     .dl-progress-bar.indeterminate {
       animation: none;
@@ -412,13 +441,14 @@
     <symbol id="icon-play" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="6 4 20 12 6 20 6 4"/></symbol>
     <symbol id="icon-close" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></symbol>
     <symbol id="icon-reload" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><polyline points="21 3 21 8 16 8"/></symbol>
+    <symbol id="icon-link" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></symbol>
     <symbol id="icon-incognito" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11h18"/><path d="M5 11l2-6h10l2 6"/><circle cx="8.5" cy="16" r="2.5"/><circle cx="15.5" cy="16" r="2.5"/><path d="M11 16h2"/></symbol>
   </svg>
 
   <div class="container">
     <div class="page-header">
       <h1 class="page-title">
-        <svg class="ui-svg" width="24" height="24" style="color:#38bdf8" aria-hidden="true"><use href="#icon-downloads"/></svg>
+        <svg class="ui-svg" width="24" height="24" style="color:var(--accent)" aria-hidden="true"><use href="#icon-downloads"/></svg>
         <span>Downloads</span>
       </h1>
     </div>
@@ -780,6 +810,13 @@
       document.documentElement.style.setProperty('--accent', state.accent_hex);
     } else if (state.is_incognito) {
       document.documentElement.style.setProperty('--accent', '#a78bfa');
+    }
+    if (!state.is_incognito && typeof state.accent_tint_hex === 'string' && /^#[0-9a-fA-F]{6}$/.test(state.accent_tint_hex)) {
+      document.documentElement.style.setProperty('--accent-tint', state.accent_tint_hex);
+      document.documentElement.dataset.tinted = 'true';
+    } else {
+      delete document.documentElement.dataset.tinted;
+      document.documentElement.style.removeProperty('--accent-tint');
     }
     const saveDirEl = document.getElementById('dl-save-dir');
     const resetBtn = document.getElementById('dl-reset-dir-btn');

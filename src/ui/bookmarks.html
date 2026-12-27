@@ -2,25 +2,28 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:; font-src data:;">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Bookmark Manager — TPT</title>
 <style>
   :root {
-    --bg: #0b0f17;
-    --card: #131a27;
-    --card-alt: #0f1521;
-    --input-bg: #0e1420;
-    --border: #233047;
-    --text: #e5ecf6;
-    --muted: #8a99b5;
-    --accent: #38bdf8;
+    --bg: #0f0f0f;
+    --card: #1f1f1f;
+    --card-alt: #171717;
+    --input-bg: #171717;
+    --border: rgba(255, 255, 255, 0.08);
+    --text: #ffffff;
+    --muted: #9a9a9a;
+    --accent: #e6e6e6;
     --danger: #ef4444;
   }
   :root[data-theme="midnight"] { --bg: #07080b; --card: #101218; --card-alt: #0c0e13; --input-bg: #0b0d11; --border: #222632; }
   :root[data-theme="nord"] { --bg: #1b2029; --card: #2e3440; --card-alt: #242933; --input-bg: #222731; --border: #434c5e; --text: #eceff4; --muted: #b8c2d1; }
   :root[data-theme="catppuccin"] { --bg: #141421; --card: #1e1e2e; --card-alt: #181825; --input-bg: #14141f; --border: #45475a; --text: #cdd6f4; --muted: #a6adc8; }
-  :root[data-theme="light"] { --bg: #f3f5f8; --card: #ffffff; --card-alt: #eceff4; --input-bg: #eef1f6; --border: #d5dce6; --text: #1a1d24; --muted: #525866; }
-  * { box-sizing: border-box; margin: 0; padding: 0; font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif; }
+  :root[data-theme="light"] { --bg: #f5f6f8; --card: #ffffff; --card-alt: #eef0f3; --input-bg: #f0f2f5; --border: rgba(15, 23, 42, 0.10); --text: #181a1f; --muted: #5c6270; --accent: #1f1f1f; }
+  :root[data-tinted="true"] { --bg: color-mix(in srgb, var(--accent-tint) 6%, #0f0f0f); --card: color-mix(in srgb, var(--accent-tint) 7%, #1f1f1f); --card-alt: color-mix(in srgb, var(--accent-tint) 6%, #171717); }
+  :root[data-theme="light"][data-tinted="true"] { --bg: color-mix(in srgb, var(--accent-tint) 6%, #f5f6f8); --card: color-mix(in srgb, var(--accent-tint) 4%, #ffffff); --card-alt: color-mix(in srgb, var(--accent-tint) 7%, #eef0f3); }
+  * { box-sizing: border-box; margin: 0; padding: 0; font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif; }
   body {
     min-height: 100vh;
     background: var(--bg);
@@ -48,9 +51,11 @@
     border: 1px solid var(--border); background: var(--card); color: var(--text);
     font-size: 12.5px; font-weight: 600; cursor: pointer;
   }
-  .btn:hover { filter: brightness(1.1); }
+  .btn:hover { background: var(--card-alt); border-color: rgba(255, 255, 255, 0.16); }
+  :root[data-theme="light"] .btn:hover { border-color: rgba(15, 23, 42, 0.22); }
   .btn.active { border-color: var(--accent); color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); }
-  .btn-primary { background: var(--accent); border-color: var(--accent); color: #0b1120; }
+  .btn-primary { background: var(--accent); border-color: var(--accent); color: #0f0f0f; }
+  :root[data-theme="light"] .btn-primary { color: #ffffff; }
   .btn-danger { color: var(--danger); border-color: rgba(239,68,68,0.4); }
   .layout { display: grid; grid-template-columns: 230px 1fr; gap: 16px; align-items: start; }
   @media (max-width: 720px) { .layout { grid-template-columns: 1fr; } }
@@ -87,6 +92,26 @@
   body.incognito { --bg: #0f0d14; --card: #171420; --card-alt: #13101a; --input-bg: #110e18; --border: #2c253d; --accent: #a78bfa; --muted: #a199b8; }
   :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .empty { padding: 36px 20px; text-align: center; color: var(--muted); font-size: 13px; }
+  @keyframes bmFadeRise {
+    from { opacity: 0; transform: translateY(8px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+  .shell, .card, .bm-row {
+    animation: bmFadeRise 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+  .btn, .folder-btn, .row-btn, .bm-row, .input {
+    transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, transform 110ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .btn:active, .folder-btn:active, .row-btn:active {
+    transform: scale(0.95);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
 </style>
 </head>
 <body>
@@ -272,6 +297,8 @@
   document.getElementById('btn-import').addEventListener('click', () => postIpc({ kind: 'import_bookmarks' }));
   document.getElementById('btn-export').addEventListener('click', () => postIpc({ kind: 'export_bookmarks' }));
 
+  let lastBookmarksRenderSig = null;
+
   window.__veloUpdateNewTab = function(state) {
     if (!state) return;
     currentState = state;
@@ -286,12 +313,23 @@
     } else {
       document.documentElement.style.removeProperty('--accent');
     }
+    if (!isIncog && typeof state.accent_tint_hex === 'string' && /^#[0-9a-fA-F]{6}$/.test(state.accent_tint_hex)) {
+      document.documentElement.style.setProperty('--accent-tint', state.accent_tint_hex);
+      document.documentElement.dataset.tinted = 'true';
+    } else {
+      delete document.documentElement.dataset.tinted;
+      document.documentElement.style.removeProperty('--accent-tint');
+    }
     document.body.classList.toggle('incognito', isIncog);
     const nfBtn = document.getElementById('btn-new-folder');
     const impBtn = document.getElementById('btn-import');
     if (nfBtn) nfBtn.disabled = isIncog;
     if (impBtn) impBtn.disabled = isIncog;
-    render();
+    const sig = `${isIncog ? 1 : 0}|${JSON.stringify(state.bookmarks || [])}`;
+    if (sig !== lastBookmarksRenderSig) {
+      lastBookmarksRenderSig = sig;
+      render();
+    }
   };
 
   postIpc({ kind: 'newtab_ready' });

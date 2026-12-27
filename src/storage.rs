@@ -153,6 +153,10 @@ impl HistoryAutoDelete {
     }
 }
 
+fn default_saved_tab_volume() -> u8 {
+    100
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedTab {
     pub url: String,
@@ -162,6 +166,24 @@ pub struct SavedTab {
     pub active: bool,
     #[serde(default)]
     pub group_id: Option<u64>,
+    #[serde(default = "default_saved_tab_volume")]
+    pub volume: u8,
+    #[serde(default)]
+    pub muted: bool,
+    #[serde(default)]
+    pub favicon_data_url: Option<String>,
+}
+
+pub fn download_part_path(dest: &Path) -> PathBuf {
+    let mut os = dest.as_os_str().to_os_string();
+    os.push(".tptpart");
+    PathBuf::from(os)
+}
+
+pub fn download_crdownload_path(dest: &Path) -> PathBuf {
+    let mut os = dest.as_os_str().to_os_string();
+    os.push(".crdownload");
+    PathBuf::from(os)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -212,6 +234,20 @@ fn default_bg_dim() -> u8 {
     35
 }
 
+pub const MAX_NEWTAB_BG_GALLERY: usize = 12;
+
+fn default_bg_pos() -> u8 {
+    50
+}
+
+fn default_bg_zoom() -> u16 {
+    100
+}
+
+fn default_recent_tabs_count() -> u8 {
+    8
+}
+
 fn default_newtab_blocks() -> Vec<NewTabBlockConfig> {
     NEWTAB_BLOCK_DEFAULTS
         .iter()
@@ -242,6 +278,14 @@ pub struct NewTabConfig {
     pub bg_preset: String,
     #[serde(default)]
     pub bg_image_file: Option<String>,
+    #[serde(default)]
+    pub bg_gallery: Vec<String>,
+    #[serde(default = "default_bg_pos")]
+    pub bg_pos_x: u8,
+    #[serde(default = "default_bg_pos")]
+    pub bg_pos_y: u8,
+    #[serde(default = "default_bg_zoom")]
+    pub bg_zoom: u16,
     #[serde(default = "default_bg_dim")]
     pub bg_dim: u8,
     #[serde(default)]
@@ -256,6 +300,10 @@ pub struct NewTabConfig {
     pub notes_text: String,
     #[serde(default)]
     pub todos: Vec<NewTabTodoItem>,
+    #[serde(default = "default_recent_tabs_count")]
+    pub recent_tabs_count: u8,
+    #[serde(default)]
+    pub dismissed_recent_urls: Vec<String>,
 }
 
 impl Default for NewTabConfig {
@@ -263,6 +311,10 @@ impl Default for NewTabConfig {
         Self {
             bg_preset: default_bg_preset(),
             bg_image_file: None,
+            bg_gallery: Vec::new(),
+            bg_pos_x: 50,
+            bg_pos_y: 50,
+            bg_zoom: 100,
             bg_dim: default_bg_dim(),
             bg_blur: 0,
             clock_24h: false,
@@ -270,6 +322,8 @@ impl Default for NewTabConfig {
             blocks: default_newtab_blocks(),
             notes_text: String::new(),
             todos: Vec::new(),
+            recent_tabs_count: default_recent_tabs_count(),
+            dismissed_recent_urls: Vec::new(),
         }
     }
 }
@@ -335,9 +389,30 @@ impl NewTabConfig {
             });
         }
 
+        let mut seen_bg = HashSet::new();
+        let bg_gallery: Vec<String> = self
+            .bg_gallery
+            .iter()
+            .filter(|f| is_safe_single_segment_filename(f) && seen_bg.insert(f.as_str()))
+            .take(MAX_NEWTAB_BG_GALLERY)
+            .cloned()
+            .collect();
+        let mut seen_dismissed = HashSet::new();
+        let dismissed_recent_urls: Vec<String> = self
+            .dismissed_recent_urls
+            .iter()
+            .map(|u| u.trim().to_string())
+            .filter(|u| is_http_or_https(u) && seen_dismissed.insert(u.clone()))
+            .take(100)
+            .collect();
+
         Self {
             bg_preset,
             bg_image_file,
+            bg_gallery,
+            bg_pos_x: self.bg_pos_x.min(100),
+            bg_pos_y: self.bg_pos_y.min(100),
+            bg_zoom: self.bg_zoom.clamp(100, 300),
             bg_dim: self.bg_dim.min(80),
             bg_blur: self.bg_blur.min(24),
             clock_24h: self.clock_24h,
@@ -345,6 +420,8 @@ impl NewTabConfig {
             blocks,
             notes_text,
             todos,
+            recent_tabs_count: self.recent_tabs_count.clamp(1, 16),
+            dismissed_recent_urls,
         }
     }
 
@@ -390,8 +467,16 @@ fn detect_image_mime_and_ext(bytes: &[u8]) -> Option<(&'static str, &'static str
         Some(("image/webp", "webp"))
     } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
         Some(("image/gif", "gif"))
-    } else if bytes.starts_with(b"BM") {
+    } else if bytes.len() >= 14
+        && bytes.starts_with(b"BM")
+        && bytes[6..10] == [0, 0, 0, 0]
+        && u32::from_le_bytes([bytes[10], bytes[11], bytes[12], bytes[13]]) >= 14
+    {
         Some(("image/bmp", "bmp"))
+    } else if bytes.len() >= 12 && &bytes[4..8] == b"ftyp" {
+        Some(("video/mp4", "mp4"))
+    } else if bytes.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]) {
+        Some(("video/webm", "webm"))
     } else {
         None
     }
@@ -426,7 +511,7 @@ pub fn normalize_credential_origin(raw: &str) -> Option<String> {
     }
 }
 
-fn b64_encode(input: &[u8]) -> String {
+pub fn b64_encode(input: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
     for chunk in input.chunks(3) {
@@ -442,7 +527,7 @@ fn b64_encode(input: &[u8]) -> String {
     out
 }
 
-fn b64_decode(input: &str) -> Option<Vec<u8>> {
+pub fn b64_decode(input: &str) -> Option<Vec<u8>> {
     let clean: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
     if !clean.len().is_multiple_of(4) {
         return None;
@@ -727,9 +812,13 @@ fn default_idle_hibernate_minutes() -> u32 {
 pub enum AccentColor {
     #[default]
     Sky,
+    Cobalt,
     Indigo,
+    Violet,
+    Teal,
     Emerald,
     Rose,
+    Coral,
     Amber,
     Slate,
 }
@@ -738,13 +827,179 @@ impl AccentColor {
     pub fn hex(self) -> &'static str {
         match self {
             Self::Sky => "#38bdf8",
+            Self::Cobalt => "#60a5fa",
             Self::Indigo => "#818cf8",
+            Self::Violet => "#a78bfa",
+            Self::Teal => "#2dd4bf",
             Self::Emerald => "#34d399",
             Self::Rose => "#fb7185",
+            Self::Coral => "#fb923c",
             Self::Amber => "#fbbf24",
-            Self::Slate => "#cbd5e1",
+            Self::Slate => "#e6e6e6",
         }
     }
+
+    pub fn hex_for_theme(self, theme: BrowserTheme) -> &'static str {
+        if theme == BrowserTheme::Light {
+            match self {
+                Self::Sky => "#0284c7",
+                Self::Cobalt => "#2563eb",
+                Self::Indigo => "#4f46e5",
+                Self::Violet => "#7c3aed",
+                Self::Teal => "#0d9488",
+                Self::Emerald => "#059669",
+                Self::Rose => "#e11d48",
+                Self::Coral => "#ea580c",
+                Self::Amber => "#d97706",
+                Self::Slate => "#1f1f1f",
+            }
+        } else {
+            self.hex()
+        }
+    }
+
+    pub fn is_tinted(self) -> bool {
+        self != Self::Slate
+    }
+
+    pub fn from_rgb(r: u8, g: u8, b: u8) -> Self {
+        let max = r.max(g).max(b);
+        let min = r.min(g).min(b);
+        let delta = max - min;
+        if delta < 28 {
+            return Self::Slate;
+        }
+        let rf = r as f32;
+        let gf = g as f32;
+        let bf = b as f32;
+        let df = delta as f32;
+        let mut hue = if max == r {
+            60.0 * (((gf - bf) / df) % 6.0)
+        } else if max == g {
+            60.0 * (((bf - rf) / df) + 2.0)
+        } else {
+            60.0 * (((rf - gf) / df) + 4.0)
+        };
+        if hue < 0.0 {
+            hue += 360.0;
+        }
+        match hue as u16 {
+            0..=14 | 315..=360 => Self::Rose,
+            15..=34 => Self::Coral,
+            35..=65 => Self::Amber,
+            66..=164 => Self::Emerald,
+            165..=186 => Self::Teal,
+            187..=203 => Self::Sky,
+            204..=226 => Self::Cobalt,
+            227..=248 => Self::Indigo,
+            _ => Self::Violet,
+        }
+    }
+}
+
+pub fn sanitize_hex_color(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.len() == 7
+        && trimmed.starts_with('#')
+        && trimmed[1..].bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        Some(trimmed.to_ascii_lowercase())
+    } else {
+        None
+    }
+}
+
+fn parse_rgb_hex(hex: &str) -> Option<(u8, u8, u8)> {
+    let clean = hex.strip_prefix('#')?;
+    if clean.len() != 6 {
+        return None;
+    }
+    let r = u8::from_str_radix(&clean[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&clean[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&clean[4..6], 16).ok()?;
+    Some((r, g, b))
+}
+
+fn mix_rgb(a: (u8, u8, u8), b: (u8, u8, u8), t: f32) -> (u8, u8, u8) {
+    let mix = |x: u8, y: u8| -> u8 {
+        ((x as f32) * (1.0 - t) + (y as f32) * t)
+            .round()
+            .clamp(0.0, 255.0) as u8
+    };
+    (mix(a.0, b.0), mix(a.1, b.1), mix(a.2, b.2))
+}
+
+fn relative_luminance(r: u8, g: u8, b: u8) -> f32 {
+    let lin = |c: u8| -> f32 {
+        let s = c as f32 / 255.0;
+        if s <= 0.03928 {
+            s / 12.92
+        } else {
+            ((s + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+}
+
+#[cfg(windows)]
+fn read_hkcu_dword(subkey: &str, value_name: &str) -> Option<u32> {
+    use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
+    let subkey_w: Vec<u16> = subkey.encode_utf16().chain(std::iter::once(0)).collect();
+    let value_w: Vec<u16> = value_name.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut data: u32 = 0;
+    let mut size: u32 = std::mem::size_of::<u32>() as u32;
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            windows::core::PCWSTR(subkey_w.as_ptr()),
+            windows::core::PCWSTR(value_w.as_ptr()),
+            RRF_RT_REG_DWORD,
+            None,
+            Some(&mut data as *mut u32 as *mut std::ffi::c_void),
+            Some(&mut size),
+        )
+    };
+    if status.is_ok() {
+        Some(data)
+    } else {
+        None
+    }
+}
+
+pub fn detect_device_theme() -> BrowserTheme {
+    #[cfg(windows)]
+    {
+        if read_hkcu_dword(
+            r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+            "AppsUseLightTheme",
+        ) == Some(1)
+        {
+            return BrowserTheme::Light;
+        }
+    }
+    BrowserTheme::Default
+}
+
+pub fn detect_device_accent() -> AccentColor {
+    #[cfg(windows)]
+    {
+        // DWM AccentColor is stored as 0xAABBGGRR (little-endian ABGR).
+        if let Some(abgr) = read_hkcu_dword(r"Software\Microsoft\Windows\DWM", "AccentColor") {
+            let r = (abgr & 0xFF) as u8;
+            let g = ((abgr >> 8) & 0xFF) as u8;
+            let b = ((abgr >> 16) & 0xFF) as u8;
+            return AccentColor::from_rgb(r, g, b);
+        }
+        // Fallback: ColorizationColor is stored as 0xAARRGGBB.
+        if let Some(argb) = read_hkcu_dword(r"Software\Microsoft\Windows\DWM", "ColorizationColor")
+        {
+            let r = ((argb >> 16) & 0xFF) as u8;
+            let g = ((argb >> 8) & 0xFF) as u8;
+            let b = (argb & 0xFF) as u8;
+            return AccentColor::from_rgb(r, g, b);
+        }
+    }
+    AccentColor::default()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -842,6 +1097,8 @@ pub struct BrowserState {
     #[serde(default)]
     pub accent_color: AccentColor,
     #[serde(default)]
+    pub custom_accent_hex: Option<String>,
+    #[serde(default)]
     pub search_engine: SearchEngine,
     #[serde(default = "default_true")]
     pub restore_session_on_startup: bool,
@@ -862,7 +1119,13 @@ pub struct BrowserState {
     #[serde(default)]
     pub compact_tabs: bool,
     #[serde(default)]
+    pub collapse_tabs: bool,
+    #[serde(default)]
     pub minimal_url: bool,
+    #[serde(default)]
+    pub preferred_language: Option<String>,
+    #[serde(default = "default_true")]
+    pub auto_update_on_exit: bool,
     #[serde(default)]
     pub shortcut_overrides: BTreeMap<String, String>,
     #[serde(default)]
@@ -902,6 +1165,8 @@ pub struct BrowserState {
     #[serde(default)]
     pub allowed_popup_hosts: HashSet<String>,
     #[serde(default)]
+    pub allowed_local_network_hosts: HashSet<String>,
+    #[serde(default)]
     pub saved_tab_groups: Vec<SavedTabGroup>,
     #[serde(default)]
     pub credentials: Vec<SavedCredential>,
@@ -925,6 +1190,7 @@ impl Default for BrowserState {
             clear_cookies_on_exit: false,
             extension_sources: BTreeMap::new(),
             accent_color: AccentColor::Sky,
+            custom_accent_hex: None,
             search_engine: SearchEngine::Google,
             restore_session_on_startup: true,
             tab_hover_preview_enabled: true,
@@ -935,7 +1201,10 @@ impl Default for BrowserState {
             theme: BrowserTheme::Default,
             toolbar_layout: ToolbarLayout::Classic,
             compact_tabs: false,
+            collapse_tabs: false,
             minimal_url: false,
+            preferred_language: None,
+            auto_update_on_exit: true,
             shortcut_overrides: BTreeMap::new(),
             vpn: crate::vpn::VpnConfig::default(),
             split_ratio: 0.5,
@@ -955,6 +1224,7 @@ impl Default for BrowserState {
             show_newtab_recent_tabs: true,
             newtab: NewTabConfig::default(),
             allowed_popup_hosts: HashSet::new(),
+            allowed_local_network_hosts: HashSet::new(),
             saved_tab_groups: Vec::new(),
             credentials: Vec::new(),
         }
@@ -1002,13 +1272,47 @@ impl BrowserState {
         }
     }
 
+    pub fn effective_accent_hex(&self) -> String {
+        if let Some(ref custom) = self.custom_accent_hex {
+            if let Some(clean) = sanitize_hex_color(custom) {
+                if let Some((r, g, b)) = parse_rgb_hex(&clean) {
+                    let lum = relative_luminance(r, g, b);
+                    if self.theme == BrowserTheme::Light && lum > 0.55 {
+                        let (nr, ng, nb) = mix_rgb((r, g, b), (15, 23, 42), 0.25);
+                        return format!("#{nr:02x}{ng:02x}{nb:02x}");
+                    } else if self.theme != BrowserTheme::Light && lum < 0.14 {
+                        let (nr, ng, nb) = mix_rgb((r, g, b), (248, 250, 252), 0.35);
+                        return format!("#{nr:02x}{ng:02x}{nb:02x}");
+                    }
+                }
+                return clean;
+            }
+        }
+        self.accent_color.hex_for_theme(self.theme).to_string()
+    }
+
+    pub fn accent_tint_hex(&self) -> Option<String> {
+        if let Some(ref custom) = self.custom_accent_hex {
+            if let Some(clean) = sanitize_hex_color(custom) {
+                return Some(clean);
+            }
+        }
+        self.accent_color
+            .is_tinted()
+            .then(|| self.accent_color.hex().to_string())
+    }
+
     pub fn reset_preferences_to_defaults(&mut self) {
         let defaults = Self::default();
         self.theme = defaults.theme;
         self.accent_color = defaults.accent_color;
+        self.custom_accent_hex = defaults.custom_accent_hex;
         self.force_dark_mode = defaults.force_dark_mode;
         self.toolbar_layout = defaults.toolbar_layout;
         self.compact_tabs = defaults.compact_tabs;
+        self.collapse_tabs = defaults.collapse_tabs;
+        self.preferred_language = defaults.preferred_language;
+        self.auto_update_on_exit = defaults.auto_update_on_exit;
         self.minimal_url = defaults.minimal_url;
         self.bookmark_bar_visibility = defaults.bookmark_bar_visibility;
         self.tab_hover_preview_enabled = defaults.tab_hover_preview_enabled;
@@ -1038,65 +1342,99 @@ impl BrowserState {
         self.show_newtab_recent_tabs = defaults.show_newtab_recent_tabs;
         self.newtab.bg_preset = defaults.newtab.bg_preset;
         self.newtab.bg_image_file = None;
+        self.newtab.bg_pos_x = defaults.newtab.bg_pos_x;
+        self.newtab.bg_pos_y = defaults.newtab.bg_pos_y;
+        self.newtab.bg_zoom = defaults.newtab.bg_zoom;
         self.newtab.bg_dim = defaults.newtab.bg_dim;
         self.newtab.bg_blur = defaults.newtab.bg_blur;
         self.newtab.clock_24h = defaults.newtab.clock_24h;
         self.newtab.greeting_name = defaults.newtab.greeting_name;
+        self.newtab.recent_tabs_count = defaults.newtab.recent_tabs_count;
+        self.newtab.dismissed_recent_urls = defaults.newtab.dismissed_recent_urls;
         self.newtab.blocks = defaults.newtab.blocks;
         self.allowed_popup_hosts = defaults.allowed_popup_hosts;
+        self.allowed_local_network_hosts = defaults.allowed_local_network_hosts;
         self.shortcut_overrides = defaults.shortcut_overrides;
     }
 }
 
 impl BrowserState {
-    pub fn install_newtab_background(
-        profile_dir: &Path,
-        src_path: &Path,
-    ) -> Result<(String, String), String> {
-        let meta = std::fs::metadata(src_path).map_err(|e| format!("Cannot read image: {e}"))?;
-        if meta.len() as usize > MAX_NEWTAB_BG_BYTES {
-            return Err("Background image must be 10 MB or smaller.".to_string());
+    pub fn sanitize_preferred_language(raw: &str) -> Option<String> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed.len() > 32 {
+            return None;
         }
-        let bytes = std::fs::read(src_path).map_err(|e| format!("Cannot read image: {e}"))?;
-        if bytes.len() > MAX_NEWTAB_BG_BYTES {
-            return Err("Background image must be 10 MB or smaller.".to_string());
+        if !trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        {
+            return None;
         }
-        let Some((mime, ext)) = detect_image_mime_and_ext(&bytes) else {
-            return Err("Unsupported image format. Use PNG, JPEG, WebP, GIF, or BMP.".to_string());
-        };
-        let _ = std::fs::create_dir_all(profile_dir);
-        if let Ok(entries) = std::fs::read_dir(profile_dir) {
-            for entry in entries.flatten() {
-                let name = entry.file_name().to_string_lossy().to_string();
-                if name.starts_with("newtab_bg.") {
-                    let _ = std::fs::remove_file(entry.path());
-                }
-            }
-        }
-        let filename = format!("newtab_bg.{ext}");
-        let dest = profile_dir.join(&filename);
-        std::fs::write(&dest, &bytes).map_err(|e| format!("Cannot save background: {e}"))?;
-        let data_url = format!("data:{mime};base64,{}", b64_encode(&bytes));
-        Ok((filename, data_url))
+        Some(trimmed.replace('_', "-"))
     }
 
-    pub fn load_newtab_background_data_url(profile_dir: &Path, filename: &str) -> Option<String> {
+    pub fn newtab_bg_dir(profile_dir: &Path) -> PathBuf {
+        profile_dir.join("newtab_bg")
+    }
+
+    pub fn resolve_newtab_bg_url(profile_dir: &Path, filename: &str) -> Option<String> {
         if !is_safe_single_segment_filename(filename) {
             return None;
         }
-        let path = profile_dir.join(filename);
-        let meta = std::fs::metadata(&path).ok()?;
-        if meta.len() as usize > MAX_NEWTAB_BG_BYTES {
-            return None;
+        let bg_dir = Self::newtab_bg_dir(profile_dir);
+        let target = bg_dir.join(filename);
+        if target.is_file() {
+            return Some(format!("https://tpt-bg.local/{filename}"));
         }
-        let bytes = std::fs::read(&path).ok()?;
-        let (mime, _) = detect_image_mime_and_ext(&bytes)?;
-        Some(format!("data:{mime};base64,{}", b64_encode(&bytes)))
+        let legacy = profile_dir.join(filename);
+        if legacy.is_file() {
+            let _ = std::fs::create_dir_all(&bg_dir);
+            if std::fs::copy(&legacy, &target).is_ok() {
+                let _ = std::fs::remove_file(&legacy);
+                return Some(format!("https://tpt-bg.local/{filename}"));
+            }
+        }
+        None
+    }
+
+    pub fn install_newtab_background(
+        profile_dir: &Path,
+        src_path: &Path,
+    ) -> Result<String, String> {
+        static BG_INSTALL_SEQ: AtomicU64 = AtomicU64::new(0);
+        let meta = std::fs::metadata(src_path).map_err(|e| format!("Cannot read media: {e}"))?;
+        if meta.len() as usize > MAX_NEWTAB_BG_BYTES {
+            return Err("Background media must be 10 MB or smaller.".to_string());
+        }
+        let bytes = std::fs::read(src_path).map_err(|e| format!("Cannot read media: {e}"))?;
+        if bytes.len() > MAX_NEWTAB_BG_BYTES {
+            return Err("Background media must be 10 MB or smaller.".to_string());
+        }
+        let Some((_mime, ext)) = detect_image_mime_and_ext(&bytes) else {
+            return Err(
+                "Unsupported media format. Use PNG, JPEG, WebP, GIF, BMP, MP4, or WebM."
+                    .to_string(),
+            );
+        };
+        let _ = std::fs::create_dir_all(profile_dir);
+        let bg_dir = Self::newtab_bg_dir(profile_dir);
+        let _ = std::fs::create_dir_all(&bg_dir);
+        let seq = BG_INSTALL_SEQ.fetch_add(1, Ordering::Relaxed);
+        let filename = format!("newtab_bg_{}_{seq}.{ext}", Self::now_unix());
+        let dest = bg_dir.join(&filename);
+        let tmp = bg_dir.join(format!("{filename}.{}.tmp", std::process::id()));
+        std::fs::write(&tmp, &bytes).map_err(|e| format!("Cannot save background: {e}"))?;
+        if let Err(e) = std::fs::rename(&tmp, &dest) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(format!("Cannot save background: {e}"));
+        }
+        Ok(filename)
     }
 
     pub fn remove_newtab_background_file(profile_dir: &Path, filename: Option<&str>) {
         if let Some(name) = filename {
             if is_safe_single_segment_filename(name) {
+                let _ = std::fs::remove_file(Self::newtab_bg_dir(profile_dir).join(name));
                 let _ = std::fs::remove_file(profile_dir.join(name));
             }
         }
@@ -1189,7 +1527,10 @@ impl BrowserState {
     pub fn export_credentials_csv(&self) -> String {
         let mut out = String::from("name,url,username,password\r\n");
         for cred in &self.credentials {
-            let Ok(password) = self.decrypt_credential(cred.id) else {
+            let Ok(bytes) = dpapi_decrypt(&cred.password_enc) else {
+                continue;
+            };
+            let Ok(password) = String::from_utf8(bytes) else {
                 continue;
             };
             let host = extract_host(&cred.origin).unwrap_or_else(|| cred.origin.clone());
@@ -1396,6 +1737,8 @@ pub struct ProfileMeta {
     pub google_name: Option<String>,
     #[serde(default)]
     pub google_avatar_url: Option<String>,
+    #[serde(default)]
+    pub google_is_pro: bool,
 }
 
 impl Default for ProfileMeta {
@@ -1407,6 +1750,7 @@ impl Default for ProfileMeta {
             google_email: None,
             google_name: None,
             google_avatar_url: None,
+            google_is_pro: false,
         }
     }
 }
@@ -1503,6 +1847,7 @@ impl ProfilesRegistry {
             google_email: None,
             google_name: None,
             google_avatar_url: None,
+            google_is_pro: false,
         };
         self.profiles.push(meta.clone());
         meta
@@ -1556,6 +1901,7 @@ impl ProfilesRegistry {
         email: &str,
         display_name: Option<&str>,
         avatar_url: Option<&str>,
+        is_pro: bool,
     ) -> bool {
         let email: String = email
             .chars()
@@ -1571,11 +1917,12 @@ impl ProfilesRegistry {
         let Some(p) = self.profiles.iter_mut().find(|p| p.id == id) else {
             return false;
         };
-        let next_name = display_name
+        let same_email = p.google_email.as_deref() == Some(email.as_str());
+        let parsed_name = display_name
             .map(|s| s.chars().filter(|c| !c.is_control()).collect::<String>())
             .map(|s| s.trim().chars().take(50).collect::<String>())
             .filter(|s| !s.is_empty());
-        let next_avatar = avatar_url
+        let parsed_avatar = avatar_url
             .map(str::trim)
             .filter(|s| {
                 s.starts_with("https://")
@@ -1583,9 +1930,25 @@ impl ProfilesRegistry {
                     && !s.chars().any(|c| c.is_control() || c.is_whitespace())
             })
             .map(str::to_string);
-        let changed = p.google_email.as_deref() != Some(email.as_str())
+        let next_name = if same_email {
+            parsed_name.or_else(|| p.google_name.clone())
+        } else {
+            parsed_name
+        };
+        let next_avatar = if same_email {
+            parsed_avatar.or_else(|| p.google_avatar_url.clone())
+        } else {
+            parsed_avatar
+        };
+        let next_is_pro = if same_email {
+            p.google_is_pro || is_pro
+        } else {
+            is_pro
+        };
+        let changed = !same_email
             || p.google_name != next_name
-            || p.google_avatar_url != next_avatar;
+            || p.google_avatar_url != next_avatar
+            || p.google_is_pro != next_is_pro;
         if !changed {
             return false;
         }
@@ -1597,6 +1960,7 @@ impl ProfilesRegistry {
         p.google_email = Some(email);
         p.google_name = next_name;
         p.google_avatar_url = next_avatar;
+        p.google_is_pro = next_is_pro;
         true
     }
 
@@ -1604,17 +1968,22 @@ impl ProfilesRegistry {
         let Some(p) = self.profiles.iter_mut().find(|p| p.id == id) else {
             return false;
         };
-        if p.google_email.is_none() && p.google_name.is_none() && p.google_avatar_url.is_none() {
+        if p.google_email.is_none()
+            && p.google_name.is_none()
+            && p.google_avatar_url.is_none()
+            && !p.google_is_pro
+        {
             return false;
         }
         p.google_email = None;
         p.google_name = None;
         p.google_avatar_url = None;
+        p.google_is_pro = false;
         true
     }
 }
 
-fn is_windows_reserved_device_name(name: &str) -> bool {
+pub fn is_windows_reserved_device_name(name: &str) -> bool {
     let stem = name.split('.').next().unwrap_or(name).trim();
     matches!(
         stem.to_ascii_uppercase().as_str(),
@@ -1705,11 +2074,25 @@ impl BrowserState {
     }
 
     pub fn load_for(profile_id: &str) -> Self {
-        Self::load_from(&Self::state_file_path_for(profile_id))
+        let path = Self::state_file_path_for(profile_id);
+        let is_first_run = !path.exists();
+        let mut state = Self::load_from(&path);
+        if is_first_run {
+            state.theme = detect_device_theme();
+            state.accent_color = detect_device_accent();
+        }
+        state
     }
 
     pub fn load() -> Self {
-        Self::load_from(&Self::state_file_path())
+        let path = Self::state_file_path();
+        let is_first_run = !path.exists();
+        let mut state = Self::load_from(&path);
+        if is_first_run {
+            state.theme = detect_device_theme();
+            state.accent_color = detect_device_accent();
+        }
+        state
     }
 
     pub fn load_from(path: &Path) -> Self {
@@ -1731,14 +2114,22 @@ impl BrowserState {
         for dl in &mut loaded.downloads {
             if matches!(dl.state, DownloadState::InProgress | DownloadState::Paused) {
                 dl.state = DownloadState::Interrupted;
-                dl.can_resume = false;
+                dl.can_resume =
+                    !dl.path.is_empty() && download_part_path(Path::new(&dl.path)).exists();
                 dl.speed_bytes_per_sec = 0;
                 if dl.error.is_none() {
                     dl.error = Some("Browser closed before download finished".to_string());
                 }
+            } else if dl.state == DownloadState::Interrupted && dl.can_resume {
+                dl.can_resume =
+                    !dl.path.is_empty() && download_part_path(Path::new(&dl.path)).exists();
             }
         }
         loaded.downloads.truncate(MAX_DOWNLOAD_ENTRIES);
+        loaded.custom_accent_hex = loaded
+            .custom_accent_hex
+            .as_deref()
+            .and_then(sanitize_hex_color);
         loaded.default_zoom_percent = loaded.default_zoom_percent.clamp(50, 200);
         loaded.idle_hibernate_minutes = loaded.idle_hibernate_minutes.min(1440);
         loaded.split_ratio = if loaded.split_ratio.is_finite() {
@@ -1750,6 +2141,16 @@ impl BrowserState {
             .homepage_url
             .as_deref()
             .and_then(Self::normalize_homepage_url);
+        loaded.preferred_language = loaded
+            .preferred_language
+            .as_deref()
+            .and_then(Self::sanitize_preferred_language);
+        loaded.newtab = loaded
+            .newtab
+            .sanitized(loaded.newtab.bg_image_file.clone());
+        for t in &mut loaded.saved_tabs {
+            t.favicon_data_url = sanitize_bookmark_favicon(t.favicon_data_url.as_deref());
+        }
         for zoom in loaded.per_site_zoom.values_mut() {
             *zoom = (*zoom).clamp(50, 200);
         }
@@ -2799,6 +3200,9 @@ impl BrowserState {
                 pinned: t.pinned,
                 active: t.id == active_tab_id,
                 group_id: t.group_id,
+                volume: t.volume,
+                muted: t.muted,
+                favicon_data_url: sanitize_bookmark_favicon(t.favicon_data_url.as_deref()),
             })
             .collect();
         if self.saved_tabs == next {
@@ -2946,8 +3350,7 @@ impl BrowserState {
         self.downloads.len() != before
     }
 
-    /// Mark active or resumable downloads canceled when their owning window closes.
-    pub fn mark_downloads_canceled(&mut self, ids: &[u64]) -> bool {
+    pub fn mark_downloads_interrupted_on_close(&mut self, ids: &[u64]) -> bool {
         if ids.is_empty() {
             return false;
         }
@@ -2957,13 +3360,12 @@ impl BrowserState {
                 continue;
             }
             if matches!(d.state, DownloadState::InProgress | DownloadState::Paused) {
-                d.state = DownloadState::Canceled;
+                d.state = DownloadState::Interrupted;
                 d.speed_bytes_per_sec = 0;
-                d.can_resume = false;
-                changed = true;
-            } else if d.can_resume {
-                d.can_resume = false;
-                d.speed_bytes_per_sec = 0;
+                d.can_resume = !d.path.is_empty() && download_part_path(Path::new(&d.path)).exists();
+                if d.error.is_none() {
+                    d.error = Some("Browser closed before download finished".to_string());
+                }
                 changed = true;
             }
         }
@@ -3068,7 +3470,12 @@ impl BrowserState {
                 return rule.decision;
             }
         }
-        defaults.get(&kind).copied().unwrap_or(PermissionDecision::Ask)
+        let default_for_kind = if kind == SitePermissionKind::Autoplay {
+            PermissionDecision::Allow
+        } else {
+            PermissionDecision::Ask
+        };
+        defaults.get(&kind).copied().unwrap_or(default_for_kind)
     }
 
     pub fn effective_permission(
@@ -3179,6 +3586,252 @@ impl BrowserState {
             }
         }
         None
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DetectedBrowserProfile {
+    pub id: String,
+    pub browser: String,
+    pub profile_name: String,
+    pub has_bookmarks: bool,
+    pub has_settings: bool,
+    #[serde(skip)]
+    pub bookmarks_path: Option<PathBuf>,
+    #[serde(skip)]
+    pub preferences_path: Option<PathBuf>,
+}
+
+fn read_chromium_profile_names(user_data_dir: &Path) -> BTreeMap<String, String> {
+    let mut names = BTreeMap::new();
+    let local_state = user_data_dir.join("Local State");
+    let Ok(meta) = std::fs::metadata(&local_state) else {
+        return names;
+    };
+    if meta.len() > 4 * 1024 * 1024 {
+        return names;
+    }
+    let Ok(raw) = std::fs::read_to_string(&local_state) else {
+        return names;
+    };
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(raw.trim_start_matches('\u{feff}'))
+    else {
+        return names;
+    };
+    if let Some(cache) = val
+        .get("profile")
+        .and_then(|p| p.get("info_cache"))
+        .and_then(|c| c.as_object())
+    {
+        for (dir_name, info) in cache {
+            if let Some(display) = info.get("name").and_then(|n| n.as_str()) {
+                let clean = display.trim();
+                if !clean.is_empty() {
+                    names.insert(dir_name.clone(), clean.chars().take(64).collect());
+                }
+            }
+        }
+    }
+    names
+}
+
+pub fn detect_installed_browsers() -> Vec<DetectedBrowserProfile> {
+    let local_app_data = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    let app_data = std::env::var_os("APPDATA").map(PathBuf::from);
+    detect_installed_browsers_in(local_app_data.as_deref(), app_data.as_deref())
+}
+
+pub fn detect_installed_browsers_in(
+    local_app_data: Option<&Path>,
+    app_data: Option<&Path>,
+) -> Vec<DetectedBrowserProfile> {
+    let mut out = Vec::new();
+    let multi_profile_roots = [
+        ("chrome", "Google Chrome", r"Google\Chrome\User Data"),
+        ("edge", "Microsoft Edge", r"Microsoft\Edge\User Data"),
+        ("brave", "Brave", r"BraveSoftware\Brave-Browser\User Data"),
+        ("coccoc", "Cốc Cốc", r"CocCoc\Browser\User Data"),
+        ("vivaldi", "Vivaldi", r"Vivaldi\User Data"),
+        ("chromium", "Chromium", r"Chromium\User Data"),
+    ];
+    let single_profile_roots = [
+        ("opera", "Opera", r"Opera Software\Opera Stable"),
+        ("opera_gx", "Opera GX", r"Opera Software\Opera GX Stable"),
+    ];
+
+    if let Some(local) = local_app_data {
+        for (key, label, rel) in multi_profile_roots {
+            let root = local.join(rel);
+            if !root.is_dir() {
+                continue;
+            }
+            let display_names = read_chromium_profile_names(&root);
+            let mut candidates: Vec<String> = Vec::new();
+            if root.join("Default").is_dir() {
+                candidates.push("Default".to_string());
+            }
+            if let Ok(entries) = std::fs::read_dir(&root) {
+                let mut numbered: Vec<String> = entries
+                    .filter_map(|e| e.ok())
+                    .filter(|e| e.path().is_dir())
+                    .filter_map(|e| e.file_name().into_string().ok())
+                    .filter(|name| name.starts_with("Profile "))
+                    .collect();
+                numbered.sort();
+                candidates.extend(numbered);
+            }
+            for dir_name in candidates {
+                let prof_dir = root.join(&dir_name);
+                let bm = prof_dir.join("Bookmarks");
+                let prefs = prof_dir.join("Preferences");
+                let has_bookmarks = bm.is_file();
+                let has_settings = prefs.is_file();
+                if !has_bookmarks && !has_settings {
+                    continue;
+                }
+                let profile_name = display_names
+                    .get(&dir_name)
+                    .cloned()
+                    .unwrap_or_else(|| dir_name.clone());
+                out.push(DetectedBrowserProfile {
+                    id: format!("{key}:{dir_name}"),
+                    browser: label.to_string(),
+                    profile_name,
+                    has_bookmarks,
+                    has_settings,
+                    bookmarks_path: has_bookmarks.then_some(bm),
+                    preferences_path: has_settings.then_some(prefs),
+                });
+            }
+        }
+    }
+
+    if let Some(roaming) = app_data {
+        for (key, label, rel) in single_profile_roots {
+            let prof_dir = roaming.join(rel);
+            if !prof_dir.is_dir() {
+                continue;
+            }
+            let bm = prof_dir.join("Bookmarks");
+            let prefs = prof_dir.join("Preferences");
+            let has_bookmarks = bm.is_file();
+            let has_settings = prefs.is_file();
+            if !has_bookmarks && !has_settings {
+                continue;
+            }
+            out.push(DetectedBrowserProfile {
+                id: format!("{key}:Default"),
+                browser: label.to_string(),
+                profile_name: "Default".to_string(),
+                has_bookmarks,
+                has_settings,
+                bookmarks_path: has_bookmarks.then_some(bm),
+                preferences_path: has_settings.then_some(prefs),
+            });
+        }
+    }
+
+    out
+}
+
+impl BrowserState {
+    pub fn import_chromium_preferences_str(&mut self, content: &str) -> Vec<&'static str> {
+        let mut updated = Vec::new();
+        let Ok(val) =
+            serde_json::from_str::<serde_json::Value>(content.trim_start_matches('\u{feff}'))
+        else {
+            return updated;
+        };
+
+        if let Some(turl) = val
+            .get("default_search_provider_data")
+            .and_then(|d| d.get("template_url_data"))
+        {
+            let short = turl
+                .get("short_name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let tmpl = turl
+                .get("url")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let mapped = if short.contains("duckduckgo") || tmpl.contains("duckduckgo.com") {
+                Some(SearchEngine::DuckDuckGo)
+            } else if short.contains("brave") || tmpl.contains("search.brave.com") {
+                Some(SearchEngine::Brave)
+            } else if short.contains("startpage") || tmpl.contains("startpage.com") {
+                Some(SearchEngine::Startpage)
+            } else if short.contains("kagi") || tmpl.contains("kagi.com") {
+                Some(SearchEngine::Kagi)
+            } else if short.contains("bing") || tmpl.contains("bing.com") {
+                Some(SearchEngine::Bing)
+            } else if short.contains("google") || tmpl.contains("google.") {
+                Some(SearchEngine::Google)
+            } else {
+                None
+            };
+            if let Some(engine) = mapped {
+                if self.search_engine != engine {
+                    self.search_engine = engine;
+                    updated.push("search engine");
+                }
+            }
+        }
+
+        if val.get("homepage_is_newtabpage").and_then(|v| v.as_bool()) == Some(false) {
+            if let Some(raw_hp) = val.get("homepage").and_then(|v| v.as_str()) {
+                let hp = raw_hp.trim();
+                if !hp.is_empty() && hp.len() <= 2048 {
+                    if let Ok(parsed) = url::Url::parse(hp) {
+                        if matches!(parsed.scheme(), "http" | "https") {
+                            let clean = parsed.to_string();
+                            if self.homepage_url.as_deref() != Some(clean.as_str()) {
+                                self.homepage_url = Some(clean);
+                                updated.push("homepage");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if let Some(show_bar) = val
+            .get("bookmark_bar")
+            .and_then(|b| b.get("show_on_all_tabs"))
+            .and_then(|v| v.as_bool())
+        {
+            let next_vis = if show_bar {
+                BookmarkBarVisibility::Always
+            } else {
+                BookmarkBarVisibility::OnlyOnNewTabs
+            };
+            if self.bookmark_bar_visibility != next_vis {
+                self.bookmark_bar_visibility = next_vis;
+                updated.push("bookmarks bar");
+            }
+        }
+
+        if let Some(restore) = val
+            .get("session")
+            .and_then(|s| s.get("restore_on_startup"))
+            .and_then(|v| v.as_u64())
+        {
+            let next_restore = match restore {
+                1 => Some(true),
+                5 => Some(false),
+                _ => None,
+            };
+            if let Some(flag) = next_restore {
+                if self.restore_session_on_startup != flag {
+                    self.restore_session_on_startup = flag;
+                    updated.push("startup");
+                }
+            }
+        }
+
+        updated
     }
 }
 
@@ -3343,6 +3996,9 @@ mod tests {
                     pinned: true,
                     active: true,
                     group_id: None,
+                    volume: 100,
+                    muted: false,
+                    favicon_data_url: None,
                 },
                 SavedTab {
                     url: "velo://newtab".to_string(),
@@ -3350,6 +4006,9 @@ mod tests {
                     pinned: false,
                     active: false,
                     group_id: None,
+                    volume: 100,
+                    muted: false,
+                    favicon_data_url: None,
                 },
             ],
             ..Default::default()
@@ -3395,19 +4054,27 @@ mod tests {
     }
 
     #[test]
-    fn test_mark_downloads_canceled_updates_only_target_active_or_resumable_entries() {
+    fn test_mark_downloads_interrupted_on_close_and_crash_recovery() {
+        let dir = std::env::temp_dir().join(format!("tpt_dl_rec_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let a_path = dir.join("a.zip");
+        let a_part = download_part_path(&a_path);
+        std::fs::write(&a_part, b"partial").unwrap();
+        let c_path = dir.join("c.zip"); // no .tptpart on disk
+
         let mut st = BrowserState {
             downloads: vec![
                 DownloadEntry {
                     id: 1,
                     filename: "a.zip".to_string(),
                     url: "https://example.com/a.zip".to_string(),
-                    path: "a.zip".to_string(),
+                    path: a_path.to_string_lossy().to_string(),
                     state: DownloadState::InProgress,
                     bytes_received: 50,
                     total_bytes: 100,
                     speed_bytes_per_sec: 10,
-                    can_resume: true,
+                    can_resume: false,
                     error: None,
                     started_at_unix: 1,
                 },
@@ -3415,7 +4082,7 @@ mod tests {
                     id: 2,
                     filename: "b.zip".to_string(),
                     url: "https://example.com/b.zip".to_string(),
-                    path: "b.zip".to_string(),
+                    path: dir.join("b.zip").to_string_lossy().to_string(),
                     state: DownloadState::Completed,
                     bytes_received: 100,
                     total_bytes: 100,
@@ -3428,7 +4095,7 @@ mod tests {
                     id: 3,
                     filename: "c.zip".to_string(),
                     url: "https://example.com/c.zip".to_string(),
-                    path: "c.zip".to_string(),
+                    path: c_path.to_string_lossy().to_string(),
                     state: DownloadState::Interrupted,
                     bytes_received: 20,
                     total_bytes: 100,
@@ -3437,32 +4104,91 @@ mod tests {
                     error: Some("Interrupted".to_string()),
                     started_at_unix: 3,
                 },
-                DownloadEntry {
-                    id: 4,
-                    filename: "other_win.zip".to_string(),
-                    url: "https://example.com/other_win.zip".to_string(),
-                    path: "other_win.zip".to_string(),
-                    state: DownloadState::InProgress,
-                    bytes_received: 10,
-                    total_bytes: 100,
-                    speed_bytes_per_sec: 5,
-                    can_resume: false,
-                    error: None,
-                    started_at_unix: 4,
-                },
             ],
             ..Default::default()
         };
 
-        assert!(st.mark_downloads_canceled(&[1, 2, 3]));
-        assert_eq!(st.downloads[0].state, DownloadState::Canceled);
-        assert_eq!(st.downloads[0].speed_bytes_per_sec, 0);
-        assert!(!st.downloads[0].can_resume);
+        let state_path = dir.join("state.json");
+        st.save_to(&state_path).unwrap();
+        let loaded = BrowserState::load_from(&state_path);
+        assert_eq!(loaded.downloads[0].state, DownloadState::Interrupted);
+        assert!(loaded.downloads[0].can_resume, ".tptpart exists so crash recovery keeps resumable");
+        assert_eq!(loaded.downloads[1].state, DownloadState::Completed);
+        assert_eq!(loaded.downloads[2].state, DownloadState::Interrupted);
+        assert!(!loaded.downloads[2].can_resume, "missing .tptpart clears stale can_resume");
+
+        assert!(st.mark_downloads_interrupted_on_close(&[1, 2]));
+        assert_eq!(st.downloads[0].state, DownloadState::Interrupted);
+        assert!(st.downloads[0].can_resume);
         assert_eq!(st.downloads[1].state, DownloadState::Completed);
-        assert_eq!(st.downloads[2].state, DownloadState::Interrupted);
-        assert!(!st.downloads[2].can_resume);
-        assert_eq!(st.downloads[3].state, DownloadState::InProgress);
-        assert!(!st.mark_downloads_canceled(&[1, 2, 3]));
+        assert!(!st.mark_downloads_interrupted_on_close(&[1, 2]));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_recent_prefs_roundtrip_sanitization_and_reset() {
+        let dir = std::env::temp_dir().join(format!("tpt_prefs_rt_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let state_path = dir.join("state.json");
+
+        let mut st = BrowserState {
+            collapse_tabs: true,
+            auto_update_on_exit: false,
+            preferred_language: Some("bad;lang".to_string()),
+            saved_tabs: vec![SavedTab {
+                url: "https://example.com".to_string(),
+                title: "Ex".to_string(),
+                pinned: false,
+                active: true,
+                group_id: None,
+                volume: 65,
+                muted: true,
+                favicon_data_url: Some("data:image/svg+xml,<svg/>".to_string()),
+            }],
+            ..Default::default()
+        };
+        st.allowed_local_network_hosts.insert("localhost".to_string());
+        st.newtab.bg_pos_x = 150;
+        st.newtab.bg_zoom = 999;
+        st.newtab.bg_gallery = vec![
+            "a.png".to_string(),
+            "a.png".to_string(),
+            "../evil.png".to_string(),
+        ];
+        st.newtab.dismissed_recent_urls = vec![
+            "https://dup.example/".to_string(),
+            "https://dup.example/".to_string(),
+            "javascript:alert(1)".to_string(),
+        ];
+        st.save_to(&state_path).unwrap();
+
+        let mut loaded = BrowserState::load_from(&state_path);
+        assert!(loaded.collapse_tabs);
+        assert!(!loaded.auto_update_on_exit);
+        assert_eq!(loaded.preferred_language, None, "invalid lang sanitized on load");
+        assert_eq!(loaded.saved_tabs[0].volume, 65);
+        assert!(loaded.saved_tabs[0].muted);
+        assert_eq!(loaded.saved_tabs[0].favicon_data_url, None, "SVG favicon stripped on load");
+        assert_eq!(loaded.newtab.bg_pos_x, 100);
+        assert_eq!(loaded.newtab.bg_zoom, 300);
+        assert_eq!(loaded.newtab.bg_gallery, vec!["a.png".to_string()]);
+        assert_eq!(
+            loaded.newtab.dismissed_recent_urls,
+            vec!["https://dup.example/".to_string()]
+        );
+
+        loaded.preferred_language = BrowserState::sanitize_preferred_language("vi_VN");
+        assert_eq!(loaded.preferred_language.as_deref(), Some("vi-VN"));
+        loaded.reset_preferences_to_defaults();
+        assert!(!loaded.collapse_tabs);
+        assert!(loaded.auto_update_on_exit);
+        assert_eq!(loaded.preferred_language, None);
+        assert!(loaded.allowed_local_network_hosts.is_empty());
+        assert_eq!(loaded.newtab.bg_pos_x, 50);
+        assert_eq!(loaded.newtab.bg_zoom, 100);
+        assert!(loaded.newtab.dismissed_recent_urls.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -3629,6 +4355,9 @@ mod tests {
                     pinned: idx == 5,
                     active: idx == 5,
                     group_id: None,
+                    volume: 100,
+                    muted: false,
+                    favicon_data_url: None,
                 }],
                 ..Default::default()
             };
@@ -3763,10 +4492,18 @@ mod tests {
             "dev@gmail.com",
             Some("Dev User"),
             Some("https://lh3.googleusercontent.com/avatar.png"),
+            true,
         ));
+        // Partial re-probe on same email must preserve saved avatar/name/pro status.
+        assert!(!reg.set_google_account(&work.id, "dev@gmail.com", None, None, false));
         let updated = reg.get(&work.id).unwrap();
         assert_eq!(updated.google_email.as_deref(), Some("dev@gmail.com"));
         assert_eq!(updated.google_name.as_deref(), Some("Dev User"));
+        assert_eq!(
+            updated.google_avatar_url.as_deref(),
+            Some("https://lh3.googleusercontent.com/avatar.png")
+        );
+        assert!(updated.google_is_pro);
         assert!(reg.rename_profile(&work.id, "Work Google"));
         assert_eq!(reg.get(&work.id).unwrap().name, "Work Google");
         assert!(reg.clear_google_account(&work.id));
@@ -4229,6 +4966,7 @@ mod tests {
                     done: true,
                 },
             ],
+            ..NewTabConfig::default()
         };
         let s = raw.sanitized(Some("newtab_bg.png".to_string()));
         assert_eq!(s.bg_preset, "none");
@@ -4252,17 +4990,138 @@ mod tests {
         let png = dir.join("sample.png");
         let bytes = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR";
         std::fs::write(&png, bytes).unwrap();
-        let (filename, data_url) =
-            BrowserState::install_newtab_background(&dir, &png).expect("valid png");
-        assert_eq!(filename, "newtab_bg.png");
-        assert!(data_url.starts_with("data:image/png;base64,"));
+        let filename1 = BrowserState::install_newtab_background(&dir, &png).expect("valid png 1");
+        let filename2 = BrowserState::install_newtab_background(&dir, &png).expect("valid png 2");
+        assert!(filename1.ends_with(".png"));
+        assert!(filename2.ends_with(".png"));
+        assert_ne!(filename1, filename2, "each upload gets a unique filename");
         assert_eq!(
-            BrowserState::load_newtab_background_data_url(&dir, &filename).as_deref(),
-            Some(data_url.as_str())
+            BrowserState::resolve_newtab_bg_url(&dir, &filename1).as_deref(),
+            Some(format!("https://tpt-bg.local/{filename1}").as_str())
         );
-        assert!(BrowserState::load_newtab_background_data_url(&dir, "../newtab_bg.png").is_none());
-        BrowserState::remove_newtab_background_file(&dir, Some(&filename));
-        assert!(BrowserState::load_newtab_background_data_url(&dir, &filename).is_none());
+        assert!(BrowserState::resolve_newtab_bg_url(&dir, "../newtab_bg.png").is_none());
+        // Legacy root-level background migrates into newtab_bg/
+        let legacy_name = "legacy_bg.png";
+        std::fs::write(dir.join(legacy_name), bytes).unwrap();
+        assert_eq!(
+            BrowserState::resolve_newtab_bg_url(&dir, legacy_name).as_deref(),
+            Some("https://tpt-bg.local/legacy_bg.png")
+        );
+        assert!(!dir.join(legacy_name).exists());
+        assert!(BrowserState::newtab_bg_dir(&dir).join(legacy_name).is_file());
+        BrowserState::remove_newtab_background_file(&dir, Some(&filename1));
+        assert!(BrowserState::resolve_newtab_bg_url(&dir, &filename1).is_none());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_detect_installed_browsers_and_import_chromium_prefs() {
+        let base = std::env::temp_dir().join(format!("tpt_browser_imp_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let local = base.join("Local");
+        let roaming = base.join("Roaming");
+        let chrome_root = local.join(r"Google\Chrome\User Data");
+        let chrome_default = chrome_root.join("Default");
+        let chrome_p1 = chrome_root.join("Profile 1");
+        let opera_root = roaming.join(r"Opera Software\Opera Stable");
+        std::fs::create_dir_all(&chrome_default).unwrap();
+        std::fs::create_dir_all(&chrome_p1).unwrap();
+        std::fs::create_dir_all(&opera_root).unwrap();
+
+        std::fs::write(
+            chrome_root.join("Local State"),
+            r#"{"profile":{"info_cache":{"Default":{"name":"Personal"},"Profile 1":{"name":"Work"}}}}"#,
+        )
+        .unwrap();
+        std::fs::write(chrome_default.join("Bookmarks"), r#"{"roots":{}}"#).unwrap();
+        std::fs::write(chrome_p1.join("Preferences"), r#"{}"#).unwrap();
+        std::fs::write(opera_root.join("Bookmarks"), r#"{"roots":{}}"#).unwrap();
+
+        let detected = detect_installed_browsers_in(Some(&local), Some(&roaming));
+        assert_eq!(detected.len(), 3);
+        assert_eq!(detected[0].id, "chrome:Default");
+        assert_eq!(detected[0].browser, "Google Chrome");
+        assert_eq!(detected[0].profile_name, "Personal");
+        assert!(detected[0].has_bookmarks);
+        assert!(!detected[0].has_settings);
+        assert_eq!(detected[1].id, "chrome:Profile 1");
+        assert_eq!(detected[1].profile_name, "Work");
+        assert!(!detected[1].has_bookmarks);
+        assert!(detected[1].has_settings);
+        assert_eq!(detected[2].id, "opera:Default");
+        assert_eq!(detected[2].browser, "Opera");
+
+        let mut st = BrowserState::default();
+        let prefs = r#"{
+            "default_search_provider_data": {
+                "template_url_data": {
+                    "short_name": "DuckDuckGo",
+                    "url": "https://duckduckgo.com/?q={searchTerms}"
+                }
+            },
+            "homepage_is_newtabpage": false,
+            "homepage": "https://example.org/start",
+            "bookmark_bar": { "show_on_all_tabs": false },
+            "session": { "restore_on_startup": 5 }
+        }"#;
+        let updated = st.import_chromium_preferences_str(prefs);
+        assert_eq!(
+            updated,
+            vec!["search engine", "homepage", "bookmarks bar", "startup"]
+        );
+        assert_eq!(st.search_engine, SearchEngine::DuckDuckGo);
+        assert_eq!(st.homepage_url.as_deref(), Some("https://example.org/start"));
+        assert_eq!(st.bookmark_bar_visibility, BookmarkBarVisibility::OnlyOnNewTabs);
+        assert!(!st.restore_session_on_startup);
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_edge_accent_palette_custom_hex_and_tint() {
+        assert_eq!(AccentColor::Slate.hex_for_theme(BrowserTheme::Light), "#1f1f1f");
+        assert_eq!(AccentColor::Slate.hex_for_theme(BrowserTheme::Default), "#e6e6e6");
+        assert_eq!(AccentColor::Sky.hex_for_theme(BrowserTheme::Light), "#0284c7");
+        assert_eq!(AccentColor::Sky.hex_for_theme(BrowserTheme::Default), "#38bdf8");
+        assert_eq!(AccentColor::Cobalt.hex_for_theme(BrowserTheme::Light), "#2563eb");
+        assert_eq!(AccentColor::Violet.hex_for_theme(BrowserTheme::Default), "#a78bfa");
+        assert_eq!(AccentColor::Teal.hex_for_theme(BrowserTheme::Light), "#0d9488");
+        assert_eq!(AccentColor::Coral.hex_for_theme(BrowserTheme::Light), "#ea580c");
+        assert!(!AccentColor::Slate.is_tinted());
+        assert!(AccentColor::Cobalt.is_tinted());
+
+        assert_eq!(AccentColor::from_rgb(120, 122, 125), AccentColor::Slate);
+        assert_eq!(AccentColor::from_rgb(0, 120, 215), AccentColor::Cobalt);
+        assert_eq!(AccentColor::from_rgb(56, 189, 248), AccentColor::Sky);
+        assert_eq!(AccentColor::from_rgb(16, 185, 129), AccentColor::Emerald);
+        assert_eq!(AccentColor::from_rgb(45, 212, 191), AccentColor::Teal);
+        assert_eq!(AccentColor::from_rgb(239, 68, 68), AccentColor::Rose);
+        assert_eq!(AccentColor::from_rgb(249, 115, 22), AccentColor::Coral);
+        assert_eq!(AccentColor::from_rgb(139, 92, 246), AccentColor::Violet);
+
+        assert_eq!(sanitize_hex_color(" #FF55AA "), Some("#ff55aa".to_string()));
+        assert_eq!(sanitize_hex_color("not-a-color"), None);
+        assert_eq!(sanitize_hex_color("#fff"), None);
+
+        let mut st = BrowserState {
+            accent_color: AccentColor::Slate,
+            theme: BrowserTheme::Default,
+            ..Default::default()
+        };
+        assert_eq!(st.accent_tint_hex(), None);
+        assert_eq!(st.effective_accent_hex(), "#e6e6e6");
+
+        st.accent_color = AccentColor::Cobalt;
+        assert_eq!(st.accent_tint_hex().as_deref(), Some("#60a5fa"));
+
+        // Custom color overrides preset and clamps legibility for Light/Dark.
+        st.custom_accent_hex = Some("#0a0a10".to_string());
+        assert_eq!(st.accent_tint_hex().as_deref(), Some("#0a0a10"));
+        assert_ne!(st.effective_accent_hex(), "#0a0a10");
+
+        st.theme = BrowserTheme::Light;
+        st.custom_accent_hex = Some("#fef08a".to_string());
+        assert_ne!(st.effective_accent_hex(), "#fef08a");
+        assert_eq!(st.accent_tint_hex().as_deref(), Some("#fef08a"));
     }
 }

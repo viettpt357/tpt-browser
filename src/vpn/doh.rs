@@ -144,6 +144,9 @@ pub(super) fn parse_dns_response(pkt: &[u8], expected_id: u16) -> Result<(Vec<Ip
             ips.push(IpAddr::V6(Ipv6Addr::from(arr)));
             min_ttl = min_ttl.min(ttl.clamp(30, 3600));
         }
+        if ips.len() >= 8 {
+            break;
+        }
     }
     Ok((ips, if min_ttl == u32::MAX { 60 } else { min_ttl }))
 }
@@ -208,19 +211,35 @@ pub(super) fn shared_doh_winhttp_session() -> Result<*mut std::ffi::c_void, Stri
     }
 }
 
-pub(super) fn winhttp_post_dns(endpoint_url: &str, body: &[u8]) -> Result<Vec<u8>, String> {
-    let parsed = url::Url::parse(endpoint_url).map_err(|e| format!("Invalid DoH URL: {e}"))?;
+#[allow(clippy::too_many_arguments)]
+fn winhttp_request(
+    session_raw: *mut std::ffi::c_void,
+    endpoint_url: &str,
+    verb: PCWSTR,
+    use_doh_bootstrap: bool,
+    base_headers: &str,
+    body: Option<&[u8]>,
+    max_bytes: usize,
+    label: &str,
+) -> Result<Vec<u8>, String> {
+    let parsed = url::Url::parse(endpoint_url).map_err(|e| format!("Invalid {label} URL: {e}"))?;
     let is_https = match parsed.scheme().to_ascii_lowercase().as_str() {
         "https" => true,
         "http" => false,
-        other => return Err(format!("Unsupported DoH scheme: {other}")),
+        other => return Err(format!("Unsupported {label} scheme: {other}")),
     };
     let raw_host = parsed
         .host_str()
         .filter(|h| !h.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0))
-        .ok_or_else(|| "DoH URL missing or invalid host".to_string())?;
-    let connect_host = doh_bootstrap_host(raw_host);
-    let port = parsed.port_or_known_default().unwrap_or(if is_https { 443 } else { 80 });
+        .ok_or_else(|| format!("{label} URL missing or invalid host"))?;
+    let connect_host = if use_doh_bootstrap {
+        doh_bootstrap_host(raw_host)
+    } else {
+        raw_host
+    };
+    let port = parsed
+        .port_or_known_default()
+        .unwrap_or(if is_https { 443 } else { 80 });
     let mut path_query = parsed.path().to_string();
     if path_query.is_empty() {
         path_query.push('/');
@@ -229,8 +248,6 @@ pub(super) fn winhttp_post_dns(endpoint_url: &str, body: &[u8]) -> Result<Vec<u8
         path_query.push('?');
         path_query.push_str(q);
     }
-
-    let session_raw = shared_doh_winhttp_session()?;
 
     let host_w = to_wide_null(connect_host);
     // SAFETY: `host_w` is null-terminated UTF-16 and outlives the call; handle wrapped in RAII.
@@ -250,7 +267,7 @@ pub(super) fn winhttp_post_dns(endpoint_url: &str, body: &[u8]) -> Result<Vec<u8
     let req_raw = unsafe {
         WinHttpOpenRequest(
             connect.0,
-            w!("POST"),
+            verb,
             PCWSTR(path_w.as_ptr()),
             PCWSTR::null(),
             PCWSTR::null(),
@@ -263,30 +280,45 @@ pub(super) fn winhttp_post_dns(endpoint_url: &str, body: &[u8]) -> Result<Vec<u8
     }
     let req = WinHttpHandle(req_raw);
 
-    let mut header_str = String::from(
-        "Content-Type: application/dns-message\r\nAccept: application/dns-message\r\n",
-    );
+    let redirect_policy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER.to_ne_bytes();
+    // SAFETY: Valid request handle and `u32` option buffer matching `WINHTTP_OPTION_REDIRECT_POLICY`.
+    unsafe {
+        WinHttpSetOption(
+            Some(req.0),
+            WINHTTP_OPTION_REDIRECT_POLICY,
+            Some(&redirect_policy),
+        )
+    }
+    .map_err(|e| format!("{label} WinHttpSetOption(REDIRECT_POLICY) failed: {e}"))?;
+
+    let mut header_str = base_headers.to_string();
     if !raw_host.eq_ignore_ascii_case(connect_host) {
         header_str.push_str(&format!("Host: {raw_host}\r\n"));
     }
     let headers_w: Vec<u16> = header_str.encode_utf16().collect();
-    let body_len = u32::try_from(body.len()).map_err(|_| "DNS query too large".to_string())?;
-    // SAFETY: `headers_w` and `body` remain valid for the duration of `WinHttpSendRequest`.
+    let (body_ptr, body_len) = match body {
+        Some(b) => (
+            Some(b.as_ptr() as *const _),
+            u32::try_from(b.len()).map_err(|_| format!("{label} request body too large"))?,
+        ),
+        None => (None, 0),
+    };
+    // SAFETY: `headers_w` and optional `body` remain valid for the duration of `WinHttpSendRequest`.
     unsafe {
         WinHttpSendRequest(
             req.0,
             Some(&headers_w),
-            Some(body.as_ptr() as *const _),
+            body_ptr,
             body_len,
             body_len,
             0,
         )
     }
-    .map_err(|e| format!("DoH WinHttpSendRequest failed: {e}"))?;
+    .map_err(|e| format!("{label} WinHttpSendRequest failed: {e}"))?;
 
     // SAFETY: Valid request handle after `WinHttpSendRequest`.
     unsafe { WinHttpReceiveResponse(req.0, std::ptr::null_mut()) }
-        .map_err(|e| format!("DoH WinHttpReceiveResponse failed: {e}"))?;
+        .map_err(|e| format!("{label} WinHttpReceiveResponse failed: {e}"))?;
 
     let mut status: u32 = 0;
     let mut status_len: u32 = std::mem::size_of::<u32>() as u32;
@@ -302,24 +334,25 @@ pub(super) fn winhttp_post_dns(endpoint_url: &str, body: &[u8]) -> Result<Vec<u8
             &mut header_idx,
         )
     }
-    .map_err(|e| format!("DoH status query failed: {e}"))?;
+    .map_err(|e| format!("{label} status query failed: {e}"))?;
     if !(200..300).contains(&status) {
-        return Err(format!("DoH server returned HTTP {status}"));
+        return Err(format!("{label} returned HTTP {status}"));
     }
 
-    let mut out = Vec::with_capacity(512);
+    let mut out = Vec::with_capacity(max_bytes.min(8192));
     loop {
         let mut avail: u32 = 0;
         // SAFETY: Valid request handle and writable `avail`.
         unsafe { WinHttpQueryDataAvailable(req.0, &mut avail) }
-            .map_err(|e| format!("DoH WinHttpQueryDataAvailable failed: {e}"))?;
+            .map_err(|e| format!("{label} WinHttpQueryDataAvailable failed: {e}"))?;
         if avail == 0 {
             break;
         }
-        let to_read = (avail as usize).min(65_536usize.saturating_sub(out.len()));
-        if to_read == 0 {
-            return Err("DoH response exceeded 64KB".to_string());
+        let remaining = max_bytes.saturating_sub(out.len());
+        if remaining == 0 {
+            return Err(format!("{label} response exceeded size limit"));
         }
+        let to_read = (avail as usize).min(remaining);
         let start = out.len();
         out.resize(start + to_read, 0);
         let mut read_bytes: u32 = 0;
@@ -332,7 +365,7 @@ pub(super) fn winhttp_post_dns(endpoint_url: &str, body: &[u8]) -> Result<Vec<u8
                 &mut read_bytes,
             )
         }
-        .map_err(|e| format!("DoH WinHttpReadData failed: {e}"))?;
+        .map_err(|e| format!("{label} WinHttpReadData failed: {e}"))?;
         out.truncate(start + read_bytes as usize);
         if read_bytes == 0 {
             break;
@@ -341,28 +374,27 @@ pub(super) fn winhttp_post_dns(endpoint_url: &str, body: &[u8]) -> Result<Vec<u8
     Ok(out)
 }
 
-pub(super) fn winhttp_get_text(endpoint_url: &str, max_bytes: usize) -> Result<String, String> {
-    let parsed = url::Url::parse(endpoint_url).map_err(|e| format!("Invalid URL: {e}"))?;
-    let is_https = match parsed.scheme().to_ascii_lowercase().as_str() {
-        "https" => true,
-        "http" => false,
-        other => return Err(format!("Unsupported URL scheme: {other}")),
-    };
-    let raw_host = parsed
-        .host_str()
-        .ok_or_else(|| "URL missing host".to_string())?;
-    let port = parsed
-        .port_or_known_default()
-        .unwrap_or(if is_https { 443 } else { 80 });
-    let mut path_query = parsed.path().to_string();
-    if path_query.is_empty() {
-        path_query.push('/');
+pub(super) fn winhttp_post_dns(endpoint_url: &str, body: &[u8]) -> Result<Vec<u8>, String> {
+    if !super::is_valid_doh_url(endpoint_url) {
+        return Err("Custom DoH URL must use HTTPS (or loopback HTTP for tests)".to_string());
     }
-    if let Some(q) = parsed.query() {
-        path_query.push('?');
-        path_query.push_str(q);
-    }
+    let session_raw = shared_doh_winhttp_session()?;
+    winhttp_request(
+        session_raw,
+        endpoint_url,
+        w!("POST"),
+        true,
+        "Content-Type: application/dns-message\r\nAccept: application/dns-message\r\n",
+        Some(body),
+        65_536,
+        "DoH",
+    )
+}
 
+pub(super) fn winhttp_get_text(endpoint_url: &str, max_bytes: usize) -> Result<String, String> {
+    if !super::is_valid_doh_url(endpoint_url) {
+        return Err("HTTP fetch URL must use HTTPS".to_string());
+    }
     // SAFETY: WinHTTP session with static user-agent string and no proxy; wrapped in RAII handle.
     let session_raw = unsafe {
         WinHttpOpen(
@@ -380,96 +412,128 @@ pub(super) fn winhttp_get_text(endpoint_url: &str, max_bytes: usize) -> Result<S
     // SAFETY: Valid WinHTTP session handle.
     let _ = unsafe { WinHttpSetTimeouts(session.0, 4000, 4000, 6000, 6000) };
 
-    let host_w = to_wide_null(raw_host);
-    // SAFETY: `host_w` is null-terminated UTF-16 and outlives the call; handle wrapped in RAII.
-    let connect_raw = unsafe { WinHttpConnect(session.0, PCWSTR(host_w.as_ptr()), port, 0) };
-    if connect_raw.is_null() {
-        return Err(format!("WinHttpConnect failed: {}", Error::last_os_error()));
-    }
-    let connect = WinHttpHandle(connect_raw);
-
-    let path_w = to_wide_null(&path_query);
-    let flags = if is_https {
-        WINHTTP_FLAG_SECURE
-    } else {
-        WINHTTP_OPEN_REQUEST_FLAGS(0)
-    };
-    // SAFETY: Valid connect handle and null-terminated UTF-16 verb/path; handle wrapped in RAII.
-    let req_raw = unsafe {
-        WinHttpOpenRequest(
-            connect.0,
-            w!("GET"),
-            PCWSTR(path_w.as_ptr()),
-            PCWSTR::null(),
-            PCWSTR::null(),
-            std::ptr::null(),
-            flags,
-        )
-    };
-    if req_raw.is_null() {
-        return Err(format!("WinHttpOpenRequest failed: {}", Error::last_os_error()));
-    }
-    let req = WinHttpHandle(req_raw);
-
-    let headers_w: Vec<u16> = "Accept: application/json\r\n".encode_utf16().collect();
-    // SAFETY: `headers_w` remains valid for the duration of `WinHttpSendRequest`.
-    unsafe { WinHttpSendRequest(req.0, Some(&headers_w), None, 0, 0, 0) }
-        .map_err(|e| format!("WinHttpSendRequest failed: {e}"))?;
-    // SAFETY: Valid request handle after `WinHttpSendRequest`.
-    unsafe { WinHttpReceiveResponse(req.0, std::ptr::null_mut()) }
-        .map_err(|e| format!("WinHttpReceiveResponse failed: {e}"))?;
-
-    let mut status: u32 = 0;
-    let mut status_len: u32 = std::mem::size_of::<u32>() as u32;
-    let mut header_idx: u32 = 0;
-    // SAFETY: `status` points to a writable `u32` of size `status_len`.
-    unsafe {
-        WinHttpQueryHeaders(
-            req.0,
-            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-            PCWSTR::null(),
-            Some((&mut status as *mut u32).cast()),
-            &mut status_len,
-            &mut header_idx,
-        )
-    }
-    .map_err(|e| format!("HTTP status query failed: {e}"))?;
-    if !(200..300).contains(&status) {
-        return Err(format!("Region directory returned HTTP {status}"));
-    }
-
-    let mut out = Vec::with_capacity(8192);
-    loop {
-        let mut avail: u32 = 0;
-        // SAFETY: Valid request handle and writable `avail`.
-        unsafe { WinHttpQueryDataAvailable(req.0, &mut avail) }
-            .map_err(|e| format!("WinHttpQueryDataAvailable failed: {e}"))?;
-        if avail == 0 {
-            break;
-        }
-        let remaining = max_bytes.saturating_sub(out.len());
-        if remaining == 0 {
-            return Err("HTTP response exceeded size limit".to_string());
-        }
-        let to_read = (avail as usize).min(remaining);
-        let start = out.len();
-        out.resize(start + to_read, 0);
-        let mut read_bytes: u32 = 0;
-        // SAFETY: `out[start..]` is writable for `to_read` bytes.
-        unsafe {
-            WinHttpReadData(
-                req.0,
-                out[start..].as_mut_ptr().cast(),
-                to_read as u32,
-                &mut read_bytes,
-            )
-        }
-        .map_err(|e| format!("WinHttpReadData failed: {e}"))?;
-        out.truncate(start + read_bytes as usize);
-        if read_bytes == 0 {
-            break;
-        }
-    }
+    let out = winhttp_request(
+        session.0,
+        endpoint_url,
+        w!("GET"),
+        false,
+        "Accept: application/json\r\n",
+        None,
+        max_bytes,
+        "HTTP",
+    )?;
     String::from_utf8(out).map_err(|e| format!("Invalid UTF-8 response: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::thread;
+
+    #[test]
+    fn winhttp_get_text_loopback_handles_ok_status_error_and_size_cap() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = thread::spawn(move || {
+            for _ in 0..3 {
+                let Ok((mut s, _)) = listener.accept() else { break };
+                let mut req = [0u8; 1024];
+                let n = s.read(&mut req).unwrap_or(0);
+                let head = String::from_utf8_lossy(&req[..n]);
+                if head.starts_with("GET /ok ") {
+                    let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello");
+                } else if head.starts_with("GET /err ") {
+                    let _ = s.write_all(b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 3\r\nConnection: close\r\n\r\nbad");
+                } else {
+                    let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 20\r\nConnection: close\r\n\r\n01234567890123456789");
+                }
+            }
+        });
+
+        assert_eq!(
+            winhttp_get_text(&format!("http://127.0.0.1:{port}/ok"), 64).unwrap(),
+            "hello"
+        );
+        assert!(winhttp_get_text(&format!("http://127.0.0.1:{port}/err"), 64).is_err());
+        assert!(winhttp_get_text(&format!("http://127.0.0.1:{port}/big"), 8).is_err());
+        assert!(winhttp_get_text("ftp://127.0.0.1/invalid", 64).is_err());
+        let _ = server.join();
+    }
+
+    #[test]
+    fn winhttp_post_dns_rejects_non_loopback_http_and_succeeds_on_loopback() {
+        let query = b"\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00";
+        assert!(winhttp_post_dns("http://dns.example/dns-query", query).is_err());
+        assert!(winhttp_post_dns("ftp://127.0.0.1/dns-query", query).is_err());
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let expected_resp = b"\x12\x34\x81\x80\x00\x01\x00\x00\x00\x00\x00\x00".to_vec();
+        let resp_body = expected_resp.clone();
+        let server = thread::spawn(move || {
+            let Ok((mut s, _)) = listener.accept() else { return };
+            let mut req = Vec::new();
+            let mut buf = [0u8; 1024];
+            let mut header_end = None;
+            let mut content_len = 0usize;
+            loop {
+                let n = s.read(&mut buf).unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                req.extend_from_slice(&buf[..n]);
+                if header_end.is_none() {
+                    if let Some(pos) = req.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let end = pos + 4;
+                        header_end = Some(end);
+                        let head = String::from_utf8_lossy(&req[..pos]);
+                        for line in head.lines() {
+                            if let Some((k, v)) = line.split_once(':') {
+                                if k.eq_ignore_ascii_case("content-length") {
+                                    content_len = v.trim().parse().unwrap_or(0);
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some(end) = header_end {
+                    if req.len() >= end + content_len {
+                        break;
+                    }
+                }
+            }
+            let header = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/dns-message\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                resp_body.len()
+            );
+            let _ = s.write_all(header.as_bytes());
+            let _ = s.write_all(&resp_body);
+            let _ = s.flush();
+        });
+
+        let got = winhttp_post_dns(&format!("http://127.0.0.1:{port}/dns-query"), query)
+            .expect("loopback DoH POST should succeed");
+        assert_eq!(got, expected_resp);
+        let _ = server.join();
+    }
+
+    #[test]
+    fn test_winhttp_post_dns_rejects_redirect() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = thread::spawn(move || {
+            let Ok((mut s, _)) = listener.accept() else { return };
+            let mut buf = [0u8; 1024];
+            let _ = s.read(&mut buf);
+            let resp = "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:1/secret\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            let _ = s.write_all(resp.as_bytes());
+            let _ = s.flush();
+        });
+        let res = winhttp_post_dns(&format!("http://127.0.0.1:{port}/dns-query"), &[0u8; 12]);
+        assert!(res.is_err(), "DoH POST must not follow HTTP redirects");
+        let _ = server.join();
+    }
 }
 

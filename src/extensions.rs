@@ -74,6 +74,11 @@ pub fn parse_manifest_json(raw: &str) -> Result<ExtensionManifestMeta, String> {
             val.get("page_action")
                 .and_then(|v| v.get("default_popup"))
                 .and_then(|v| v.as_str())
+        })
+        .or_else(|| {
+            val.get("side_panel")
+                .and_then(|v| v.get("default_path"))
+                .and_then(|v| v.as_str())
         });
 
     let options_raw = val
@@ -99,6 +104,44 @@ pub fn read_manifest_meta(extension_dir: &Path) -> Option<ExtensionManifestMeta>
     }
     let raw = std::fs::read_to_string(&manifest_path).ok()?;
     parse_manifest_json(&raw).ok()
+}
+
+pub fn find_profile_extension_manifest_meta(
+    profile_dir: &Path,
+    ext_id: &str,
+) -> Option<ExtensionManifestMeta> {
+    let id = ext_id.trim();
+    if id.is_empty() || id.len() > 64 || !id.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return None;
+    }
+    let ext_dir = profile_dir
+        .join("EBWebView")
+        .join("Default")
+        .join("Extensions")
+        .join(id);
+    if let Some(meta) = read_manifest_meta(&ext_dir) {
+        return Some(meta);
+    }
+    if let Ok(entries) = std::fs::read_dir(&ext_dir) {
+        let mut subdirs: Vec<(String, PathBuf)> = entries
+            .flatten()
+            .filter_map(|e| {
+                let p = e.path();
+                if p.is_dir() {
+                    Some((e.file_name().to_string_lossy().into_owned(), p))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        subdirs.sort_by(|a, b| b.0.cmp(&a.0));
+        for (_, sub) in subdirs {
+            if let Some(meta) = read_manifest_meta(&sub) {
+                return Some(meta);
+            }
+        }
+    }
+    read_manifest_meta(&profile_dir.join("extensions").join(id))
 }
 
 pub fn build_extension_page_url(ext_id: &str, rel_path: &str) -> Option<String> {
@@ -231,93 +274,20 @@ pub fn extract_extension_archive(archive_path: &Path, dest_root: &Path) -> Resul
         .create_new(true)
         .open(&temp_zip_path)
         .and_then(|mut f| std::io::Write::write_all(&mut f, zip_bytes));
+    drop(bytes);
     if let Err(e) = write_res {
         let _ = std::fs::remove_file(&temp_zip_path);
         let _ = std::fs::remove_dir_all(&dest_dir);
         return Err(format!("Failed to stage extension archive payload: {e}"));
     }
 
-    // shortcut: uses Windows built-in bsdtar (tar.exe) for ZIP extraction, replace with zip crate if non-Windows or pre-Win10-1803 support is ever needed
-    let mut list_cmd = Command::new(system_tar_executable());
-    list_cmd.arg("-tf").arg(&temp_zip_path);
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        list_cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-    let list_output = list_cmd.output();
-    let list_valid = match list_output {
-        Ok(out) if out.status.success() => {
-            let stdout = String::from_utf8_lossy(&out.stdout);
-            let mut count = 0usize;
-            stdout
-                .lines()
-                .map(str::trim)
-                .filter(|l| !l.is_empty())
-                .all(|l| {
-                    count += 1;
-                    count <= MAX_EXTENSION_ENTRY_COUNT && validate_archive_entry_path(l)
-                })
-        }
-        _ => false,
-    };
-    if !list_valid {
-        let _ = std::fs::remove_file(&temp_zip_path);
-        let _ = std::fs::remove_dir_all(&dest_dir);
-        return Err("Archive contains unsafe or excessive path entries".to_string());
-    }
-
-    let mut verbose_cmd = Command::new(system_tar_executable());
-    verbose_cmd.arg("-tvf").arg(&temp_zip_path);
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        verbose_cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-    let verbose_output = verbose_cmd.output();
-    let verbose_valid = match verbose_output {
-        Ok(out) if out.status.success() => {
-            validate_verbose_tar_listing(&String::from_utf8_lossy(&out.stdout))
-        }
-        _ => false,
-    };
-    if !verbose_valid {
-        let _ = std::fs::remove_file(&temp_zip_path);
-        let _ = std::fs::remove_dir_all(&dest_dir);
-        return Err("Archive contains symlink/link entry or exceeds size limit".to_string());
-    }
-
-    let mut cmd = Command::new(system_tar_executable());
-    cmd.arg("-xf").arg(&temp_zip_path).arg("-C").arg(&dest_dir);
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-    let output = cmd.output();
+    // Stream archive through Windows built-in bsdtar (`@archive.zip` -> PAX TAR on stdout) so Rust
+    // enforces entry-type, path-safety, entry-count, and true decompressed byte caps before writing to disk.
+    let extract_res = stream_extract_zip_via_tar(&temp_zip_path, &dest_dir);
     let _ = std::fs::remove_file(&temp_zip_path);
-
-    let output = match output {
-        Ok(out) => out,
-        Err(e) => {
-            let _ = std::fs::remove_dir_all(&dest_dir);
-            return Err(format!("Failed to launch tar.exe to extract archive: {e}"));
-        }
-    };
-    if !output.status.success() {
+    if let Err(e) = extract_res {
         let _ = std::fs::remove_dir_all(&dest_dir);
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        return Err(if stderr.is_empty() {
-            format!(
-                "Archive extraction failed (exit {})",
-                output.status.code().unwrap_or(-1)
-            )
-        } else {
-            format!("Archive extraction failed: {stderr}")
-        });
+        return Err(e);
     }
 
     match resolve_unpacked_extension_dir(&dest_dir) {
@@ -350,6 +320,323 @@ pub fn extract_extension_archive(archive_path: &Path, dest_root: &Path) -> Resul
             Err(e)
         }
     }
+}
+
+fn parse_tar_cstr(field: &[u8]) -> String {
+    let end = field.iter().position(|&b| b == 0).unwrap_or(field.len());
+    String::from_utf8_lossy(&field[..end]).into_owned()
+}
+
+fn parse_tar_size(field: &[u8]) -> Result<u64, String> {
+    if field.first().is_some_and(|&b| (b & 0x80) != 0) {
+        let mut val: u64 = u64::from(field[0] & 0x7f);
+        for &b in &field[1..] {
+            val = val
+                .checked_mul(256)
+                .ok_or_else(|| "TAR entry size overflow".to_string())?
+                | u64::from(b);
+        }
+        return Ok(val);
+    }
+    let s = parse_tar_cstr(field);
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        return Ok(0);
+    }
+    u64::from_str_radix(trimmed, 8).map_err(|_| "Invalid TAR entry size".to_string())
+}
+
+fn parse_pax_records(data: &[u8]) -> (Option<String>, Option<u64>) {
+    let mut path_override = None;
+    let mut size_override = None;
+    let mut pos = 0usize;
+    while pos < data.len() {
+        let Some(sp_rel) = data[pos..].iter().position(|&b| b == b' ') else {
+            break;
+        };
+        let Ok(rec_len) = std::str::from_utf8(&data[pos..pos + sp_rel])
+            .ok()
+            .and_then(|s| s.parse::<usize>().ok())
+            .ok_or(())
+        else {
+            break;
+        };
+        if rec_len <= sp_rel + 1 || pos.saturating_add(rec_len) > data.len() {
+            break;
+        }
+        let body = &data[pos + sp_rel + 1..pos + rec_len];
+        let body = body.strip_suffix(b"\n").unwrap_or(body);
+        if let Some(eq) = body.iter().position(|&b| b == b'=') {
+            let key = &body[..eq];
+            let val = &body[eq + 1..];
+            if key == b"path" {
+                path_override = Some(String::from_utf8_lossy(val).into_owned());
+            } else if key == b"size" {
+                if let Ok(sz) = std::str::from_utf8(val).ok().and_then(|s| s.parse::<u64>().ok()).ok_or(()) {
+                    size_override = Some(sz);
+                }
+            }
+        }
+        pos += rec_len;
+    }
+    (path_override, size_override)
+}
+
+fn read_exact_or_eof(r: &mut impl std::io::Read, buf: &mut [u8]) -> std::io::Result<bool> {
+    let mut filled = 0;
+    while filled < buf.len() {
+        match r.read(&mut buf[filled..])? {
+            0 if filled == 0 => return Ok(false),
+            0 => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::UnexpectedEof,
+                    "truncated TAR stream",
+                ));
+            }
+            n => filled += n,
+        }
+    }
+    Ok(true)
+}
+
+fn skip_exact(r: &mut impl std::io::Read, mut count: u64) -> std::io::Result<()> {
+    let mut scratch = [0u8; 4096];
+    while count > 0 {
+        let want = (count as usize).min(scratch.len());
+        let n = r.read(&mut scratch[..want])?;
+        if n == 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "truncated TAR padding",
+            ));
+        }
+        count -= n as u64;
+    }
+    Ok(())
+}
+
+fn stream_extract_zip_via_tar(temp_zip_path: &Path, dest_dir: &Path) -> Result<(), String> {
+    use std::io::{Read, Write};
+
+    let mut at_arg = std::ffi::OsString::from("@");
+    at_arg.push(temp_zip_path.as_os_str());
+    let mut cmd = Command::new(system_tar_executable());
+    cmd.args(["--format=pax", "-cf", "-"])
+        .arg(at_arg)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Failed to launch tar.exe to extract archive: {e}"))?;
+    let mut stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "Failed to capture tar.exe stdout".to_string())?;
+
+    let mut total_bytes: u64 = 0;
+    let mut entry_count: usize = 0;
+    let mut next_pax_path: Option<String> = None;
+    let mut next_pax_size: Option<u64> = None;
+    let mut hdr = [0u8; 512];
+    let mut copy_buf = [0u8; 32 * 1024];
+    let mut extract_err: Option<String> = None;
+
+    loop {
+        match read_exact_or_eof(&mut stdout, &mut hdr) {
+            Ok(false) => break,
+            Ok(true) => {}
+            Err(e) => {
+                extract_err = Some(format!("Archive stream error: {e}"));
+                break;
+            }
+        }
+        if hdr.iter().all(|&b| b == 0) {
+            // Drain remaining EOF padding so tar.exe does not hit ERROR_BROKEN_PIPE.
+            let _ = std::io::copy(&mut stdout, &mut std::io::sink());
+            break;
+        }
+        let typeflag = hdr[156];
+        let hdr_size = match parse_tar_size(&hdr[124..136]) {
+            Ok(sz) => sz,
+            Err(e) => {
+                extract_err = Some(e);
+                break;
+            }
+        };
+        let pad = (512 - (hdr_size % 512)) % 512;
+
+        if typeflag == b'x' || typeflag == b'g' {
+            if hdr_size > 64 * 1024 {
+                extract_err = Some("Archive metadata header too large".to_string());
+                break;
+            }
+            let mut pax_buf = vec![0u8; hdr_size as usize];
+            if stdout.read_exact(&mut pax_buf).is_err() || skip_exact(&mut stdout, pad).is_err() {
+                extract_err = Some("Truncated PAX header in archive".to_string());
+                break;
+            }
+            if typeflag == b'x' {
+                let (p, s) = parse_pax_records(&pax_buf);
+                if p.is_some() {
+                    next_pax_path = p;
+                }
+                if s.is_some() {
+                    next_pax_size = s;
+                }
+            }
+            continue;
+        }
+        if typeflag == b'L' {
+            if hdr_size > 4096 {
+                extract_err = Some("Archive long filename header too large".to_string());
+                break;
+            }
+            let mut name_buf = vec![0u8; hdr_size as usize];
+            if stdout.read_exact(&mut name_buf).is_err() || skip_exact(&mut stdout, pad).is_err() {
+                extract_err = Some("Truncated long filename in archive".to_string());
+                break;
+            }
+            next_pax_path = Some(parse_tar_cstr(&name_buf));
+            continue;
+        }
+
+        let entry_path = if let Some(p) = next_pax_path.take() {
+            p
+        } else {
+            let name = parse_tar_cstr(&hdr[0..100]);
+            let prefix = parse_tar_cstr(&hdr[345..500]);
+            if prefix.is_empty() {
+                name
+            } else {
+                format!("{prefix}/{name}")
+            }
+        };
+        let entry_size = next_pax_size.take().unwrap_or(hdr_size);
+        let entry_pad = (512 - (entry_size % 512)) % 512;
+
+        entry_count += 1;
+        if entry_count > MAX_EXTENSION_ENTRY_COUNT {
+            extract_err = Some("Archive exceeds entry count limit".to_string());
+            break;
+        }
+        if !validate_archive_entry_path(&entry_path) {
+            extract_err = Some("Archive contains unsafe path entry".to_string());
+            break;
+        }
+
+        let mut target = dest_dir.to_path_buf();
+        for seg in entry_path
+            .trim()
+            .split(['/', '\\'])
+            .filter(|s| !s.is_empty() && *s != ".")
+        {
+            target.push(seg);
+        }
+
+        match typeflag {
+            b'5' => {
+                if entry_size != 0 {
+                    extract_err = Some("Directory entry has non-zero payload".to_string());
+                    break;
+                }
+                if let Err(e) = std::fs::create_dir_all(&target) {
+                    extract_err = Some(format!("Failed creating extracted dir: {e}"));
+                    break;
+                }
+            }
+            b'0' | 0 => {
+                if total_bytes.saturating_add(entry_size) > MAX_EXTENSION_UNCOMPRESSED_BYTES {
+                    extract_err = Some("Archive exceeds uncompressed size limit".to_string());
+                    break;
+                }
+                if let Some(parent) = target.parent() {
+                    if let Err(e) = std::fs::create_dir_all(parent) {
+                        extract_err = Some(format!("Failed creating extracted parent dir: {e}"));
+                        break;
+                    }
+                }
+                let mut out_file = match std::fs::OpenOptions::new()
+                    .write(true)
+                    .create(true)
+                    .truncate(true)
+                    .open(&target)
+                {
+                    Ok(f) => f,
+                    Err(e) => {
+                        extract_err = Some(format!("Failed creating extracted file: {e}"));
+                        break;
+                    }
+                };
+                let mut remaining = entry_size;
+                while remaining > 0 {
+                    let want = (remaining as usize).min(copy_buf.len());
+                    let n = match stdout.read(&mut copy_buf[..want]) {
+                        Ok(0) => {
+                            extract_err = Some("Unexpected EOF in archive entry".to_string());
+                            break;
+                        }
+                        Ok(n) => n,
+                        Err(e) => {
+                            extract_err = Some(format!("Archive read failed: {e}"));
+                            break;
+                        }
+                    };
+                    total_bytes = total_bytes.saturating_add(n as u64);
+                    if total_bytes > MAX_EXTENSION_UNCOMPRESSED_BYTES {
+                        extract_err = Some("Archive exceeds uncompressed size limit".to_string());
+                        break;
+                    }
+                    if let Err(e) = out_file.write_all(&copy_buf[..n]) {
+                        extract_err = Some(format!("Failed writing extracted file: {e}"));
+                        break;
+                    }
+                    remaining -= n as u64;
+                }
+                if extract_err.is_some() {
+                    break;
+                }
+                if skip_exact(&mut stdout, entry_pad).is_err() {
+                    extract_err = Some("Truncated archive padding".to_string());
+                    break;
+                }
+            }
+            _ => {
+                extract_err = Some("Archive contains symlink or unsupported entry type".to_string());
+                break;
+            }
+        }
+    }
+
+    drop(stdout);
+    if let Some(err) = extract_err {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(err);
+    }
+    let output = child
+        .wait_with_output()
+        .map_err(|e| format!("Failed waiting for tar.exe: {e}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(if stderr.is_empty() {
+            format!(
+                "Archive extraction failed (exit {})",
+                output.status.code().unwrap_or(-1)
+            )
+        } else {
+            format!("Archive extraction failed: {stderr}")
+        });
+    }
+    if entry_count == 0 {
+        return Err("Archive is empty or invalid".to_string());
+    }
+    Ok(())
 }
 
 pub fn validate_verbose_tar_listing(stdout: &str) -> bool {
@@ -421,50 +708,26 @@ fn verify_extracted_tree_safe(
     Ok(())
 }
 
-fn is_windows_reserved_name(segment: &str) -> bool {
-    let stem = segment.split('.').next().unwrap_or(segment).trim();
-    matches!(
-        stem.to_ascii_uppercase().as_str(),
-        "CON"
-            | "PRN"
-            | "AUX"
-            | "NUL"
-            | "COM1"
-            | "COM2"
-            | "COM3"
-            | "COM4"
-            | "COM5"
-            | "COM6"
-            | "COM7"
-            | "COM8"
-            | "COM9"
-            | "LPT1"
-            | "LPT2"
-            | "LPT3"
-            | "LPT4"
-            | "LPT5"
-            | "LPT6"
-            | "LPT7"
-            | "LPT8"
-            | "LPT9"
-    )
-}
-
 pub fn validate_archive_entry_path(entry: &str) -> bool {
-    let trimmed = entry.trim();
-    if trimmed.is_empty()
-        || trimmed.starts_with('/')
-        || trimmed.starts_with('\\')
-        || trimmed.contains(':')
-        || trimmed.chars().any(|c| {
+    if entry.is_empty()
+        || entry.starts_with('/')
+        || entry.starts_with('\\')
+        || entry.contains(':')
+        || entry.chars().any(|c| {
             c.is_control() || matches!(c, '<' | '>' | '"' | '|' | '?' | '*')
         })
     {
         return false;
     }
-    !trimmed
-        .split(['/', '\\'])
-        .any(|seg| seg == ".." || (!seg.is_empty() && is_windows_reserved_name(seg)))
+    !entry.split(['/', '\\']).any(|seg| {
+        if seg.is_empty() || seg == "." {
+            return false;
+        }
+        seg == ".."
+            || seg.ends_with([' ', '.'])
+            || seg.trim_end_matches([' ', '.']) == ".."
+            || crate::storage::is_windows_reserved_device_name(seg)
+    })
 }
 
 pub fn is_managed_extension_dir(path: &Path, managed_root: &Path) -> bool {
@@ -638,11 +901,123 @@ mod tests {
         assert!(!validate_archive_entry_path("CON"));
         assert!(!validate_archive_entry_path("sub/nul.txt"));
         assert!(!validate_archive_entry_path("bad|name.js"));
+        assert!(!validate_archive_entry_path(".. /evil.js"));
+        assert!(!validate_archive_entry_path("sub/.. ."));
+        assert!(!validate_archive_entry_path("trailing_dot."));
+        assert!(!validate_archive_entry_path("trailing_space "));
+        assert!(validate_archive_entry_path("./manifest.json"));
         assert_eq!(
             parse_manifest_json(r#"{"action":{"default_popup":"vbscript:msgbox(1)"}}"#)
                 .unwrap()
                 .default_popup,
             None
         );
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn test_real_tar_extract_verify_and_remove_managed_extension_dir() {
+        let base = std::env::temp_dir().join(format!("tpt_ext_tar_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let src_dir = base.join("src_ext");
+        let managed_root = base.join("managed");
+        std::fs::create_dir_all(&src_dir).unwrap();
+        std::fs::create_dir_all(&managed_root).unwrap();
+        std::fs::write(
+            src_dir.join("manifest.json"),
+            r#"{"manifest_version":3,"name":"Tar Test Ext","version":"1.0"}"#,
+        )
+        .unwrap();
+
+        let zip_path = base.join("tar_test.zip");
+        let status = std::process::Command::new(system_tar_executable())
+            .args(["-a", "-cf"])
+            .arg(&zip_path)
+            .arg("-C")
+            .arg(&src_dir)
+            .arg("manifest.json")
+            .status()
+            .expect("invoke system tar.exe");
+        assert!(status.success(), "tar.exe failed to create test zip");
+
+        let extracted = extract_extension_archive(&zip_path, &managed_root)
+            .expect("extract_extension_archive should succeed on clean zip");
+        assert!(extracted.join("manifest.json").is_file());
+        let canon = std::fs::canonicalize(&extracted).unwrap();
+        let mut total_bytes = 0u64;
+        let mut entry_count = 0usize;
+        assert!(verify_extracted_tree_safe(&extracted, &canon, &mut total_bytes, &mut entry_count).is_ok());
+        assert!(entry_count >= 1 && total_bytes > 0);
+
+        remove_managed_extension_dir(&extracted, &managed_root);
+        assert!(!extracted.exists(), "managed extension dir should be removed");
+
+        // Spoofed uncompressed_size ZIP is rejected cleanly with no files left behind
+        let raw_zip = std::fs::read(&zip_path).unwrap();
+        let mut spoofed = raw_zip.clone();
+        // Overwrite a stored/deflated size field in local header (bytes 22..26) with a bogus value
+        if spoofed.len() > 26 {
+            spoofed[22..26].copy_from_slice(&0x0001_0000u32.to_le_bytes());
+        }
+        let bad_zip = base.join("spoofed.zip");
+        std::fs::write(&bad_zip, &spoofed).unwrap();
+        assert!(extract_extension_archive(&bad_zip, &managed_root).is_err());
+        assert_eq!(
+            std::fs::read_dir(&managed_root).unwrap().count(),
+            0,
+            "failed extraction must leave zero files in managed_root"
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_parse_manifest_side_panel_fallback() {
+        let raw = r#"{
+            "manifest_version": 3,
+            "name": "Side Panel Ext",
+            "version": "1.2.3",
+            "side_panel": { "default_path": "panel/index.html" }
+        }"#;
+        let meta = parse_manifest_json(raw).unwrap();
+        assert_eq!(meta.default_popup.as_deref(), Some("panel/index.html"));
+    }
+
+    #[test]
+    fn test_find_profile_extension_manifest_meta() {
+        let base = std::env::temp_dir().join(format!("tpt_ext_meta_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let id = "abcdefghijklmnopabcdefghijklmnop";
+        let v1 = base
+            .join("EBWebView")
+            .join("Default")
+            .join("Extensions")
+            .join(id)
+            .join("1.0.0");
+        let v2 = base
+            .join("EBWebView")
+            .join("Default")
+            .join("Extensions")
+            .join(id)
+            .join("2.0.0");
+        std::fs::create_dir_all(&v1).unwrap();
+        std::fs::create_dir_all(&v2).unwrap();
+        std::fs::write(
+            v1.join("manifest.json"),
+            r#"{"name":"Old","version":"1.0.0","action":{"default_popup":"old.html"}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            v2.join("manifest.json"),
+            r#"{"name":"New","version":"2.0.0","action":{"default_popup":"new.html"}}"#,
+        )
+        .unwrap();
+
+        let meta = find_profile_extension_manifest_meta(&base, id).unwrap();
+        assert_eq!(meta.version.as_deref(), Some("2.0.0"));
+        assert_eq!(meta.default_popup.as_deref(), Some("new.html"));
+        assert!(find_profile_extension_manifest_meta(&base, "../bad").is_none());
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

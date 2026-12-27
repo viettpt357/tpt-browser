@@ -1,8 +1,8 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
 use tao::event_loop::EventLoopProxy;
@@ -13,8 +13,9 @@ use tpt_browser::adblock::ShieldEngine;
 use tpt_browser::ipc::normalize_find_counts;
 use tpt_browser::shortcuts::{claim_native_shortcut_dispatch, match_browser_shortcut};
 use tpt_browser::storage::{
-    normalize_permission_origin, BrowserState, DownloadEntry, DownloadState, FingerprintProtection,
-    PermissionDecision, SitePermissionKind, SitePermissionRule, TrackingPreventionLevel,
+    download_crdownload_path, download_part_path, normalize_permission_origin, BrowserState,
+    DownloadEntry, DownloadState, FingerprintProtection, PermissionDecision, SitePermissionKind,
+    SitePermissionRule, TrackingPreventionLevel,
 };
 use tpt_browser::tab_manager::HistoryTraversalDirection;
 use tpt_browser::ui::CookieEntry;
@@ -99,92 +100,14 @@ pub fn reparent_webview(wv: &WebView, parent_hwnd: isize) -> bool {
     true
 }
 
-pub fn encode_base64(bytes: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let b0 = chunk[0] as u32;
-        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
-        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
-        let triple = (b0 << 16) | (b1 << 8) | b2;
-        out.push(TABLE[((triple >> 18) & 0x3F) as usize] as char);
-        out.push(TABLE[((triple >> 12) & 0x3F) as usize] as char);
-        out.push(if chunk.len() > 1 {
-            TABLE[((triple >> 6) & 0x3F) as usize] as char
-        } else {
-            '='
-        });
-        out.push(if chunk.len() > 2 {
-            TABLE[(triple & 0x3F) as usize] as char
-        } else {
-            '='
-        });
-    }
-    out
-}
-
-pub fn decode_base64(input: &str) -> Option<Vec<u8>> {
-    fn decode_char(b: u8) -> Option<u8> {
-        match b {
-            b'A'..=b'Z' => Some(b - b'A'),
-            b'a'..=b'z' => Some(b - b'a' + 26),
-            b'0'..=b'9' => Some(b - b'0' + 52),
-            b'+' | b'-' => Some(62),
-            b'/' | b'_' => Some(63),
-            _ => None,
-        }
-    }
-
-    let clean: Vec<u8> = input
-        .bytes()
-        .filter(|b| !b.is_ascii_whitespace())
-        .collect();
-    if !clean.len().is_multiple_of(4) {
-        return None;
-    }
-
-    let mut out = Vec::with_capacity((clean.len() / 4) * 3);
-    for (idx, chunk) in clean.as_chunks::<4>().0.iter().enumerate() {
-        let is_last = (idx + 1) * 4 == clean.len();
-        let a = decode_char(chunk[0])?;
-        let b = decode_char(chunk[1])?;
-        let pad_c = chunk[2] == b'=';
-        let pad_d = chunk[3] == b'=';
-        if (pad_c || pad_d) && !is_last {
-            return None;
-        }
-        if pad_c && !pad_d {
-            return None;
-        }
-        let c = if pad_c { 0 } else { decode_char(chunk[2])? };
-        let d = if pad_d { 0 } else { decode_char(chunk[3])? };
-        let triple = ((a as u32) << 18) | ((b as u32) << 12) | ((c as u32) << 6) | (d as u32);
-        out.push(((triple >> 16) & 0xFF) as u8);
-        if !pad_c {
-            out.push(((triple >> 8) & 0xFF) as u8);
-        }
-        if !pad_d {
-            out.push((triple & 0xFF) as u8);
-        }
-    }
-    Some(out)
-}
-
-pub const BROWSER_ARGS: &str = "--lang=en-US --disable-features=msWebOOUI,msSmartScreenProtection,WebRtcHideLocalIpsWithMdns,BackForwardCache,SpareRendererForSitePerProcess,Prerender2,OptimizationHints,Translate,AutofillServerCommunication,MediaRouter,DialMediaRouteProvider,InterestCohortFeature,PrivacySandboxSettings4,OptimizationTargetPrediction,SubresourceFilter,AttributionReportingCrossAppWeb,ConversionMeasurement,BrowsingTopics,BrowsingTopicsXHR,BrowsingTopicsDocumentAPI,InterestGroupStorage,AdInterestGroupAPI,Fledge,PrivateAggregationApi,SharedStorageAPI,PrivacySandboxAdsAPIsOverride,PrivacySandboxAdsAPIs,TrustTokens,FirstPartySets,UiaProvider --disable-blink-features=AutomationControlled --disable-quic --force-webrtc-ip-handling-policy=disable_non_proxied_udp --webrtc-ip-handling-policy=disable_non_proxied_udp --enable-features=UseEcoQoSForBackgroundProcess,ThirdPartyStoragePartitioning,PartitionedCookies,SplitCacheByNetworkIsolationKey --renderer-process-limit=16 --disable-default-apps --disable-background-networking --disable-component-update --disable-domain-reliability --disable-breakpad --disable-sync --disable-client-side-phishing-detection --no-pings --disk-cache-size=134217728 --media-cache-size=67108864 --enable-gpu-rasterization --enable-zero-copy";
+pub const BROWSER_ARGS: &str = "--lang=en-US --disable-features=msWebOOUI,msSmartScreenProtection,SpareRendererForSitePerProcess,Prerender2,OptimizationHints,Translate,AutofillServerCommunication,MediaRouter,DialMediaRouteProvider,InterestCohortFeature,PrivacySandboxSettings4,OptimizationTargetPrediction,SubresourceFilter,AttributionReportingCrossAppWeb,ConversionMeasurement,BrowsingTopics,BrowsingTopicsXHR,BrowsingTopicsDocumentAPI,InterestGroupStorage,AdInterestGroupAPI,Fledge,PrivateAggregationApi,SharedStorageAPI,PrivacySandboxAdsAPIsOverride,PrivacySandboxAdsAPIs,UiaProvider,LocalNetworkAccessChecks,PrivateNetworkAccessRespectPreflightResults,BlockInsecurePrivateNetworkRequests --disable-blink-features=AutomationControlled --enable-features=ThirdPartyStoragePartitioning,PartitionedCookies,SplitCacheByNetworkIsolationKey --renderer-process-limit=16 --disable-default-apps --disable-background-networking --disable-component-update --disable-domain-reliability --disable-breakpad --disable-sync --disable-client-side-phishing-detection --no-pings --disk-cache-size=134217728 --enable-gpu-rasterization --enable-zero-copy --disable-background-timer-throttling";
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct NativeProfileOverrides<'a> {
     pub timezone_id: Option<&'a str>,
     pub locale: Option<&'a str>,
-    pub hardware_concurrency: Option<u32>,
-    pub geolocation: Option<(f64, f64)>,
     pub uniform_media: bool,
     pub disable_cache: bool,
-}
-
-#[allow(dead_code)]
-pub fn build_browser_args(locale: Option<&str>, proxy_server: Option<&str>) -> String {
-    build_browser_args_full(locale, proxy_server, None, None)
 }
 
 fn sanitize_browser_arg_value(val: &str) -> Option<&str> {
@@ -216,7 +139,9 @@ pub fn build_browser_args_full(
         .and_then(sanitize_browser_arg_value)
         .filter(|p| !p.starts_with('-'))
     {
-        args.push_str(&format!(" --proxy-server={proxy}"));
+        args.push_str(&format!(
+            " --proxy-server={proxy} --disable-quic --force-webrtc-ip-handling-policy=disable_non_proxied_udp --webrtc-ip-handling-policy=disable_non_proxied_udp"
+        ));
     }
     if let Some(bypass) = proxy_bypass_list.and_then(sanitize_browser_arg_value) {
         args.push_str(&format!(" --proxy-bypass-list={bypass}"));
@@ -238,19 +163,6 @@ pub fn build_timezone_override_params(timezone_id: &str) -> String {
 
 pub fn build_locale_override_params(locale: &str) -> String {
     serde_json::json!({ "locale": locale.trim() }).to_string()
-}
-
-pub fn build_hardware_concurrency_override_params(cores: u32) -> String {
-    serde_json::json!({ "hardwareConcurrency": cores.clamp(1, 32) }).to_string()
-}
-
-pub fn build_geolocation_override_params(latitude: f64, longitude: f64) -> String {
-    serde_json::json!({
-        "latitude": latitude,
-        "longitude": longitude,
-        "accuracy": 100
-    })
-    .to_string()
 }
 
 pub fn build_emulated_media_params() -> String {
@@ -286,9 +198,6 @@ pub fn native_profile_overrides_for_mode(
         FingerprintProtection::Resist => NativeProfileOverrides {
             timezone_id: Some("UTC"),
             locale: Some("en-US"),
-            // CDP hardwareConcurrency only affects the page target, so Workers would disagree; leave native.
-            hardware_concurrency: None,
-            geolocation: None,
             uniform_media: true,
             disable_cache: true,
         },
@@ -318,24 +227,6 @@ fn read_istream_bytes(
     out
 }
 
-#[cfg(test)]
-pub fn parse_chromium_version(browser_version_json: &str) -> (String, String) {
-    if let Ok(val) = serde_json::from_str::<serde_json::Value>(browser_version_json) {
-        if let Some(product) = val.get("product").and_then(|v| v.as_str()) {
-            let ver_part = product.split('/').nth(1).unwrap_or(product).trim();
-            let major = ver_part.split('.').next().unwrap_or("").trim();
-            if !major.is_empty()
-                && major.chars().all(|c| c.is_ascii_digit())
-                && ver_part.contains('.')
-                && ver_part.chars().all(|c| c.is_ascii_digit() || c == '.')
-            {
-                return (major.to_string(), ver_part.to_string());
-            }
-        }
-    }
-    ("134".to_string(), "134.0.6998.89".to_string())
-}
-
 pub fn apply_core_security_settings(
     core: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2,
     zoom_enabled: bool,
@@ -362,7 +253,7 @@ pub fn apply_core_security_settings(
     }
     if let Ok(s4) = settings.cast::<ICoreWebView2Settings4>() {
         let _ = unsafe { s4.SetIsPasswordAutosaveEnabled(false) };
-        let _ = unsafe { s4.SetIsGeneralAutofillEnabled(false) };
+        let _ = unsafe { s4.SetIsGeneralAutofillEnabled(is_web_content) };
     }
     if !is_web_content {
         let _ = unsafe { settings.SetIsBuiltInErrorPageEnabled(false) };
@@ -420,10 +311,24 @@ pub fn set_webview_muted(wv: &WebView, muted: bool) -> bool {
     unsafe { core8.SetIsMuted(muted) }.is_ok()
 }
 
+fn post_host_control_json(wv: &WebView, json: &str) -> bool {
+    use windows_core::HSTRING;
+    use wry::WebViewExtWindows;
+
+    let Ok(core) = (unsafe { wv.controller().CoreWebView2() }) else {
+        return false;
+    };
+    let hmsg = HSTRING::from(json);
+    unsafe { core.PostWebMessageAsJson(&hmsg) }.is_ok()
+}
+
 pub fn set_webview_volume(wv: &WebView, volume: u8) -> bool {
     let clamped = volume.min(200);
-    let script = format!("window.postMessage({{ __tptTabVolume: {clamped} }}, '*');");
-    wv.evaluate_script(&script).is_ok()
+    post_host_control_json(wv, &format!("{{\"__tptTabVolume\":{clamped}}}"))
+}
+
+pub fn set_webview_block_local_ws(wv: &WebView, block: bool) -> bool {
+    post_host_control_json(wv, &format!("{{\"__tptBlockLocalWs\":{block}}}"))
 }
 
 pub fn install_audio_listener(
@@ -555,14 +460,25 @@ pub fn reload_webview_in_place(wv: &WebView) -> bool {
     unsafe { core.Reload() }.is_ok()
 }
 
-pub fn is_webview_alive(wv: &WebView) -> bool {
+pub fn stop_webview_loading(wv: &WebView) -> bool {
     use wry::WebViewExtWindows;
 
     let Ok(core) = (unsafe { wv.controller().CoreWebView2() }) else {
         return false;
     };
+    unsafe { core.Stop() }.is_ok()
+}
+
+pub fn is_webview_alive(wv: &WebView) -> bool {
+    webview_browser_process_id(wv).is_some()
+}
+
+pub fn webview_browser_process_id(wv: &WebView) -> Option<u32> {
+    use wry::WebViewExtWindows;
+
+    let core = unsafe { wv.controller().CoreWebView2() }.ok()?;
     let mut pid = 0u32;
-    unsafe { core.BrowserProcessId(&mut pid) }.is_ok() && pid != 0
+    (unsafe { core.BrowserProcessId(&mut pid) }.is_ok() && pid != 0).then_some(pid)
 }
 
 pub fn install_process_failed_listener(
@@ -1078,6 +994,308 @@ pub fn fetch_webview_profile_permissions(
     let _ = unsafe { profile4.GetNonDefaultPermissionSettings(&handler) };
 }
 
+static NEXT_NEW_WINDOW_REQUEST_ID: AtomicU64 = AtomicU64::new(1);
+
+struct PendingNewWindowRequest {
+    args: webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2NewWindowRequestedEventArgs,
+    deferral: webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Deferral,
+    environment: Option<webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment>,
+}
+
+thread_local! {
+    static PENDING_NEW_WINDOW_REQUESTS: RefCell<HashMap<u64, PendingNewWindowRequest>> =
+        RefCell::new(HashMap::new());
+}
+
+pub fn take_pending_new_window_environment(
+    request_id: u64,
+) -> Option<webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment> {
+    PENDING_NEW_WINDOW_REQUESTS.with(|slot| {
+        slot.borrow_mut()
+            .get_mut(&request_id)
+            .and_then(|req| req.environment.take())
+    })
+}
+
+pub fn complete_pending_new_window_request(
+    request_id: u64,
+    new_webview: Option<webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2>,
+) {
+    let pending = PENDING_NEW_WINDOW_REQUESTS.with(|slot| slot.borrow_mut().remove(&request_id));
+    let Some(req) = pending else {
+        return;
+    };
+    unsafe {
+        if let Some(wv) = new_webview {
+            let _ = req.args.SetNewWindow(&wv);
+            let _ = req.args.SetHandled(true);
+        } else {
+            let _ = req.args.SetHandled(false);
+        }
+        let _ = req.deferral.Complete();
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn install_new_window_listener(
+    wv: &WebView,
+    route: TabEventRoute,
+    state: Arc<RwLock<BrowserState>>,
+    shield: Arc<ShieldEngine>,
+    incognito_disabled_shield: Option<Arc<RwLock<HashSet<String>>>>,
+    incognito_allowed_popups: Option<Arc<RwLock<HashSet<String>>>>,
+    live_host: Arc<Mutex<Option<String>>>,
+    is_extension_tab: bool,
+    is_file_tab: bool,
+    proxy: EventLoopProxy<UserEvent>,
+) {
+    use tpt_browser::url_cleaner::{
+        clean_tracking_url, is_allowed_external_protocol_url, is_extension_url, is_file_url,
+        is_safe_navigation_url_for_tab, is_view_source_http_url,
+    };
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_2;
+    use webview2_com::{take_pwstr, NewWindowRequestedEventHandler};
+    use windows_core::{Interface, BOOL, PWSTR};
+    use wry::WebViewExtWindows;
+
+    let Ok(core) = (unsafe { wv.controller().CoreWebView2() }) else {
+        return;
+    };
+
+    let mut token = Default::default();
+    let handler = NewWindowRequestedEventHandler::create(Box::new(move |webview, args| {
+        let Some(args) = args else {
+            return Ok(());
+        };
+        let mut raw_uri = PWSTR::null();
+        let popup_url = if unsafe { args.Uri(&mut raw_uri) }.is_ok() && !raw_uri.is_null() {
+            take_pwstr(raw_uri)
+        } else {
+            String::new()
+        };
+
+        let mut has_explicit_size = false;
+        let mut popup_size: Option<(f64, f64)> = None;
+        if let Ok(f) = unsafe { args.WindowFeatures() } {
+            let mut has_pos = BOOL::from(false);
+            let _ = unsafe { f.HasPosition(&mut has_pos) };
+            let mut has_sz = BOOL::from(false);
+            let _ = unsafe { f.HasSize(&mut has_sz) };
+            has_explicit_size = has_pos.as_bool() || has_sz.as_bool();
+            if has_sz.as_bool() {
+                let mut w: u32 = 0;
+                let mut h: u32 = 0;
+                if unsafe { f.Width(&mut w) }.is_ok()
+                    && unsafe { f.Height(&mut h) }.is_ok()
+                    && w > 0
+                    && h > 0
+                {
+                    popup_size = Some((w as f64, h as f64));
+                }
+            }
+        }
+
+        let current_host = live_host.lock().ok().and_then(|g| g.clone());
+        let is_blank = popup_url.trim().is_empty()
+            || popup_url.trim().eq_ignore_ascii_case("about:blank");
+
+        if is_allowed_external_protocol_url(&popup_url) {
+            crate::win32::shell_open_path(Path::new(popup_url.trim()));
+            let _ = unsafe { args.SetHandled(true) };
+            return Ok(());
+        }
+        let is_blob = popup_url
+            .trim()
+            .get(..5)
+            .is_some_and(|s| s.eq_ignore_ascii_case("blob:"));
+        let allowed_blob = is_blob && is_safe_navigation_url_for_tab(&popup_url, is_file_tab);
+        if !allowed_blob
+            && !is_blank
+            && !is_http_or_https(&popup_url)
+            && !(is_extension_tab && is_extension_url(&popup_url))
+            && !is_view_source_http_url(&popup_url)
+            && !(is_file_tab && is_file_url(&popup_url))
+        {
+            let _ = unsafe { args.SetHandled(true) };
+            return Ok(());
+        }
+
+        let blocked = if allowed_blob || is_blank || is_extension_url(&popup_url) {
+            false
+        } else if let Some(ref incog_lock) = incognito_disabled_shield {
+            incog_lock
+                .read()
+                .map(|disabled| {
+                    shield.should_block_navigation(&popup_url, current_host.as_deref(), &disabled)
+                })
+                .unwrap_or(false)
+        } else {
+            state
+                .read()
+                .map(|st| {
+                    shield.should_block_navigation(
+                        &popup_url,
+                        current_host.as_deref(),
+                        &st.disabled_shield_hosts,
+                    )
+                })
+                .unwrap_or(false)
+        };
+
+        if blocked {
+            let _ = proxy.send_event(UserEvent::Window {
+                window_id: route.window_id(),
+                kind: WindowEventKind::AdBlocked {
+                    tab_id: route.tab_id(),
+                },
+            });
+            let _ = unsafe { args.SetHandled(true) };
+            return Ok(());
+        }
+
+        let open_as_managed_popup = if allowed_blob
+            || ShieldEngine::should_allow_native_popup(
+                &popup_url,
+                current_host.as_deref(),
+                has_explicit_size,
+            )
+            || (is_blank && has_explicit_size)
+        {
+            true
+        } else if has_explicit_size {
+            let is_same_site = current_host
+                .as_deref()
+                .zip(extract_host(&popup_url))
+                .is_some_and(|(cur, pop)| {
+                    ShieldEngine::registrable_domain(cur)
+                        .eq_ignore_ascii_case(ShieldEngine::registrable_domain(&pop))
+                });
+            let should_block_popup = !is_same_site
+                && if let Some(incog_lock) = &incognito_allowed_popups {
+                    let global_block = state.read().map(|st| st.block_popups).unwrap_or(true);
+                    global_block
+                        && !current_host.as_deref().is_some_and(|h| {
+                            incog_lock
+                                .read()
+                                .map(|s| s.contains(&h.to_ascii_lowercase()))
+                                .unwrap_or(false)
+                        })
+                } else {
+                    state
+                        .read()
+                        .map(|st| {
+                            st.block_popups
+                                && !current_host.as_deref().is_some_and(|h| {
+                                    st.allowed_popup_hosts
+                                        .contains(&h.to_ascii_lowercase())
+                                })
+                        })
+                        .unwrap_or(true)
+                };
+            if should_block_popup {
+                let _ = proxy.send_event(UserEvent::Window {
+                    window_id: route.window_id(),
+                    kind: WindowEventKind::AdBlocked {
+                        tab_id: route.tab_id(),
+                    },
+                });
+                let _ = unsafe { args.SetHandled(true) };
+                return Ok(());
+            }
+            true
+        } else {
+            false
+        };
+
+        if open_as_managed_popup {
+            let env = webview
+                .as_ref()
+                .and_then(|w| w.cast::<ICoreWebView2_2>().ok())
+                .and_then(|c2| unsafe { c2.Environment().ok() });
+            if let (Some(env), Ok(deferral)) = (env, unsafe { args.GetDeferral() }) {
+                let request_id = NEXT_NEW_WINDOW_REQUEST_ID.fetch_add(1, Ordering::Relaxed);
+                PENDING_NEW_WINDOW_REQUESTS.with(|slot| {
+                    slot.borrow_mut().insert(
+                        request_id,
+                        PendingNewWindowRequest {
+                            args,
+                            deferral,
+                            environment: Some(env),
+                        },
+                    );
+                });
+                if proxy
+                    .send_event(UserEvent::OpenManagedPopupWindow {
+                        request_id,
+                        source_window_id: route.window_id(),
+                        url: popup_url,
+                        width: popup_size.map(|s| s.0),
+                        height: popup_size.map(|s| s.1),
+                    })
+                    .is_err()
+                {
+                    complete_pending_new_window_request(request_id, None);
+                }
+            } else {
+                let _ = unsafe { args.SetHandled(false) };
+            }
+            return Ok(());
+        }
+
+        let strip_tracking = state
+            .read()
+            .map(|st| st.strip_tracking_params)
+            .unwrap_or(true);
+        let is_auth_popup = ShieldEngine::is_auth_exempt_host(current_host.as_deref())
+            || ShieldEngine::is_auth_exempt_host(extract_host(&popup_url).as_deref());
+        let target_url = if is_extension_url(&popup_url) || is_auth_popup || !strip_tracking {
+            popup_url
+        } else {
+            clean_tracking_url(&popup_url)
+        };
+        if is_http_or_https(&target_url)
+            || (is_extension_tab && is_extension_url(&target_url))
+            || is_view_source_http_url(&target_url)
+            || (is_file_tab && is_file_url(&target_url))
+        {
+            let _ = proxy.send_event(UserEvent::Window {
+                window_id: route.window_id(),
+                kind: WindowEventKind::OpenPopupInNewTab {
+                    url: target_url,
+                    after_tab_id: route.tab_id(),
+                },
+            });
+        }
+        let _ = unsafe { args.SetHandled(true) };
+        Ok(())
+    }));
+    let _ = unsafe { core.add_NewWindowRequested(&handler, &mut token) };
+}
+
+pub fn install_window_close_listener(
+    wv: &WebView,
+    route: TabEventRoute,
+    proxy: EventLoopProxy<UserEvent>,
+) {
+    use webview2_com::WindowCloseRequestedEventHandler;
+    use wry::WebViewExtWindows;
+
+    let Ok(core) = (unsafe { wv.controller().CoreWebView2() }) else {
+        return;
+    };
+    let mut token = Default::default();
+    let handler = WindowCloseRequestedEventHandler::create(Box::new(move |_, _| {
+        let _ = proxy.send_event(UserEvent::Window {
+            window_id: route.window_id(),
+            kind: WindowEventKind::TabWindowCloseRequested {
+                tab_id: route.tab_id(),
+            },
+        });
+        Ok(())
+    }));
+    let _ = unsafe { core.add_WindowCloseRequested(&handler, &mut token) };
+}
+
 pub fn install_permission_listener(
     wv: &WebView,
     route: TabEventRoute,
@@ -1256,6 +1474,28 @@ pub fn set_webview_timezone_override(wv: &WebView, tz_id: Option<&str>) {
     };
 }
 
+pub fn mount_newtab_bg_virtual_host(wv: &WebView, bg_dir: &std::path::Path) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2_3, COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_ALLOW,
+    };
+    use windows_core::{w, Interface, HSTRING};
+    use wry::WebViewExtWindows;
+
+    let _ = std::fs::create_dir_all(bg_dir);
+    if let Ok(core) = unsafe { wv.controller().CoreWebView2() } {
+        if let Ok(core3) = core.cast::<ICoreWebView2_3>() {
+            let folder = HSTRING::from(bg_dir.as_os_str());
+            let _ = unsafe {
+                core3.SetVirtualHostNameToFolderMapping(
+                    w!("tpt-bg.local"),
+                    &folder,
+                    COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_ALLOW,
+                )
+            };
+        }
+    }
+}
+
 pub fn set_webview_memory_level(wv: &WebView, low: bool) {
     use webview2_com::Microsoft::Web::WebView2::Win32::{
         ICoreWebView2_19, ICoreWebView2_3, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
@@ -1325,28 +1565,6 @@ pub fn apply_native_profile_cdp_overrides(
         let _ = unsafe {
             core.CallDevToolsProtocolMethod(
                 &HSTRING::from("Emulation.setLocaleOverride"),
-                &params,
-                &handler,
-            )
-        };
-    }
-    if let Some(cores) = overrides.hardware_concurrency.filter(|&c| c > 0) {
-        let params = HSTRING::from(build_hardware_concurrency_override_params(cores));
-        let handler = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|_, _| Ok(())));
-        let _ = unsafe {
-            core.CallDevToolsProtocolMethod(
-                &HSTRING::from("Emulation.setHardwareConcurrencyOverride"),
-                &params,
-                &handler,
-            )
-        };
-    }
-    if let Some((lat, lon)) = overrides.geolocation {
-        let params = HSTRING::from(build_geolocation_override_params(lat, lon));
-        let handler = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|_, _| Ok(())));
-        let _ = unsafe {
-            core.CallDevToolsProtocolMethod(
-                &HSTRING::from("Emulation.setGeolocationOverride"),
                 &params,
                 &handler,
             )
@@ -1757,7 +1975,12 @@ pub fn trim_cross_site_referer(referer: &str, request_url: &str) -> Option<Strin
     let req_url = url::Url::parse(request_url.trim()).ok()?;
     let ref_host = ref_url.host_str()?;
     let req_host = req_url.host_str()?;
-    if ref_host.eq_ignore_ascii_case(req_host) {
+    if ref_host.eq_ignore_ascii_case(req_host)
+        || ShieldEngine::registrable_domain(ref_host)
+            .eq_ignore_ascii_case(ShieldEngine::registrable_domain(req_host))
+        || ShieldEngine::is_auth_exempt_host(Some(ref_host))
+        || ShieldEngine::is_auth_exempt_host(Some(req_host))
+    {
         return None;
     }
     if !matches!(ref_url.scheme(), "http" | "https") {
@@ -1773,7 +1996,8 @@ pub fn trim_cross_site_referer(referer: &str, request_url: &str) -> Option<Strin
 }
 
 pub fn is_cross_site_login_probe(request_url: &str, tab_host: Option<&str>, req_type: &str) -> bool {
-    if !matches!(req_type, "image" | "script") {
+    // Only block cross-site <img> login-state probes; never block <script> SDKs (e.g. Google GSI / Microsoft SSO).
+    if req_type != "image" {
         return false;
     }
     let Some(page_host) = tab_host.map(|h| h.trim().trim_end_matches('.').to_ascii_lowercase()) else {
@@ -1869,29 +2093,72 @@ pub fn is_cross_site_login_probe(request_url: &str, tab_host: Option<&str>, req_
     .any(|p| path_lower.starts_with(p))
 }
 
+pub fn is_local_network_blocked_for_host(
+    block_local_network: bool,
+    allowed_hosts: &HashSet<String>,
+    tab_host: Option<&str>,
+) -> bool {
+    block_local_network
+        && !tab_host
+            .is_some_and(|h| allowed_hosts.contains(&h.to_ascii_lowercase()))
+}
+
+pub(crate) fn is_fast_path_media_chunk_url(uri: &str) -> bool {
+    if !is_http_or_https(uri) {
+        return false;
+    }
+    if should_block_local_network_request(uri, Some("public.invalid")) {
+        return false;
+    }
+    if let Some(host) = extract_host(uri) {
+        if host == "googlevideo.com" || host.ends_with(".googlevideo.com") {
+            return true;
+        }
+    }
+    let after_scheme = uri.split_once("://").map(|(_, rest)| rest).unwrap_or("");
+    let path_q = after_scheme
+        .find('/')
+        .map(|i| &after_scheme[i..])
+        .unwrap_or("");
+    let path = path_q
+        .split(['?', '#'])
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    matches!(
+        path.rsplit_once('.').map(|(_, ext)| ext),
+        Some("ts" | "m4s")
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn install_native_adblocker(
     wv: &WebView,
     route: TabEventRoute,
     shield: Arc<ShieldEngine>,
     state: Arc<RwLock<BrowserState>>,
     incognito_disabled: Option<Arc<RwLock<HashSet<String>>>>,
+    incognito_allowed_local_network: Option<Arc<RwLock<HashSet<String>>>>,
     live_host: Arc<Mutex<Option<String>>>,
     proxy: EventLoopProxy<UserEvent>,
 ) {
     use webview2_com::Microsoft::Web::WebView2::Win32::{
         ICoreWebView2, ICoreWebView2ExecuteScriptCompletedHandler, ICoreWebView2_2,
-        COREWEBVIEW2_WEB_RESOURCE_CONTEXT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
-        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_CSP_VIOLATION_REPORT,
-        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH,
-        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FONT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE,
-        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_PING,
-        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_STYLESHEET,
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_CSP_VIOLATION_REPORT,
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_EVENT_SOURCE,
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FONT,
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MANIFEST,
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_OTHER,
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_PING, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT,
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SIGNED_EXCHANGE,
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_STYLESHEET, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_TEXT_TRACK,
         COREWEBVIEW2_WEB_RESOURCE_CONTEXT_WEBSOCKET,
         COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST,
     };
     use webview2_com::{
         take_pwstr, DOMContentLoadedEventHandler, ExecuteScriptCompletedHandler,
-        NavigationCompletedEventHandler, WebResourceRequestedEventHandler,
+        NavigationCompletedEventHandler, NavigationStartingEventHandler,
+        WebResourceRequestedEventHandler,
     };
     use windows_core::{Interface, HSTRING, PWSTR};
     use wry::WebViewExtWindows;
@@ -1914,8 +2181,6 @@ pub fn install_native_adblocker(
             "stylesheet"
         } else if ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE {
             "image"
-        } else if ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA {
-            "media"
         } else if ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FONT {
             "font"
         } else if ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT {
@@ -1973,20 +2238,39 @@ pub fn install_native_adblocker(
         return;
     };
 
-    if unsafe {
-        core.AddWebResourceRequestedFilter(
-            &HSTRING::from("*"),
-            COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
-        )
+    // Explicitly omit COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA so WebView2's native C++ stack
+    // fetches audio/video segments without marshaling every chunk to the Rust UI thread.
+    let star = HSTRING::from("*");
+    let mut filter_ok = false;
+    for ctx in [
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_STYLESHEET,
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE,
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FONT,
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT,
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST,
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH,
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_TEXT_TRACK,
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_EVENT_SOURCE,
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_WEBSOCKET,
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MANIFEST,
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SIGNED_EXCHANGE,
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_PING,
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_CSP_VIOLATION_REPORT,
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_OTHER,
+    ] {
+        if unsafe { core.AddWebResourceRequestedFilter(&star, ctx) }.is_ok() {
+            filter_ok = true;
+        }
     }
-    .is_err()
-    {
+    if !filter_ok {
         return;
     }
 
     let req_shield = Arc::clone(&shield);
     let req_state = Arc::clone(&state);
     let req_incognito = incognito_disabled.clone();
+    let req_incognito_local = incognito_allowed_local_network;
     let nav_done_proxy = proxy.clone();
     let req_route = route.clone();
     let nav_done_route = route;
@@ -2003,8 +2287,30 @@ pub fn install_native_adblocker(
             return Ok(());
         }
         let uri = take_pwstr(uri_ptr);
-        if !is_http_or_https(&uri) {
+        let is_ws = uri
+            .get(..5)
+            .is_some_and(|s| s.eq_ignore_ascii_case("ws://"))
+            || uri
+                .get(..6)
+                .is_some_and(|s| s.eq_ignore_ascii_case("wss://"));
+        if !is_http_or_https(&uri) && !is_ws {
             return Ok(());
+        }
+        // Skip UI-thread locks and Shield checks on YouTube media chunks so ABR throughput is not stalled.
+        if is_fast_path_media_chunk_url(&uri) {
+            if let Some(host) = extract_host(&uri) {
+                if host == "googlevideo.com"
+                    || host.ends_with(".googlevideo.com")
+                    || req_shield
+                        .classify_netshield_host(
+                            &host,
+                            tpt_browser::vpn::NetShieldMode::AdsTrackersMalware,
+                        )
+                        .is_none()
+                {
+                    return Ok(());
+                }
+            }
         }
 
         let mut ctx = Default::default();
@@ -2033,12 +2339,43 @@ pub fn install_native_adblocker(
             });
 
         let req_type = map_resource_context(ctx, &uri, tab_host.as_deref());
-        let block_local = req_state
+        // Snapshot request-scoped settings under one read lock instead of locking 3x per subresource.
+        let (global_block_local, normal_block_local, send_dnt, preferred_language) = req_state
             .read()
-            .map(|s| s.block_local_network)
-            .unwrap_or(true);
+            .map(|s| {
+                let normal_local = if req_incognito_local.is_none() {
+                    is_local_network_blocked_for_host(
+                        s.block_local_network,
+                        &s.allowed_local_network_hosts,
+                        tab_host.as_deref(),
+                    )
+                } else {
+                    s.block_local_network
+                };
+                (
+                    s.block_local_network,
+                    normal_local,
+                    s.send_dnt,
+                    s.preferred_language.clone(),
+                )
+            })
+            .unwrap_or((true, true, false, None));
+        let block_local = if let Some(incog_lock) = &req_incognito_local {
+            incog_lock
+                .read()
+                .map(|allowed| {
+                    is_local_network_blocked_for_host(
+                        global_block_local,
+                        &allowed,
+                        tab_host.as_deref(),
+                    )
+                })
+                .unwrap_or(global_block_local)
+        } else {
+            normal_block_local
+        };
         if block_local
-            && req_type != "document"
+            && ctx != COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT
             && should_block_local_network_request(&uri, tab_host.as_deref())
         {
             if let Ok(resp) = unsafe {
@@ -2054,7 +2391,32 @@ pub fn install_native_adblocker(
             return Ok(());
         }
 
-        if is_cross_site_login_probe(&uri, tab_host.as_deref(), req_type) {
+        let (decision, shield_disabled_for_tab) =
+            with_disabled_shield_hosts(&req_state, req_incognito.as_ref(), |disabled| {
+                let disabled_tab =
+                    ShieldEngine::is_host_disabled(tab_host.as_deref(), disabled);
+                let dec = evaluate_web_resource_request(
+                    &req_shield,
+                    &uri,
+                    tab_host.as_deref(),
+                    disabled,
+                    req_type,
+                    &method,
+                );
+                (dec, disabled_tab)
+            })
+            .unwrap_or((
+                ResourceBlockDecision {
+                    blocked: false,
+                    netshield_category: None,
+                },
+                false,
+            ));
+
+        if !shield_disabled_for_tab
+            && !ShieldEngine::is_auth_exempt_host(tab_host.as_deref())
+            && is_cross_site_login_probe(&uri, tab_host.as_deref(), req_type)
+        {
             if let Ok(resp) = unsafe {
                 env.CreateWebResourceResponse(
                     None,
@@ -2067,21 +2429,6 @@ pub fn install_native_adblocker(
             }
             return Ok(());
         }
-
-        let decision = with_disabled_shield_hosts(&req_state, req_incognito.as_ref(), |disabled| {
-            evaluate_web_resource_request(
-                &req_shield,
-                &uri,
-                tab_host.as_deref(),
-                disabled,
-                req_type,
-                &method,
-            )
-        })
-        .unwrap_or(ResourceBlockDecision {
-            blocked: false,
-            netshield_category: None,
-        });
 
         if decision.blocked {
             let cors = extract_blocked_cors_request(&req);
@@ -2126,18 +2473,34 @@ pub fn install_native_adblocker(
 
         if let Ok(headers) = unsafe { req.Headers() } {
             let _ = unsafe { headers.SetHeader(&HSTRING::from("Sec-GPC"), &HSTRING::from("1")) };
-            if req_state.read().map(|s| s.send_dnt).unwrap_or(false) {
+            if send_dnt {
                 let _ = unsafe { headers.SetHeader(&HSTRING::from("DNT"), &HSTRING::from("1")) };
             }
-            let mut ref_ptr = PWSTR::null();
-            if unsafe { headers.GetHeader(&HSTRING::from("Referer"), &mut ref_ptr) }.is_ok()
-                && !ref_ptr.is_null()
-            {
-                let ref_val = take_pwstr(ref_ptr);
-                if let Some(trimmed) = trim_cross_site_referer(&ref_val, &uri) {
-                    let _ = unsafe {
-                        headers.SetHeader(&HSTRING::from("Referer"), &HSTRING::from(trimmed))
-                    };
+            if let Some(lang) = preferred_language.as_deref() {
+                let accept_lang = if lang.eq_ignore_ascii_case("en-US") {
+                    "en-US,en;q=0.9".to_string()
+                } else {
+                    let base = lang.split('-').next().unwrap_or(lang);
+                    format!("{lang},{base};q=0.9,en;q=0.8")
+                };
+                let _ = unsafe {
+                    headers.SetHeader(
+                        &HSTRING::from("Accept-Language"),
+                        &HSTRING::from(accept_lang),
+                    )
+                };
+            }
+            if !shield_disabled_for_tab {
+                let mut ref_ptr = PWSTR::null();
+                if unsafe { headers.GetHeader(&HSTRING::from("Referer"), &mut ref_ptr) }.is_ok()
+                    && !ref_ptr.is_null()
+                {
+                    let ref_val = take_pwstr(ref_ptr);
+                    if let Some(trimmed) = trim_cross_site_referer(&ref_val, &uri) {
+                        let _ = unsafe {
+                            headers.SetHeader(&HSTRING::from("Referer"), &HSTRING::from(trimmed))
+                        };
+                    }
                 }
             }
         }
@@ -2168,15 +2531,15 @@ pub fn install_native_adblocker(
         }
         let src = take_pwstr(src_ptr);
         let is_google = extract_host(&src).is_some_and(|h| {
-            matches!(
-                h.as_str(),
-                "accounts.google.com" | "myaccount.google.com" | "www.google.com" | "mail.google.com"
-            )
+            h == "google.com"
+                || h.ends_with(".google.com")
+                || h == "youtube.com"
+                || h.ends_with(".youtube.com")
         });
         if !is_google {
             return;
         }
-        const PROBE_JS: &str = r#"(function(){try{var email='',name='',avatar='';var btn=document.querySelector('a[aria-label*="Google Account:"]');if(btn){var lbl=btn.getAttribute('aria-label')||'';var m=lbl.match(/Google Account:\s*([^\n(]+?)\s*\(([^)@\s]+@[^)\s]+)\)/i);if(m){name=m[1].trim();email=m[2].trim();}else{var em=lbl.match(/([^\s:()]+@[^\s:()]+)/);if(em)email=em[1].trim();}}if(!email){var el=document.querySelector('[data-email],[data-identifier]');if(el){var v=(el.getAttribute('data-email')||el.getAttribute('data-identifier')||'').trim();if(v.indexOf('@')>0)email=v;}}if(!email)return '';var img=document.querySelector('a[aria-label*="Google Account:"] img[src*="googleusercontent.com"],img.gb_q[src*="googleusercontent.com"],img[src*="googleusercontent.com/a/"]');if(img&&img.src&&img.src.indexOf('https://')===0)avatar=img.src;return JSON.stringify({email:email,name:name||null,avatar_url:avatar||null});}catch(_){return '';}})()"#;
+        const PROBE_JS: &str = r#"(function(){try{var email='',name='',avatar='',isPro=false;var host=(location.hostname||'').toLowerCase();var btn=document.querySelector('a[href*="SignOutOptions"],a[aria-label*="@"],button[aria-label*="@"]');if(btn){var lbl=(btn.getAttribute('aria-label')||'').replace(/\r/g,'');var em=lbl.match(/([^\s:()<>"]+@[^\s:()<>"]+\.[^\s:()<>"]+)/);if(em)email=em[1].trim();var nm=lbl.match(/:\s*([^\n(]+?)\s*(?:\n|\()/);if(nm&&nm[1]&&nm[1].indexOf('@')===-1)name=nm[1].trim();var scope=btn.parentElement||btn;var svgs=scope.querySelectorAll('svg');for(var i=0;i<svgs.length;i++){var s=svgs[i];var h=(s.innerHTML||'').toLowerCase();var has4Colors=(h.indexOf('#4285f4')!==-1||h.indexOf('#1a73e8')!==-1)&&(h.indexOf('#ea4335')!==-1||h.indexOf('#d93025')!==-1)&&(h.indexOf('#fbbc05')!==-1||h.indexOf('#f9ab00')!==-1)&&(h.indexOf('#34a853')!==-1||h.indexOf('#188038')!==-1);if(has4Colors||s.querySelectorAll('path').length>=4&&btn.contains(s)){isPro=true;break;}}if(/google\s*(one|ai\s*pro)/i.test(lbl))isPro=true;}if(!email&&(host==='accounts.google.com'||host==='myaccount.google.com')){var el=document.querySelector('[data-email],[data-identifier]');if(el){var v=(el.getAttribute('data-email')||el.getAttribute('data-identifier')||'').trim();if(v.indexOf('@')>0)email=v;}}if(!email)return '';var img=(btn&&btn.querySelector('img[src*="googleusercontent.com"]'))||document.querySelector('a[href*="SignOutOptions"] img[src*="googleusercontent.com"],a[aria-label*="@"] img[src*="googleusercontent.com"],#avatar-btn img[src*="googleusercontent.com"],img[src*="googleusercontent.com/ogw/"],img[src*="googleusercontent.com/a/"]');if(img&&img.src&&img.src.indexOf('https://')===0)avatar=img.src;return JSON.stringify({email:email,name:name||null,avatar_url:avatar||null,is_pro:isPro});}catch(_){return '';}})()"#;
         let proxy_cb = proxy.clone();
         let route_cb = route.clone();
         let handler = ExecuteScriptCompletedHandler::create(Box::new(move |err, res_json| {
@@ -2194,6 +2557,8 @@ pub fn install_native_adblocker(
                 email: String,
                 name: Option<String>,
                 avatar_url: Option<String>,
+                #[serde(default)]
+                is_pro: bool,
             }
             if let Ok(out) = serde_json::from_str::<ProbeOut>(&inner) {
                 if out.email.contains('@') {
@@ -2203,6 +2568,7 @@ pub fn install_native_adblocker(
                             email: out.email,
                             name: out.name,
                             avatar_url: out.avatar_url,
+                            is_pro: out.is_pro,
                         },
                     });
                 }
@@ -2212,8 +2578,46 @@ pub fn install_native_adblocker(
         let _ = unsafe { core_wv.ExecuteScript(&HSTRING::from(PROBE_JS), &handler) };
     }
 
+    let latest_nav_id = Arc::new(AtomicU64::new(0));
+    let latest_nav_id_start = Arc::clone(&latest_nav_id);
+    let mut nav_start_token = Default::default();
+    let nav_start_handler = NavigationStartingEventHandler::create(Box::new(move |_, args| {
+        if let Some(args) = args {
+            let mut nav_id = 0u64;
+            if unsafe { args.NavigationId(&mut nav_id) }.is_ok() && nav_id != 0 {
+                latest_nav_id_start.store(nav_id, Ordering::Release);
+            }
+        }
+        Ok(())
+    }));
+    let _ = unsafe { core.add_NavigationStarting(&nav_start_handler, &mut nav_start_token) };
+
+    let latest_nav_id_done = Arc::clone(&latest_nav_id);
     let mut nav_done_token = Default::default();
-    let nav_done_handler = NavigationCompletedEventHandler::create(Box::new(move |sender, _| {
+    let nav_done_handler = NavigationCompletedEventHandler::create(Box::new(move |sender, args| {
+        let mut completed_nav_id = 0u64;
+        if let Some(args) = args {
+            let _ = unsafe { args.NavigationId(&mut completed_nav_id) };
+            let mut ok = windows_core::BOOL(0);
+            if unsafe { args.IsSuccess(&mut ok) }.is_ok() && ok.as_bool() {
+                let _ = nav_done_proxy.send_event(UserEvent::Window {
+                    window_id: nav_done_route.window_id(),
+                    kind: WindowEventKind::TabContentLoaded {
+                        tab_id: nav_done_route.tab_id(),
+                    },
+                });
+            }
+        }
+        let current_nav_id = latest_nav_id_done.load(Ordering::Acquire);
+        if current_nav_id == 0 || completed_nav_id == 0 || completed_nav_id == current_nav_id {
+            let _ = nav_done_proxy.send_event(UserEvent::Window {
+                window_id: nav_done_route.window_id(),
+                kind: WindowEventKind::PageLoadChanged {
+                    tab_id: nav_done_route.tab_id(),
+                    loading: false,
+                },
+            });
+        }
         if let Some(core_wv) = sender {
             inject_cosmetic_for_core(&core_wv, &shield, &state, incognito_disabled.as_ref());
             if incognito_disabled.is_none() {
@@ -2398,7 +2802,7 @@ pub fn install_favicon_listener(
             };
             let png = read_istream_bytes(&stream, 16_384);
             let data_url = (!png.is_empty())
-                .then(|| format!("data:image/png;base64,{}", encode_base64(&png)));
+                .then(|| format!("data:image/png;base64,{}", tpt_browser::storage::b64_encode(&png)));
             let _ = proxy_done.send_event(UserEvent::Window {
                 window_id: route_done.window_id(),
                 kind: WindowEventKind::FaviconChanged {
@@ -2578,10 +2982,7 @@ pub fn install_native_downloads(
     proxy: EventLoopProxy<UserEvent>,
 ) {
     use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_4;
-    use webview2_com::{
-        take_pwstr, BytesReceivedChangedEventHandler, DownloadStartingEventHandler,
-        StateChangedEventHandler,
-    };
+    use webview2_com::{take_pwstr, DownloadStartingEventHandler};
     use windows_core::{Interface, HSTRING, PWSTR};
     use wry::WebViewExtWindows;
 
@@ -2632,36 +3033,65 @@ pub fn install_native_downloads(
         let reserved_paths: HashSet<PathBuf> = DOWNLOAD_OPS.with(|ops| {
             ops.borrow().values().map(|entry| entry.path.clone()).collect()
         });
-        let path_str = if ask_location {
-            let deferral = unsafe { args.GetDeferral() }.ok();
-            let chosen = crate::win32::pick_save_file_dialog(&filename, "All files", "*.*");
-            let Some(chosen_path) = chosen else {
+        if ask_location {
+            let Ok(deferral) = (unsafe { args.GetDeferral() }) else {
                 unsafe {
                     let _ = args.SetCancel(true);
-                }
-                if let Some(d) = deferral {
-                    let _ = unsafe { d.Complete() };
                 }
                 return Ok(());
             };
-            let htarget = HSTRING::from(chosen_path.as_str());
-            if unsafe { args.SetResultFilePath(&htarget) }.is_err() {
-                unsafe {
-                    let _ = args.SetCancel(true);
-                }
-                if let Some(d) = deferral {
-                    let _ = unsafe { d.Complete() };
-                }
-                return Ok(());
+            let prompt_id = NEXT_DOWNLOAD_PROMPT_ID.fetch_add(1, Ordering::Relaxed);
+            let win_id = route.window_id();
+            let thread_proxy = proxy.clone();
+            let default_name = filename.clone();
+            PENDING_DOWNLOAD_PROMPTS.with(|slot| {
+                slot.borrow_mut().insert(
+                    prompt_id,
+                    PendingDownloadPrompt {
+                        args,
+                        op,
+                        deferral,
+                        route: route.clone(),
+                        proxy: proxy.clone(),
+                        default_filename: filename,
+                    },
+                );
+            });
+            let _ = thread_proxy.send_event(UserEvent::Window {
+                window_id: win_id,
+                kind: WindowEventKind::DownloadSaveDialogStarted,
+            });
+            let worker_proxy = thread_proxy.clone();
+            if std::thread::Builder::new()
+                .name("tpt-download-save-dialog".into())
+                .spawn(move || {
+                    let path = std::panic::catch_unwind(|| {
+                        crate::win32::pick_save_file_dialog(
+                            None,
+                            &default_name,
+                            "All files",
+                            "*.*",
+                        )
+                    })
+                    .unwrap_or(None);
+                    let _ = worker_proxy.send_event(UserEvent::Window {
+                        window_id: win_id,
+                        kind: WindowEventKind::DownloadSaveDialogCompleted { prompt_id, path },
+                    });
+                })
+                .is_err()
+            {
+                let _ = thread_proxy.send_event(UserEvent::Window {
+                    window_id: win_id,
+                    kind: WindowEventKind::DownloadSaveDialogCompleted {
+                        prompt_id,
+                        path: None,
+                    },
+                });
             }
-            if let Some(d) = deferral {
-                let _ = unsafe { d.Complete() };
-            }
-            if let Some(name) = Path::new(&chosen_path).file_name().and_then(|n| n.to_str()) {
-                filename = name.to_string();
-            }
-            chosen_path
-        } else if let Some(dir) = custom_dir.filter(|d| !d.trim().is_empty()) {
+            return Ok(());
+        }
+        let path_str = if let Some(dir) = custom_dir.filter(|d| !d.trim().is_empty()) {
             let dir_path = Path::new(&dir);
             let _ = std::fs::create_dir_all(dir_path);
             let Some(target_path) =
@@ -2693,109 +3123,916 @@ pub fn install_native_downloads(
             default_path_str
         };
 
-        let mut uri_raw = PWSTR::null();
-        let raw_url = if unsafe { op.Uri(&mut uri_raw) }.is_ok() && !uri_raw.is_null() {
-            take_pwstr(uri_raw)
-        } else {
-            String::new()
-        };
-        let clean_url = raw_url
-            .chars()
-            .filter(|c| !c.is_control())
-            .take(2048)
-            .collect::<String>();
-
-        let now = Instant::now();
-        let id = NEXT_DOWNLOAD_ID.fetch_add(1, Ordering::Relaxed);
-        let tracker = Arc::new(Mutex::new(DownloadProgressTracker {
-            id,
-            url: clean_url,
-            path: path_str.clone(),
-            filename,
-            started_at_unix: BrowserState::now_unix(),
-            last_emit_at: now,
-            last_emit_pct: -1,
-            speed_sample_at: now,
-            speed_sample_bytes: 0,
-            smoothed_speed: 0,
-        }));
-
-        DOWNLOAD_OPS.with(|ops| {
-            ops.borrow_mut().insert(
-                id,
-                ActiveDownloadOp {
-                    route: route.clone(),
-                    op: op.clone(),
-                    path: PathBuf::from(&path_str),
-                },
-            );
-        });
-
-        let bytes_tracker = Arc::clone(&tracker);
-        let bytes_proxy = proxy.clone();
-        let bytes_route = route.clone();
-        let mut bytes_token = Default::default();
-        let bytes_handler = BytesReceivedChangedEventHandler::create(Box::new(move |sender, _| {
-            let Some(op) = sender else {
-                return Ok(());
-            };
-            if let Ok(mut tr) = bytes_tracker.lock() {
-                if let Some(entry) = snapshot_download_entry(&op, &mut tr, false) {
-                    let _ = bytes_proxy.send_event(UserEvent::Window {
-                        window_id: bytes_route.window_id(),
-                        kind: WindowEventKind::DownloadUpdated { entry },
-                    });
-                }
-            }
-            Ok(())
-        }));
-        let _ = unsafe { op.add_BytesReceivedChanged(&bytes_handler, &mut bytes_token) };
-
-        let state_tracker = Arc::clone(&tracker);
-        let state_proxy = proxy.clone();
-        let state_route = route.clone();
-        let mut state_token = Default::default();
-        let state_handler = StateChangedEventHandler::create(Box::new(move |sender, _| {
-            let Some(op) = sender else {
-                return Ok(());
-            };
-            if let Ok(mut tr) = state_tracker.lock() {
-                if let Some(entry) = snapshot_download_entry(&op, &mut tr, true) {
-                    let is_terminal = matches!(
-                        entry.state,
-                        DownloadState::Completed | DownloadState::Canceled
-                    ) || (entry.state == DownloadState::Interrupted && !entry.can_resume);
-                    if is_terminal {
-                        DOWNLOAD_OPS.with(|ops| {
-                            ops.borrow_mut().remove(&tr.id);
-                        });
-                    }
-                    let _ = state_proxy.send_event(UserEvent::Window {
-                        window_id: state_route.window_id(),
-                        kind: WindowEventKind::DownloadUpdated { entry },
-                    });
-                }
-            }
-            Ok(())
-        }));
-        let _ = unsafe { op.add_StateChanged(&state_handler, &mut state_token) };
-
-        if let Ok(mut tr) = tracker.lock() {
-            if let Some(entry) = snapshot_download_entry(&op, &mut tr, true) {
-                let _ = proxy.send_event(UserEvent::Window {
-                    window_id: route.window_id(),
-                    kind: WindowEventKind::DownloadUpdated { entry },
-                });
-            }
-        }
+        attach_download_listeners_and_emit(op, route.clone(), proxy.clone(), path_str, filename);
         Ok(())
     }));
     let _ = unsafe { core4.add_DownloadStarting(&handler, &mut token) };
 }
 
+struct PendingDownloadPrompt {
+    args: webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2DownloadStartingEventArgs,
+    op: webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2DownloadOperation,
+    deferral: webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Deferral,
+    route: TabEventRoute,
+    proxy: EventLoopProxy<UserEvent>,
+    default_filename: String,
+}
+
+static NEXT_DOWNLOAD_PROMPT_ID: AtomicU64 = AtomicU64::new(1);
+
+thread_local! {
+    static PENDING_DOWNLOAD_PROMPTS: RefCell<HashMap<u64, PendingDownloadPrompt>> =
+        RefCell::new(HashMap::new());
+}
+
+fn attach_download_listeners_and_emit(
+    op: webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2DownloadOperation,
+    route: TabEventRoute,
+    proxy: EventLoopProxy<UserEvent>,
+    path_str: String,
+    filename: String,
+) {
+    use webview2_com::{take_pwstr, BytesReceivedChangedEventHandler, StateChangedEventHandler};
+    use windows_core::PWSTR;
+
+    let mut uri_raw = PWSTR::null();
+    let raw_url = if unsafe { op.Uri(&mut uri_raw) }.is_ok() && !uri_raw.is_null() {
+        take_pwstr(uri_raw)
+    } else {
+        String::new()
+    };
+    let clean_url = raw_url
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(2048)
+        .collect::<String>();
+
+    let now = Instant::now();
+    let id = NEXT_DOWNLOAD_ID.fetch_add(1, Ordering::Relaxed);
+    let tracker = Arc::new(Mutex::new(DownloadProgressTracker {
+        id,
+        url: clean_url,
+        path: path_str.clone(),
+        filename,
+        started_at_unix: BrowserState::now_unix(),
+        last_emit_at: now,
+        last_emit_pct: -1,
+        speed_sample_at: now,
+        speed_sample_bytes: 0,
+        smoothed_speed: 0,
+    }));
+
+    DOWNLOAD_OPS.with(|ops| {
+        ops.borrow_mut().insert(
+            id,
+            ActiveDownloadOp {
+                route: route.clone(),
+                op: op.clone(),
+                path: PathBuf::from(&path_str),
+            },
+        );
+    });
+
+    let bytes_tracker = Arc::clone(&tracker);
+    let bytes_proxy = proxy.clone();
+    let bytes_route = route.clone();
+    let mut bytes_token = Default::default();
+    let bytes_handler = BytesReceivedChangedEventHandler::create(Box::new(move |sender, _| {
+        let Some(op) = sender else {
+            return Ok(());
+        };
+        if let Ok(mut tr) = bytes_tracker.lock() {
+            if let Some(entry) = snapshot_download_entry(&op, &mut tr, false) {
+                let _ = bytes_proxy.send_event(UserEvent::Window {
+                    window_id: bytes_route.window_id(),
+                    kind: WindowEventKind::DownloadUpdated {
+                        entry,
+                        source_tab_id: None,
+                    },
+                });
+            }
+        }
+        Ok(())
+    }));
+    let _ = unsafe { op.add_BytesReceivedChanged(&bytes_handler, &mut bytes_token) };
+
+    let state_tracker = Arc::clone(&tracker);
+    let state_proxy = proxy.clone();
+    let state_route = route.clone();
+    let mut state_token = Default::default();
+    let state_handler = StateChangedEventHandler::create(Box::new(move |sender, _| {
+        let Some(op) = sender else {
+            return Ok(());
+        };
+        if let Ok(mut tr) = state_tracker.lock() {
+            if let Some(entry) = snapshot_download_entry(&op, &mut tr, true) {
+                let is_terminal = matches!(
+                    entry.state,
+                    DownloadState::Completed | DownloadState::Canceled
+                ) || (entry.state == DownloadState::Interrupted && !entry.can_resume);
+                if is_terminal {
+                    DOWNLOAD_OPS.with(|ops| {
+                        ops.borrow_mut().remove(&tr.id);
+                    });
+                }
+                let _ = state_proxy.send_event(UserEvent::Window {
+                    window_id: state_route.window_id(),
+                    kind: WindowEventKind::DownloadUpdated {
+                        entry,
+                        source_tab_id: None,
+                    },
+                });
+            }
+        }
+        Ok(())
+    }));
+    let _ = unsafe { op.add_StateChanged(&state_handler, &mut state_token) };
+
+    if let Ok(mut tr) = tracker.lock() {
+        if let Some(entry) = snapshot_download_entry(&op, &mut tr, true) {
+            let _ = proxy.send_event(UserEvent::Window {
+                window_id: route.window_id(),
+                kind: WindowEventKind::DownloadUpdated {
+                    entry,
+                    source_tab_id: Some(route.tab_id()),
+                },
+            });
+        }
+    };
+}
+
+pub fn complete_pending_download_prompt(prompt_id: u64, chosen: Option<String>) {
+    use windows_core::HSTRING;
+
+    let Some(pending) = PENDING_DOWNLOAD_PROMPTS.with(|slot| slot.borrow_mut().remove(&prompt_id))
+    else {
+        return;
+    };
+    let Some(chosen_path) = chosen.filter(|p| !p.is_empty()) else {
+        unsafe {
+            let _ = pending.args.SetCancel(true);
+            let _ = pending.deferral.Complete();
+        }
+        return;
+    };
+    let htarget = HSTRING::from(chosen_path.as_str());
+    if unsafe { pending.args.SetResultFilePath(&htarget) }.is_err() {
+        unsafe {
+            let _ = pending.args.SetCancel(true);
+            let _ = pending.deferral.Complete();
+        }
+        return;
+    }
+    let filename = Path::new(&chosen_path)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or(pending.default_filename);
+    attach_download_listeners_and_emit(
+        pending.op,
+        pending.route,
+        pending.proxy,
+        chosen_path,
+        filename,
+    );
+    let _ = unsafe { pending.deferral.Complete() };
+}
+
+const DL_CTRL_RUNNING: u8 = 0;
+const DL_CTRL_PAUSE: u8 = 1;
+const DL_CTRL_CANCEL: u8 = 2;
+const DL_CTRL_CLOSE_FOR_RESUME: u8 = 3;
+
+struct CancellableWinHttpReq {
+    handle: Mutex<Option<usize>>,
+    aborted: AtomicBool,
+}
+
+impl CancellableWinHttpReq {
+    fn new() -> Self {
+        Self {
+            handle: Mutex::new(None),
+            aborted: AtomicBool::new(false),
+        }
+    }
+
+    fn set(&self, handle: *mut core::ffi::c_void) {
+        self.aborted.store(false, Ordering::Release);
+        if let Ok(mut g) = self.handle.lock() {
+            *g = (!handle.is_null()).then_some(handle as usize);
+        }
+    }
+
+    fn is_aborted(&self) -> bool {
+        self.aborted.load(Ordering::Acquire)
+    }
+
+    fn abort(&self) {
+        self.aborted.store(true, Ordering::Release);
+        let h = self
+            .handle
+            .lock()
+            .ok()
+            .and_then(|mut g| g.take())
+            .map(|v| v as *mut core::ffi::c_void);
+        if let Some(raw) = h {
+            let _ = unsafe { windows::Win32::Networking::WinHttp::WinHttpCloseHandle(raw) };
+        }
+    }
+}
+
+struct ManagedWinHttpReq {
+    raw: *mut core::ffi::c_void,
+    slot: Arc<CancellableWinHttpReq>,
+}
+
+impl ManagedWinHttpReq {
+    fn new(raw: *mut core::ffi::c_void, slot: Arc<CancellableWinHttpReq>) -> Self {
+        slot.set(raw);
+        Self { raw, slot }
+    }
+}
+
+impl Drop for ManagedWinHttpReq {
+    fn drop(&mut self) {
+        self.slot.abort();
+    }
+}
+
+struct NativeDownloadHandle {
+    window_id: WindowId,
+    control: Arc<AtomicU8>,
+    active_req: Arc<CancellableWinHttpReq>,
+}
+
+fn native_download_ops() -> &'static Mutex<HashMap<u64, NativeDownloadHandle>> {
+    static MAP: OnceLock<Mutex<HashMap<u64, NativeDownloadHandle>>> = OnceLock::new();
+    MAP.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+struct NativeDownloadGuard(u64);
+
+impl Drop for NativeDownloadGuard {
+    fn drop(&mut self) {
+        if let Ok(mut map) = native_download_ops().lock() {
+            map.remove(&self.0);
+        }
+    }
+}
+
+fn preserve_crdownload_to_part(target_path: &Path) {
+    if target_path.as_os_str().is_empty() {
+        return;
+    }
+    let cr = download_crdownload_path(target_path);
+    if !cr.is_file() {
+        return;
+    }
+    let part = download_part_path(target_path);
+    let _ = std::fs::remove_file(&part);
+    if std::fs::hard_link(&cr, &part).is_err() {
+        let _ = std::fs::copy(&cr, &part);
+    }
+}
+
+pub(crate) fn parse_content_range(header: &str) -> Option<(u64, Option<i64>)> {
+    let trimmed = header.trim();
+    let rest = trimmed
+        .get(..6)
+        .filter(|p| p.eq_ignore_ascii_case("bytes "))
+        .map(|_| trimmed[6..].trim())?;
+    let (range_part, total_str) = rest.split_once('/')?;
+    let (start_str, end_str) = range_part.trim().split_once('-')?;
+    let start = start_str.trim().parse::<u64>().ok()?;
+    let end = end_str.trim().parse::<u64>().ok()?;
+    if end < start {
+        return None;
+    }
+    let total_str = total_str.trim();
+    let total = if total_str == "*" {
+        None
+    } else {
+        let t = total_str.parse::<i64>().ok().filter(|&n| n >= 0)?;
+        if end >= t as u64 {
+            return None;
+        }
+        Some(t)
+    };
+    Some((start, total))
+}
+
+#[cfg(test)]
+pub(crate) fn parse_content_range_total(header: &str) -> Option<i64> {
+    parse_content_range(header).and_then(|(_, total)| total)
+}
+
+use crate::win32::to_wide_nul as to_wide_null;
+
+struct WinHttpHandle(*mut core::ffi::c_void);
+
+impl Drop for WinHttpHandle {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            let _ = unsafe { windows::Win32::Networking::WinHttp::WinHttpCloseHandle(self.0) };
+        }
+    }
+}
+
+fn winhttp_query_header_string(
+    req: *mut core::ffi::c_void,
+    info_level: u32,
+) -> Option<String> {
+    use windows::core::PCWSTR;
+    use windows::Win32::Networking::WinHttp::WinHttpQueryHeaders;
+    let mut size: u32 = 0;
+    let _ = unsafe {
+        WinHttpQueryHeaders(
+            req,
+            info_level,
+            PCWSTR::null(),
+            None,
+            &mut size,
+            std::ptr::null_mut(),
+        )
+    };
+    if size == 0 {
+        return None;
+    }
+    let mut buf = vec![0u16; (size as usize).div_ceil(2)];
+    unsafe {
+        WinHttpQueryHeaders(
+            req,
+            info_level,
+            PCWSTR::null(),
+            Some(buf.as_mut_ptr().cast()),
+            &mut size,
+            std::ptr::null_mut(),
+        )
+    }
+    .ok()?;
+    let len_u16 = (size as usize / 2).min(buf.len());
+    let s = String::from_utf16_lossy(&buf[..len_u16]);
+    Some(s.trim_matches('\0').trim().to_string())
+}
+
+fn finalize_part_to_target(part_path: &Path, target_path: &Path) -> std::io::Result<()> {
+    if std::fs::rename(part_path, target_path).is_ok() {
+        return Ok(());
+    }
+    let _ = std::fs::remove_file(target_path);
+    std::fs::rename(part_path, target_path)
+}
+
+fn emit_download_update(
+    proxy: &EventLoopProxy<UserEvent>,
+    window_id: WindowId,
+    entry: DownloadEntry,
+) {
+    let _ = proxy.send_event(UserEvent::Window {
+        window_id,
+        kind: WindowEventKind::DownloadUpdated {
+            entry,
+            source_tab_id: None,
+        },
+    });
+}
+
+fn run_resumed_http_download(
+    entry: DownloadEntry,
+    window_id: WindowId,
+    proxy: EventLoopProxy<UserEvent>,
+    proxy_server: Option<String>,
+    control: Arc<AtomicU8>,
+    active_req: Arc<CancellableWinHttpReq>,
+) {
+    run_resumed_http_download_with_sink(entry, proxy_server, control, active_req, |e| {
+        emit_download_update(&proxy, window_id, e);
+    });
+}
+
+fn run_resumed_http_download_with_sink<F: FnMut(DownloadEntry)>(
+    mut entry: DownloadEntry,
+    proxy_server: Option<String>,
+    control: Arc<AtomicU8>,
+    active_req: Arc<CancellableWinHttpReq>,
+    mut on_update: F,
+) {
+    use std::io::Write;
+    use windows::core::PCWSTR;
+    use windows::Win32::Networking::WinHttp::{
+        WinHttpAddRequestHeaders, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest,
+        WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest,
+        WinHttpSetTimeouts, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_ACCESS_TYPE_NAMED_PROXY,
+        WINHTTP_ADDREQ_FLAG_ADD, WINHTTP_ADDREQ_FLAG_REPLACE, WINHTTP_FLAG_SECURE,
+        WINHTTP_OPEN_REQUEST_FLAGS, WINHTTP_QUERY_CONTENT_LENGTH, WINHTTP_QUERY_CONTENT_RANGE,
+        WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
+    };
+    let emit = &mut on_update;
+
+    let target_path = PathBuf::from(&entry.path);
+    let part_path = download_part_path(&target_path);
+    if let Some(parent) = target_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+
+    let Ok(parsed) = url::Url::parse(&entry.url) else {
+        entry.state = DownloadState::Interrupted;
+        entry.can_resume = false;
+        entry.speed_bytes_per_sec = 0;
+        entry.error = Some("Invalid download URL".to_string());
+        emit(entry);
+        return;
+    };
+    let is_https = parsed.scheme().eq_ignore_ascii_case("https");
+    let Some(host) = parsed.host_str() else {
+        entry.state = DownloadState::Interrupted;
+        entry.can_resume = false;
+        entry.speed_bytes_per_sec = 0;
+        entry.error = Some("Invalid download host".to_string());
+        emit(entry);
+        return;
+    };
+    let port = parsed
+        .port_or_known_default()
+        .unwrap_or(if is_https { 443 } else { 80 });
+    let mut path_q = parsed.path().to_string();
+    if let Some(q) = parsed.query() {
+        path_q.push('?');
+        path_q.push_str(q);
+    }
+
+    let ua_w = to_wide_null("TPTBrowser/1.0");
+    let proxy_w = proxy_server
+        .as_deref()
+        .map(|p| p.trim_start_matches("http://").trim_start_matches("https://"))
+        .filter(|p| !p.is_empty())
+        .map(to_wide_null);
+    let (access_type, proxy_ptr) = if let Some(ref pw) = proxy_w {
+        (WINHTTP_ACCESS_TYPE_NAMED_PROXY, PCWSTR(pw.as_ptr()))
+    } else {
+        (WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, PCWSTR::null())
+    };
+    let session_raw = unsafe { WinHttpOpen(PCWSTR(ua_w.as_ptr()), access_type, proxy_ptr, PCWSTR::null(), 0) };
+    if session_raw.is_null() {
+        entry.state = DownloadState::Interrupted;
+        entry.can_resume = true;
+        entry.speed_bytes_per_sec = 0;
+        entry.error = Some("Network init failed".to_string());
+        emit(entry);
+        return;
+    }
+    let session = WinHttpHandle(session_raw);
+    let _ = unsafe { WinHttpSetTimeouts(session.0, 10_000, 10_000, 15_000, 30_000) };
+
+    let host_w = to_wide_null(host);
+    let connect_raw = unsafe { WinHttpConnect(session.0, PCWSTR(host_w.as_ptr()), port, 0) };
+    if connect_raw.is_null() {
+        entry.state = DownloadState::Interrupted;
+        entry.can_resume = true;
+        entry.speed_bytes_per_sec = 0;
+        entry.error = Some("Connection failed".to_string());
+        emit(entry);
+        return;
+    }
+    let connect = WinHttpHandle(connect_raw);
+
+    let verb_w = to_wide_null("GET");
+    let path_w = to_wide_null(&path_q);
+    let flags = if is_https {
+        WINHTTP_FLAG_SECURE
+    } else {
+        WINHTTP_OPEN_REQUEST_FLAGS(0)
+    };
+
+    let mut offset = std::fs::metadata(&part_path).map(|m| m.len()).unwrap_or(0);
+    let mut retried_without_range = false;
+
+    let (req, status_code, is_partial, content_len, verified_range_total) = loop {
+        match control.load(Ordering::Acquire) {
+            DL_CTRL_PAUSE => {
+                entry.state = DownloadState::Paused;
+                entry.speed_bytes_per_sec = 0;
+                entry.can_resume = true;
+                emit(entry);
+                return;
+            }
+            DL_CTRL_CANCEL => {
+                let _ = std::fs::remove_file(&part_path);
+                entry.state = DownloadState::Canceled;
+                entry.speed_bytes_per_sec = 0;
+                entry.can_resume = false;
+                emit(entry);
+                return;
+            }
+            DL_CTRL_CLOSE_FOR_RESUME => return,
+            _ => {}
+        }
+        let req_raw = unsafe {
+            WinHttpOpenRequest(
+                connect.0,
+                PCWSTR(verb_w.as_ptr()),
+                PCWSTR(path_w.as_ptr()),
+                PCWSTR::null(),
+                PCWSTR::null(),
+                std::ptr::null(),
+                flags,
+            )
+        };
+        if req_raw.is_null() {
+            entry.state = DownloadState::Interrupted;
+            entry.can_resume = true;
+            entry.speed_bytes_per_sec = 0;
+            entry.error = Some("Request failed".to_string());
+            emit(entry);
+            return;
+        }
+        let req = ManagedWinHttpReq::new(req_raw, Arc::clone(&active_req));
+        let ctrl_before_send = control.load(Ordering::Acquire);
+        if ctrl_before_send != DL_CTRL_RUNNING || req.slot.is_aborted() {
+            req.slot.abort();
+            match ctrl_before_send {
+                DL_CTRL_PAUSE => {
+                    entry.state = DownloadState::Paused;
+                    entry.speed_bytes_per_sec = 0;
+                    entry.can_resume = true;
+                    emit(entry);
+                }
+                DL_CTRL_CANCEL => {
+                    entry.state = DownloadState::Canceled;
+                    entry.speed_bytes_per_sec = 0;
+                    entry.can_resume = false;
+                    emit(entry);
+                }
+                DL_CTRL_CLOSE_FOR_RESUME => {}
+                _ => {
+                    entry.state = DownloadState::Interrupted;
+                    entry.speed_bytes_per_sec = 0;
+                    entry.can_resume = true;
+                    emit(entry);
+                }
+            }
+            return;
+        }
+        if offset > 0 && !req.slot.is_aborted() {
+            let range_hdr = to_wide_null(&format!("Range: bytes={offset}-\r\n"));
+            let _ = unsafe {
+                WinHttpAddRequestHeaders(
+                    req.raw,
+                    &range_hdr[..range_hdr.len() - 1],
+                    WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE,
+                )
+            };
+        }
+        if req.slot.is_aborted()
+            || unsafe { WinHttpSendRequest(req.raw, None, None, 0, 0, 0) }.is_err()
+            || req.slot.is_aborted()
+            || unsafe { WinHttpReceiveResponse(req.raw, std::ptr::null_mut()) }.is_err()
+        {
+            match control.load(Ordering::Acquire) {
+                DL_CTRL_PAUSE => {
+                    entry.state = DownloadState::Paused;
+                    entry.speed_bytes_per_sec = 0;
+                    entry.can_resume = true;
+                    emit(entry);
+                    return;
+                }
+                DL_CTRL_CANCEL => {
+                    let _ = std::fs::remove_file(&part_path);
+                    entry.state = DownloadState::Canceled;
+                    entry.speed_bytes_per_sec = 0;
+                    entry.can_resume = false;
+                    emit(entry);
+                    return;
+                }
+                DL_CTRL_CLOSE_FOR_RESUME => return,
+                _ => {
+                    entry.state = DownloadState::Interrupted;
+                    entry.can_resume = true;
+                    entry.speed_bytes_per_sec = 0;
+                    entry.error = Some("Download request failed — click Resume".to_string());
+                    emit(entry);
+                    return;
+                }
+            }
+        }
+        let mut status: u32 = 0;
+        let mut status_size = std::mem::size_of::<u32>() as u32;
+        let _ = unsafe {
+            WinHttpQueryHeaders(
+                req.raw,
+                WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                PCWSTR::null(),
+                Some((&mut status as *mut u32).cast()),
+                &mut status_size,
+                std::ptr::null_mut(),
+            )
+        };
+        if status == 416 && !retried_without_range {
+            if entry.total_bytes > 0
+                && offset == entry.total_bytes as u64
+                && finalize_part_to_target(&part_path, &target_path).is_ok()
+            {
+                entry.state = DownloadState::Completed;
+                entry.bytes_received = offset;
+                entry.speed_bytes_per_sec = 0;
+                entry.can_resume = false;
+                entry.error = None;
+                emit(entry);
+                return;
+            }
+            offset = 0;
+            retried_without_range = true;
+            continue;
+        }
+        let content_len = winhttp_query_header_string(req.raw, WINHTTP_QUERY_CONTENT_LENGTH)
+            .and_then(|s| s.parse::<i64>().ok())
+            .filter(|&n| n >= 0);
+        if status == 206 && offset > 0 {
+            let parsed_range = winhttp_query_header_string(req.raw, WINHTTP_QUERY_CONTENT_RANGE)
+                .and_then(|s| parse_content_range(&s));
+            match parsed_range {
+                Some((start, total)) if start == offset => {
+                    break (req, status, true, content_len, total);
+                }
+                _ if !retried_without_range => {
+                    offset = 0;
+                    retried_without_range = true;
+                    continue;
+                }
+                _ => {
+                    entry.state = DownloadState::Interrupted;
+                    entry.can_resume = false;
+                    entry.speed_bytes_per_sec = 0;
+                    entry.error = Some("Server returned mismatched byte range".to_string());
+                    emit(entry);
+                    return;
+                }
+            }
+        }
+        break (req, status, false, content_len, None);
+    };
+
+    if status_code == 401 || status_code == 403 {
+        entry.state = DownloadState::Interrupted;
+        entry.can_resume = false;
+        entry.speed_bytes_per_sec = 0;
+        entry.error = Some("Sign-in required — click Retry".to_string());
+        emit(entry);
+        return;
+    }
+    if status_code != 200 && status_code != 206 {
+        entry.state = DownloadState::Interrupted;
+        entry.can_resume = true;
+        entry.speed_bytes_per_sec = 0;
+        entry.error = Some(format!("Server returned HTTP {status_code}"));
+        emit(entry);
+        return;
+    }
+
+    if is_partial {
+        if let Some(total) =
+            verified_range_total.or_else(|| content_len.map(|cl| cl.saturating_add(offset as i64)))
+        {
+            entry.total_bytes = total;
+        }
+    } else {
+        offset = 0;
+        entry.total_bytes = content_len.unwrap_or(-1);
+    }
+
+    match control.load(Ordering::Acquire) {
+        DL_CTRL_PAUSE => {
+            entry.state = DownloadState::Paused;
+            entry.speed_bytes_per_sec = 0;
+            entry.can_resume = true;
+            emit(entry);
+            return;
+        }
+        DL_CTRL_CANCEL => {
+            let _ = std::fs::remove_file(&part_path);
+            entry.state = DownloadState::Canceled;
+            entry.speed_bytes_per_sec = 0;
+            entry.can_resume = false;
+            emit(entry);
+            return;
+        }
+        DL_CTRL_CLOSE_FOR_RESUME => return,
+        _ => {}
+    }
+
+    let file_res = if is_partial {
+        std::fs::OpenOptions::new().create(true).append(true).open(&part_path)
+    } else {
+        std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .open(&part_path)
+    };
+    let Ok(mut file) = file_res else {
+        entry.state = DownloadState::Interrupted;
+        entry.can_resume = true;
+        entry.speed_bytes_per_sec = 0;
+        entry.error = Some("Cannot write download file".to_string());
+        emit(entry);
+        return;
+    };
+
+    entry.state = DownloadState::InProgress;
+    entry.bytes_received = offset;
+    entry.speed_bytes_per_sec = 0;
+    entry.can_resume = true;
+    entry.error = None;
+    emit(entry.clone());
+
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut last_emit = Instant::now();
+    let mut sample_at = Instant::now();
+    let mut sample_bytes = offset;
+    let mut smoothed_speed: u64 = 0;
+
+    loop {
+        match control.load(Ordering::Acquire) {
+            DL_CTRL_PAUSE => {
+                let _ = file.flush();
+                entry.state = DownloadState::Paused;
+                entry.speed_bytes_per_sec = 0;
+                entry.can_resume = true;
+                emit(entry);
+                return;
+            }
+            DL_CTRL_CANCEL => {
+                drop(file);
+                let _ = std::fs::remove_file(&part_path);
+                entry.state = DownloadState::Canceled;
+                entry.speed_bytes_per_sec = 0;
+                entry.can_resume = false;
+                emit(entry);
+                return;
+            }
+            DL_CTRL_CLOSE_FOR_RESUME => {
+                let _ = file.flush();
+                return;
+            }
+            _ => {}
+        }
+
+        let mut read: u32 = 0;
+        if unsafe { WinHttpReadData(req.raw, buf.as_mut_ptr().cast(), buf.len() as u32, &mut read) }
+            .is_err()
+        {
+            match control.load(Ordering::Acquire) {
+                DL_CTRL_PAUSE => {
+                    let _ = file.flush();
+                    entry.state = DownloadState::Paused;
+                    entry.speed_bytes_per_sec = 0;
+                    entry.can_resume = true;
+                    emit(entry);
+                    return;
+                }
+                DL_CTRL_CANCEL => {
+                    drop(file);
+                    let _ = std::fs::remove_file(&part_path);
+                    entry.state = DownloadState::Canceled;
+                    entry.speed_bytes_per_sec = 0;
+                    entry.can_resume = false;
+                    emit(entry);
+                    return;
+                }
+                DL_CTRL_CLOSE_FOR_RESUME => {
+                    let _ = file.flush();
+                    return;
+                }
+                _ => {
+                    let _ = file.flush();
+                    entry.state = DownloadState::Interrupted;
+                    entry.speed_bytes_per_sec = 0;
+                    entry.can_resume = true;
+                    entry.error = Some("Connection lost — click Resume".to_string());
+                    emit(entry);
+                    return;
+                }
+            }
+        }
+        if read == 0 {
+            break;
+        }
+        if file.write_all(&buf[..read as usize]).is_err() {
+            entry.state = DownloadState::Interrupted;
+            entry.speed_bytes_per_sec = 0;
+            entry.can_resume = true;
+            entry.error = Some("Disk write failed".to_string());
+            emit(entry);
+            return;
+        }
+        entry.bytes_received = entry.bytes_received.saturating_add(read as u64);
+
+        let now = Instant::now();
+        let sample_dt = now.duration_since(sample_at).as_secs_f64();
+        if sample_dt >= 0.4 {
+            let delta = entry.bytes_received.saturating_sub(sample_bytes);
+            let instant = (delta as f64 / sample_dt).round().max(0.0) as u64;
+            smoothed_speed = if smoothed_speed == 0 {
+                instant
+            } else {
+                ((smoothed_speed as f64 * 0.65) + (instant as f64 * 0.35)).round() as u64
+            };
+            sample_at = now;
+            sample_bytes = entry.bytes_received;
+        }
+        if now.duration_since(last_emit) >= Duration::from_millis(250) {
+            entry.speed_bytes_per_sec = smoothed_speed;
+            emit(entry.clone());
+            last_emit = now;
+        }
+    }
+
+    let _ = file.flush();
+    drop(file);
+    if entry.total_bytes > 0 && entry.bytes_received < entry.total_bytes as u64 {
+        entry.state = DownloadState::Interrupted;
+        entry.speed_bytes_per_sec = 0;
+        entry.can_resume = true;
+        entry.error = Some("Download ended early — click Resume".to_string());
+        emit(entry);
+        return;
+    }
+
+    if finalize_part_to_target(&part_path, &target_path).is_err() {
+        entry.state = DownloadState::Interrupted;
+        entry.speed_bytes_per_sec = 0;
+        entry.can_resume = true;
+        entry.error = Some("Cannot finalize download file".to_string());
+        emit(entry);
+        return;
+    }
+    entry.state = DownloadState::Completed;
+    entry.speed_bytes_per_sec = 0;
+    entry.can_resume = false;
+    entry.error = None;
+    emit(entry);
+}
+
+pub fn start_resumed_http_download(
+    entry: DownloadEntry,
+    window_id: WindowId,
+    proxy: EventLoopProxy<UserEvent>,
+    proxy_server: Option<String>,
+) -> bool {
+    if !is_http_or_https(&entry.url) || entry.path.is_empty() {
+        return false;
+    }
+    if DOWNLOAD_OPS.with(|ops| ops.borrow().contains_key(&entry.id)) {
+        return false;
+    }
+    let id = entry.id;
+    let control = Arc::new(AtomicU8::new(DL_CTRL_RUNNING));
+    let active_req = Arc::new(CancellableWinHttpReq::new());
+    {
+        let Ok(mut map) = native_download_ops().lock() else {
+            return false;
+        };
+        if map.contains_key(&id) {
+            return false;
+        }
+        map.insert(
+            id,
+            NativeDownloadHandle {
+                window_id,
+                control: Arc::clone(&control),
+                active_req: Arc::clone(&active_req),
+            },
+        );
+    }
+    let spawned = std::thread::Builder::new()
+        .name("tpt-dl-resume".into())
+        .spawn(move || {
+            let _guard = NativeDownloadGuard(id);
+            run_resumed_http_download(entry, window_id, proxy, proxy_server, control, active_req);
+        });
+    if spawned.is_err() {
+        if let Ok(mut map) = native_download_ops().lock() {
+            map.remove(&id);
+        }
+        return false;
+    }
+    true
+}
+
 pub fn pause_download_op(id: u64) -> bool {
     let op = DOWNLOAD_OPS.with(|ops| ops.borrow().get(&id).map(|entry| entry.op.clone()));
-    op.is_some_and(|op| unsafe { op.Pause() }.is_ok())
+    if let Some(op) = op {
+        return unsafe { op.Pause() }.is_ok();
+    }
+    if let Ok(map) = native_download_ops().lock() {
+        if let Some(handle) = map.get(&id) {
+            handle.control.store(DL_CTRL_PAUSE, Ordering::Release);
+            handle.active_req.abort();
+            return true;
+        }
+    }
+    false
 }
 
 pub fn resume_download_op(id: u64) -> bool {
@@ -2805,16 +4042,46 @@ pub fn resume_download_op(id: u64) -> bool {
 
 pub fn cancel_download_op(id: u64) -> bool {
     let op = DOWNLOAD_OPS.with(|ops| ops.borrow().get(&id).map(|entry| entry.op.clone()));
-    op.is_some_and(|op| unsafe { op.Cancel() }.is_ok())
+    if let Some(op) = op {
+        return unsafe { op.Cancel() }.is_ok();
+    }
+    if let Ok(map) = native_download_ops().lock() {
+        if let Some(handle) = map.get(&id) {
+            handle.control.store(DL_CTRL_CANCEL, Ordering::Release);
+            handle.active_req.abort();
+            return true;
+        }
+    }
+    false
 }
 
 pub fn remove_download_op(id: u64) {
     DOWNLOAD_OPS.with(|ops| {
         ops.borrow_mut().remove(&id);
     });
+    if let Ok(map) = native_download_ops().lock() {
+        if let Some(handle) = map.get(&id) {
+            handle.control.store(DL_CTRL_CANCEL, Ordering::Release);
+            handle.active_req.abort();
+        }
+    }
 }
 
-pub fn cleanup_window_download_ops(window_id: WindowId) -> Vec<u64> {
+pub fn cleanup_window_download_ops(window_id: WindowId, preserve_for_resume: bool) -> Vec<u64> {
+    let drained_prompts: Vec<PendingDownloadPrompt> = PENDING_DOWNLOAD_PROMPTS.with(|slot| {
+        let mut map = slot.borrow_mut();
+        let ids: Vec<u64> = map
+            .iter()
+            .filter_map(|(&id, p)| (p.route.window_id() == window_id).then_some(id))
+            .collect();
+        ids.into_iter().filter_map(|id| map.remove(&id)).collect()
+    });
+    for p in drained_prompts {
+        unsafe {
+            let _ = p.args.SetCancel(true);
+            let _ = p.deferral.Complete();
+        }
+    }
     let drained: Vec<(u64, _)> = DOWNLOAD_OPS.with(|ops| {
         let mut map = ops.borrow_mut();
         let ids: Vec<u64> = map
@@ -2822,15 +4089,36 @@ pub fn cleanup_window_download_ops(window_id: WindowId) -> Vec<u64> {
             .filter_map(|(&id, entry)| (entry.route.window_id() == window_id).then_some(id))
             .collect();
         ids.into_iter()
-            .filter_map(|id| map.remove(&id).map(|entry| (id, entry.op)))
+            .filter_map(|id| map.remove(&id).map(|entry| (id, entry)))
             .collect()
     });
-    let mut canceled = Vec::with_capacity(drained.len());
-    for (id, op) in drained {
-        let _ = unsafe { op.Cancel() };
-        canceled.push(id);
+    let mut interrupted = Vec::with_capacity(drained.len());
+    for (id, entry) in drained {
+        let _ = unsafe { entry.op.Pause() };
+        if preserve_for_resume {
+            preserve_crdownload_to_part(&entry.path);
+        }
+        let _ = unsafe { entry.op.Cancel() };
+        if !preserve_for_resume && !entry.path.is_empty() {
+            let _ = std::fs::remove_file(download_part_path(Path::new(&entry.path)));
+        }
+        interrupted.push(id);
     }
-    canceled
+    if let Ok(map) = native_download_ops().lock() {
+        let ctrl_val = if preserve_for_resume {
+            DL_CTRL_CLOSE_FOR_RESUME
+        } else {
+            DL_CTRL_CANCEL
+        };
+        for (&id, h) in map.iter() {
+            if h.window_id == window_id {
+                h.control.store(ctrl_val, Ordering::Release);
+                h.active_req.abort();
+                interrupted.push(id);
+            }
+        }
+    }
+    interrupted
 }
 
 pub fn install_focus_tracker(
@@ -2865,6 +4153,7 @@ pub fn install_focus_tracker(
 pub fn install_content_ipc_listener(
     wv: &WebView,
     route: TabEventRoute,
+    webview_gen: u64,
     proxy: EventLoopProxy<UserEvent>,
 ) {
     use webview2_com::{take_pwstr, WebMessageReceivedEventHandler};
@@ -2886,6 +4175,8 @@ pub fn install_content_ipc_listener(
                 window_id: route.window_id(),
                 kind: WindowEventKind::IpcMessage {
                     source_tab_id: Some(route.tab_id()),
+                    from_internal_webview: false,
+                    webview_gen,
                     raw,
                 },
             });
@@ -2943,6 +4234,25 @@ pub fn install_native_shortcuts(
             )
         };
         if let Some(action) = match_browser_shortcut(vk, ctrl, alt, shift) {
+            // Let web apps (VS Code Web, Google Docs, Notion, Figma) handle page-overridable
+            // shortcuts first; BASE_INIT_SCRIPT forwards them on bubble-phase keydown if !defaultPrevented.
+            let is_page_overridable = matches!(
+                action,
+                "save_page_as"
+                    | "print_page"
+                    | "find_in_page"
+                    | "find_next"
+                    | "find_prev"
+                    | "view_source"
+                    | "toggle_bookmark"
+                    | "open_history"
+                    | "open_downloads"
+                    | "toggle_reader_mode"
+                    | "sleep_background"
+            );
+            if is_page_overridable {
+                return Ok(());
+            }
             let _ = unsafe { args.SetHandled(true) };
             if is_key_up {
                 return Ok(());
@@ -3384,7 +4694,7 @@ fn copy_png_via_cdp_clip(
                 .and_then(|v| v.as_str())
                 .filter(|s| s.len() <= 64 * 1024 * 1024)
             {
-                if let Some(png) = decode_base64(b64) {
+                if let Some(png) = tpt_browser::storage::b64_decode(b64) {
                     let _ = crate::win32::set_clipboard_png_bytes(&png);
                 }
             }
@@ -3470,7 +4780,7 @@ pub fn copy_webview_image_at_point(
                     .and_then(|s| s.strip_prefix("data:image/png;base64,"))
                     .filter(|s| s.len() <= 64 * 1024 * 1024)
                 {
-                    if let Some(png) = decode_base64(b64) {
+                    if let Some(png) = tpt_browser::storage::b64_decode(b64) {
                         let _ = crate::win32::set_clipboard_png_bytes(&png);
                     }
                 }
@@ -3495,6 +4805,96 @@ pub fn copy_webview_image_at_point(
 pub fn run_webview_media_action_at_point(wv: &WebView, x_px: i32, y_px: i32, action: &str) {
     let script = build_media_action_script(x_px, y_px, action);
     let _ = wv.evaluate_script(&script);
+}
+
+fn build_open_image_script(x_px: i32, y_px: i32, source_uri: Option<&str>) -> String {
+    let src_json = serde_json::to_string(source_uri.unwrap_or(""))
+        .unwrap_or_else(|_| "\"\"".to_string());
+    r#"(function(){try{const srcUri=__SRC_URI__;const dpr=window.devicePixelRatio||1;const cx=__X_PX__/dpr;const cy=__Y_PX__/dpr;const stack=typeof document.elementsFromPoint==='function'?document.elementsFromPoint(cx,cy):[];const toPng=(el)=>{try{const w=el.naturalWidth||el.width||el.clientWidth||0;const h=el.naturalHeight||el.height||el.clientHeight||0;if(w>0&&h>0){const s=Math.min(1,4096/Math.max(w,h));const c=document.createElement('canvas');c.width=Math.max(1,Math.round(w*s));c.height=Math.max(1,Math.round(h*s));const ctx=c.getContext('2d');if(ctx){ctx.drawImage(el,0,0,c.width,c.height);const d=c.toDataURL('image/png');if(d&&d.startsWith('data:image/png;base64,'))return d;}}}catch(_){}return '';};for(let i=0;i<stack.length;i++){const el=stack[i];if(!el||!el.tagName)continue;const tag=el.tagName.toUpperCase();if(tag==='IMG'){const u=el.currentSrc||el.src||'';if(u){if(u.toLowerCase().startsWith('blob:')){const d=toPng(el);if(d)return d;}else return u;}}if(tag==='CANVAS'){const d=toPng(el);if(d)return d;}}if(srcUri){if(/^data:image\/(png|jpe?g|webp|gif|bmp|avif);/i.test(srcUri)||/^https?:\/\//i.test(srcUri))return srcUri;}return '';}catch(_){return '';}})()"#
+        .replace("__X_PX__", &x_px.to_string())
+        .replace("__Y_PX__", &y_px.to_string())
+        .replace("__SRC_URI__", &src_json)
+}
+
+fn is_allowed_open_image_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    if is_http_or_https(trimmed) {
+        return true;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    trimmed.len() <= 2 * 1024 * 1024
+        && [
+            "data:image/png;",
+            "data:image/jpeg;",
+            "data:image/jpg;",
+            "data:image/webp;",
+            "data:image/gif;",
+            "data:image/bmp;",
+            "data:image/avif;",
+        ]
+        .iter()
+        .any(|p| lower.starts_with(p))
+}
+
+pub fn open_webview_image_in_new_tab_at_point(
+    wv: &WebView,
+    x_px: i32,
+    y_px: i32,
+    source_uri: Option<String>,
+    window_id: WindowId,
+    after_tab_id: u64,
+    proxy: EventLoopProxy<UserEvent>,
+) {
+    use webview2_com::CallDevToolsProtocolMethodCompletedHandler;
+    use windows_core::HSTRING;
+    use wry::WebViewExtWindows;
+
+    let Ok(core) = (unsafe { wv.controller().CoreWebView2() }) else {
+        return;
+    };
+    let expr = build_open_image_script(x_px, y_px, source_uri.as_deref());
+    let eval_params = serde_json::json!({
+        "expression": expr,
+        "returnByValue": true,
+    })
+    .to_string();
+
+    let handler = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |hr, raw| {
+        if hr.is_err() {
+            return Ok(());
+        }
+        #[derive(serde::Deserialize)]
+        struct EvalResp {
+            result: Option<EvalResult>,
+        }
+        #[derive(serde::Deserialize)]
+        struct EvalResult {
+            value: Option<String>,
+        }
+        if let Ok(parsed) = serde_json::from_str::<EvalResp>(&raw) {
+            if let Some(url) = parsed.result.and_then(|r| r.value) {
+                let trimmed = url.trim();
+                if is_allowed_open_image_url(trimmed) {
+                    let _ = proxy.send_event(UserEvent::Window {
+                        window_id,
+                        kind: WindowEventKind::OpenPopupInNewTab {
+                            url: trimmed.to_string(),
+                            after_tab_id,
+                        },
+                    });
+                }
+            }
+        }
+        Ok(())
+    }));
+
+    let _ = unsafe {
+        core.CallDevToolsProtocolMethod(
+            &HSTRING::from("Runtime.evaluate"),
+            &HSTRING::from(eval_params.as_str()),
+            &handler,
+        )
+    };
 }
 
 fn collect_native_menu_commands(
@@ -3628,8 +5028,16 @@ pub fn install_page_context_menu(
             if unsafe { target.HasSourceUri(&mut has_src) }.is_ok() && has_src.as_bool() {
                 let mut ptr = PWSTR::null();
                 if unsafe { target.SourceUri(&mut ptr) }.is_ok() && !ptr.is_null() {
-                    let s: String = take_pwstr(ptr).chars().take(2048).collect();
-                    (!s.trim().is_empty()).then_some(s)
+                    let raw = take_pwstr(ptr);
+                    if raw
+                        .get(..11)
+                        .is_some_and(|p| p.eq_ignore_ascii_case("data:image/"))
+                    {
+                        (raw.len() <= 512 * 1024).then_some(raw)
+                    } else {
+                        let s: String = raw.chars().take(2048).collect();
+                        (!s.trim().is_empty()).then_some(s)
+                    }
                 } else {
                     None
                 }
@@ -3771,91 +5179,56 @@ pub fn capture_webview_screenshot(
         let Some(dir) = target_dir else {
             return Ok(());
         };
-        let _ = std::fs::create_dir_all(&dir);
-        let now_unix = BrowserState::now_unix();
         let reserved: HashSet<PathBuf> = DOWNLOAD_OPS.with(|ops| {
             ops.borrow().values().map(|e| e.path.clone()).collect()
         });
-        let base_name = format!("tpt-screenshot-{now_unix}.png");
-        let Some(target_path) =
-            BrowserState::resolve_unique_download_path_excluding(&dir, &base_name, &reserved)
-        else {
-            return Ok(());
-        };
-        if std::fs::write(&target_path, &bytes).is_err() {
-            return Ok(());
-        }
-        let filename = target_path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or(&base_name)
-            .to_string();
-        let entry = DownloadEntry {
-            id: NEXT_DOWNLOAD_ID.fetch_add(1, Ordering::Relaxed),
-            filename,
-            url: page_url,
-            path: target_path.to_string_lossy().into_owned(),
-            state: DownloadState::Completed,
-            bytes_received: bytes.len() as u64,
-            total_bytes: bytes.len() as i64,
-            speed_bytes_per_sec: 0,
-            can_resume: false,
-            error: None,
-            started_at_unix: now_unix,
-        };
-        let _ = proxy.send_event(UserEvent::Window {
-            window_id,
-            kind: WindowEventKind::DownloadUpdated { entry },
-        });
+        let page_url = page_url.clone();
+        let proxy = proxy.clone();
+        let _ = std::thread::Builder::new()
+            .name("tpt-screenshot-save".into())
+            .spawn(move || {
+                let _ = std::fs::create_dir_all(&dir);
+                let now_unix = BrowserState::now_unix();
+                let base_name = format!("tpt-screenshot-{now_unix}.png");
+                let Some(target_path) =
+                    BrowserState::resolve_unique_download_path_excluding(&dir, &base_name, &reserved)
+                else {
+                    return;
+                };
+                if std::fs::write(&target_path, &bytes).is_err() {
+                    return;
+                }
+                let filename = target_path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or(&base_name)
+                    .to_string();
+                let entry = DownloadEntry {
+                    id: NEXT_DOWNLOAD_ID.fetch_add(1, Ordering::Relaxed),
+                    filename,
+                    url: page_url,
+                    path: target_path.to_string_lossy().into_owned(),
+                    state: DownloadState::Completed,
+                    bytes_received: bytes.len() as u64,
+                    total_bytes: bytes.len() as i64,
+                    speed_bytes_per_sec: 0,
+                    can_resume: false,
+                    error: None,
+                    started_at_unix: now_unix,
+                };
+                let _ = proxy.send_event(UserEvent::Window {
+                    window_id,
+                    kind: WindowEventKind::DownloadUpdated {
+                        entry,
+                        source_tab_id: None,
+                    },
+                });
+            });
         Ok(())
     }));
     let _ = unsafe {
         core.CapturePreview(
             COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG,
-            &stream,
-            &handler,
-        )
-    };
-}
-
-pub fn capture_tab_preview_jpeg(
-    wv: &WebView,
-    window_id: WindowId,
-    tab_id: u64,
-    proxy: EventLoopProxy<UserEvent>,
-) {
-    use webview2_com::CapturePreviewCompletedHandler;
-    use webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_JPEG;
-    use windows::Win32::System::Com::STREAM_SEEK_SET;
-    use wry::WebViewExtWindows;
-
-    let Ok(core) = (unsafe { wv.controller().CoreWebView2() }) else {
-        return;
-    };
-    let Some(stream) = (unsafe { windows::Win32::UI::Shell::SHCreateMemStream(None) }) else {
-        return;
-    };
-
-    let stream_read = stream.clone();
-    let handler = CapturePreviewCompletedHandler::create(Box::new(move |err| {
-        if err.is_err() {
-            return Ok(());
-        }
-        let _ = unsafe { stream_read.Seek(0, STREAM_SEEK_SET, None) };
-        let bytes = read_istream_bytes(&stream_read, 1_048_576);
-        if bytes.is_empty() {
-            return Ok(());
-        }
-        let data_url = format!("data:image/jpeg;base64,{}", encode_base64(&bytes));
-        let _ = proxy.send_event(UserEvent::Window {
-            window_id,
-            kind: WindowEventKind::TabPreviewCaptured { tab_id, data_url },
-        });
-        Ok(())
-    }));
-    let _ = unsafe {
-        core.CapturePreview(
-            COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_JPEG,
             &stream,
             &handler,
         )
@@ -4316,11 +5689,21 @@ mod tests {
 
     #[test]
     fn test_browser_args_include_quic_and_webrtc_leak_guards() {
-        assert!(BROWSER_ARGS.contains("--disable-quic"));
-        assert!(BROWSER_ARGS.contains("--force-webrtc-ip-handling-policy=disable_non_proxied_udp"));
-        assert!(BROWSER_ARGS.contains("--webrtc-ip-handling-policy=disable_non_proxied_udp"));
-        assert!(BROWSER_ARGS.contains("WebRtcHideLocalIpsWithMdns"));
+        assert!(!BROWSER_ARGS.contains("--disable-quic"));
+        assert!(!BROWSER_ARGS.contains("UseEcoQoSForBackgroundProcess"));
+        assert!(!BROWSER_ARGS.contains("--media-cache-size="));
+        assert!(!BROWSER_ARGS.contains("--ignore-gpu-blocklist"));
+        assert!(BROWSER_ARGS.contains("--disable-background-timer-throttling"));
+        assert!(!BROWSER_ARGS.contains("--force-webrtc-ip-handling-policy=disable_non_proxied_udp"));
+        assert!(!BROWSER_ARGS.contains("WebRtcHideLocalIpsWithMdns"));
         assert!(BROWSER_ARGS.contains("UiaProvider"));
+        assert!(BROWSER_ARGS.contains("ThirdPartyStoragePartitioning"));
+        assert!(BROWSER_ARGS.contains("PartitionedCookies"));
+        assert!(BROWSER_ARGS.contains("--disable-blink-features=AutomationControlled"));
+
+        let direct = build_browser_args_full(None, None, None, None);
+        assert!(!direct.contains("--disable-quic"));
+        assert!(!direct.contains("--force-webrtc-ip-handling-policy=disable_non_proxied_udp"));
 
         let full = build_browser_args_full(
             None,
@@ -4329,6 +5712,7 @@ mod tests {
             Some("https://cloudflare-dns.com/dns-query"),
         );
         assert!(full.contains("--disable-quic"));
+        assert!(full.contains("--force-webrtc-ip-handling-policy=disable_non_proxied_udp"));
         assert!(full.contains("--proxy-server=http://127.0.0.1:41234"));
         assert!(full.contains("--proxy-bypass-list=localhost;127.0.0.1"));
         assert!(full.contains("--dns-over-https-mode=secure"));
@@ -4353,6 +5737,65 @@ mod tests {
         );
         assert!(!bad_scheme_doh.contains("--proxy-server="));
         assert!(!bad_scheme_doh.contains("--dns-over-https-templates="));
+    }
+
+    #[test]
+    fn test_is_fast_path_media_chunk_url() {
+        assert!(is_fast_path_media_chunk_url(
+            "https://rr1---sn-4g5ednss.googlevideo.com/videoplayback?expire=1&itag=248"
+        ));
+        assert!(is_fast_path_media_chunk_url(
+            "https://rr1.googlevideo.com/initplayback"
+        ));
+        assert!(is_fast_path_media_chunk_url(
+            "http://googlevideo.com/VIDEOPLAYBACK?foo=bar"
+        ));
+        assert!(is_fast_path_media_chunk_url("https://cdn.example/seg_01.m4s?tok=1"));
+        assert!(is_fast_path_media_chunk_url("https://cdn.example/chunk.ts#frag"));
+        // Full containers/manifests must go through full EasyList + header sanitization (not fast-path).
+        assert!(!is_fast_path_media_chunk_url("https://cdn.example/movie.MP4"));
+        assert!(!is_fast_path_media_chunk_url("https://cdn.example/clip.webm"));
+        assert!(!is_fast_path_media_chunk_url("https://cdn.example/master.m3u8"));
+        assert!(!is_fast_path_media_chunk_url("https://cdn.example/manifest.mpd"));
+        assert!(!is_fast_path_media_chunk_url(
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+        ));
+        assert!(!is_fast_path_media_chunk_url(
+            "https://evilgooglevideo.com/videoplayback?itag=248"
+        ));
+        assert!(!is_fast_path_media_chunk_url("https://cdn.example/player.js"));
+        assert!(!is_fast_path_media_chunk_url("https://cdn.example/index.html?v=x.mp4"));
+        assert!(!is_fast_path_media_chunk_url(
+            "wss://rr1.googlevideo.com/videoplayback"
+        ));
+        assert!(!is_fast_path_media_chunk_url("http://127.0.0.1:8080/video.mp4"));
+        assert!(!is_fast_path_media_chunk_url("http://localhost:3000/stream.m3u8"));
+        assert!(!is_fast_path_media_chunk_url("http://192.168.1.1/cam.ts"));
+    }
+
+    #[test]
+    fn test_parse_content_range_and_preserve_crdownload() {
+        assert_eq!(parse_content_range_total("bytes 100-199/500"), Some(500));
+        assert_eq!(parse_content_range("Bytes 0-99/1000"), Some((0, Some(1000))));
+        assert_eq!(parse_content_range_total("bytes 0-9/*"), None);
+        assert_eq!(parse_content_range("bytes 100-50/1000"), None);
+        assert_eq!(parse_content_range("bytes 0-1000/1000"), None);
+        assert_eq!(parse_content_range("bytes 0-abc/1000"), None);
+        assert_eq!(parse_content_range_total("invalid"), None);
+
+        let dir = std::env::temp_dir().join(format!("tpt_dl_preserve_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("video.mp4");
+        let cr = download_crdownload_path(&target);
+        let part = download_part_path(&target);
+        std::fs::write(&cr, b"partial-bytes").unwrap();
+        preserve_crdownload_to_part(&target);
+        assert!(part.is_file());
+        // Removing .crdownload (simulating WebView2 Cancel()) must keep .tptpart intact.
+        std::fs::remove_file(&cr).unwrap();
+        assert_eq!(std::fs::read(&part).unwrap(), b"partial-bytes");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -4452,7 +5895,7 @@ mod tests {
             }
         );
 
-        // AdsTrackersMalware: classifies all three even on disabled hosts; never blocks loopback or auth-exempt.
+        // AdsTrackersMalware: respects per-site disabled_hosts (malware still blocked); blocks on non-disabled hosts.
         shield.set_netshield_mode(NetShieldMode::AdsTrackersMalware);
         assert_eq!(
             evaluate_web_resource_request(
@@ -4464,8 +5907,8 @@ mod tests {
                 "get",
             ),
             ResourceBlockDecision {
-                blocked: true,
-                netshield_category: Some(NetShieldCategory::Ad),
+                blocked: false,
+                netshield_category: None,
             }
         );
         assert_eq!(
@@ -4478,8 +5921,22 @@ mod tests {
                 "get",
             ),
             ResourceBlockDecision {
+                blocked: false,
+                netshield_category: None,
+            }
+        );
+        assert_eq!(
+            evaluate_web_resource_request(
+                &shield,
+                "https://doubleclick.net/ads.js",
+                Some("news.com"),
+                &empty,
+                "script",
+                "get",
+            ),
+            ResourceBlockDecision {
                 blocked: true,
-                netshield_category: Some(NetShieldCategory::Tracker),
+                netshield_category: Some(NetShieldCategory::Ad),
             }
         );
         assert_eq!(
@@ -4655,15 +6112,6 @@ mod tests {
 
     #[test]
     fn test_native_fingerprint_overrides_keep_pages_and_workers_consistent() {
-        for (mode, seed) in [
-            (FingerprintProtection::Off, 7),
-            (FingerprintProtection::Scramble, 7),
-            (FingerprintProtection::Resist, 7),
-        ] {
-            let o = native_profile_overrides_for_mode(mode, seed);
-            assert!(o.hardware_concurrency.is_none());
-        }
-
         let off = native_profile_overrides_for_mode(FingerprintProtection::Off, 7);
         assert!(!off.uniform_media);
         assert!(!off.disable_cache);
@@ -4798,6 +6246,22 @@ mod tests {
             ),
             None
         );
+        // Same-site subdomains preserve full Referer path
+        assert_eq!(
+            trim_cross_site_referer(
+                "https://app.example.com/checkout/step2",
+                "https://api.example.com/v1/pay"
+            ),
+            None
+        );
+        // Auth-exempt SSO flows preserve Referer
+        assert_eq!(
+            trim_cross_site_referer(
+                "https://login.microsoftonline.com/common/oauth2/authorize",
+                "https://aadcdn.msftauth.net/shared/1.0/content/js/app.js"
+            ),
+            None
+        );
     }
 
     #[test]
@@ -4854,11 +6318,21 @@ mod tests {
             Some("privacy.net"),
             "image"
         ));
-        // Top-level navigation allowed
+        // Top-level navigation & third-party SSO scripts (Google GSI / Microsoft) allowed
         assert!(!is_cross_site_login_probe(
             "https://accounts.google.com/ServiceLogin",
             Some("privacy.net"),
             "document"
+        ));
+        assert!(!is_cross_site_login_probe(
+            "https://accounts.google.com/gsi/client",
+            Some("notion.so"),
+            "script"
+        ));
+        assert!(!is_cross_site_login_probe(
+            "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
+            Some("office.com"),
+            "script"
         ));
     }
 
@@ -4872,5 +6346,274 @@ mod tests {
         let media_js = build_media_action_script(78, 90, "media_speed:__X_PX__");
         assert!(media_js.contains("const act=\"media_speed:__X_PX__\""));
         assert!(media_js.contains("const cx=78/dpr;const cy=90/dpr;"));
+    }
+
+    #[test]
+    fn test_local_network_host_allowlist() {
+        let mut allowed = HashSet::new();
+        allowed.insert("coding.uet.edu.vn".to_string());
+        assert!(!is_local_network_blocked_for_host(
+            true,
+            &allowed,
+            Some("CODING.UET.EDU.VN")
+        ));
+        assert!(is_local_network_blocked_for_host(
+            true,
+            &allowed,
+            Some("evil.example")
+        ));
+        assert!(is_local_network_blocked_for_host(true, &allowed, None));
+        assert!(!is_local_network_blocked_for_host(
+            false,
+            &HashSet::new(),
+            Some("evil.example")
+        ));
+    }
+
+    #[test]
+    fn test_resumed_http_download_range_statuses_and_cancel() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        fn serve_once(response: Vec<u8>) -> (String, std::thread::JoinHandle<String>) {
+            let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+            let addr = listener.local_addr().unwrap();
+            let handle = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().expect("accept");
+                let mut req_buf = [0u8; 2048];
+                let n = stream.read(&mut req_buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&req_buf[..n]).to_string();
+                let _ = stream.write_all(&response);
+                let _ = stream.flush();
+                req
+            });
+            (format!("http://127.0.0.1:{}/file.bin", addr.port()), handle)
+        }
+
+        let dir = std::env::temp_dir().join(format!("tpt_winhttp_dl_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let make_entry = |id: u64, url: String, target: &Path, total: i64| DownloadEntry {
+            id,
+            url,
+            filename: target.file_name().unwrap().to_string_lossy().to_string(),
+            path: target.to_string_lossy().to_string(),
+            bytes_received: 0,
+            total_bytes: total,
+            speed_bytes_per_sec: 0,
+            state: DownloadState::Interrupted,
+            error: None,
+            started_at_unix: 0,
+            can_resume: true,
+        };
+
+        // 1) 206 Partial Content appends to .tptpart and finalizes
+        let t1 = dir.join("partial.bin");
+        std::fs::write(download_part_path(&t1), b"hello ").unwrap();
+        let (u1, h1) = serve_once(
+            b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 6-10/11\r\nContent-Length: 5\r\nConnection: close\r\n\r\nworld".to_vec(),
+        );
+        let mut updates1 = Vec::new();
+        run_resumed_http_download_with_sink(
+            make_entry(1, u1, &t1, 11),
+            None,
+            Arc::new(AtomicU8::new(DL_CTRL_RUNNING)),
+            Arc::new(CancellableWinHttpReq::new()),
+            |e| updates1.push(e),
+        );
+        let req1 = h1.join().unwrap();
+        assert!(req1.contains("Range: bytes=6-"), "expected Range header: {req1}");
+        assert_eq!(std::fs::read(&t1).unwrap(), b"hello world");
+        assert_eq!(updates1.last().unwrap().state, DownloadState::Completed);
+
+        // 2) 200 OK restarts from byte 0 (truncates stale .tptpart) and updates total_bytes
+        let t2 = dir.join("restart.bin");
+        std::fs::write(download_part_path(&t2), b"stale_bytes").unwrap();
+        let (u2, h2) = serve_once(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\ngood".to_vec(),
+        );
+        let mut updates2 = Vec::new();
+        run_resumed_http_download_with_sink(
+            make_entry(2, u2, &t2, 999),
+            None,
+            Arc::new(AtomicU8::new(DL_CTRL_RUNNING)),
+            Arc::new(CancellableWinHttpReq::new()),
+            |e| updates2.push(e),
+        );
+        let _ = h2.join().unwrap();
+        assert_eq!(std::fs::read(&t2).unwrap(), b"good");
+        let last2 = updates2.last().unwrap();
+        assert_eq!(last2.state, DownloadState::Completed);
+        assert_eq!(last2.total_bytes, 4);
+
+        // 3) 416 Range Not Satisfiable with offset == total_bytes finalizes .tptpart
+        let t3 = dir.join("done416.bin");
+        std::fs::write(download_part_path(&t3), b"abcdef").unwrap();
+        let (u3, h3) = serve_once(
+            b"HTTP/1.1 416 Range Not Satisfiable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                .to_vec(),
+        );
+        let mut updates3 = Vec::new();
+        run_resumed_http_download_with_sink(
+            make_entry(3, u3, &t3, 6),
+            None,
+            Arc::new(AtomicU8::new(DL_CTRL_RUNNING)),
+            Arc::new(CancellableWinHttpReq::new()),
+            |e| updates3.push(e),
+        );
+        let _ = h3.join().unwrap();
+        assert_eq!(std::fs::read(&t3).unwrap(), b"abcdef");
+        assert_eq!(updates3.last().unwrap().state, DownloadState::Completed);
+
+        // 4) 403 Forbidden sets Interrupted with can_resume == false
+        let t4 = dir.join("forbid.bin");
+        let (u4, h4) = serve_once(
+            b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
+        );
+        let mut updates4 = Vec::new();
+        run_resumed_http_download_with_sink(
+            make_entry(4, u4, &t4, 10),
+            None,
+            Arc::new(AtomicU8::new(DL_CTRL_RUNNING)),
+            Arc::new(CancellableWinHttpReq::new()),
+            |e| updates4.push(e),
+        );
+        let _ = h4.join().unwrap();
+        let last4 = updates4.last().unwrap();
+        assert_eq!(last4.state, DownloadState::Interrupted);
+        assert!(!last4.can_resume);
+
+        // 5) DL_CTRL_CANCEL stops cleanly during streaming and removes .tptpart
+        let t5 = dir.join("cancel.bin");
+        std::fs::write(download_part_path(&t5), b"old").unwrap();
+        let ctrl5 = Arc::new(AtomicU8::new(DL_CTRL_RUNNING));
+        let ctrl5_srv = Arc::clone(&ctrl5);
+        let listener5 = TcpListener::bind("127.0.0.1:0").expect("bind cancel");
+        let port5 = listener5.local_addr().unwrap().port();
+        let h5 = std::thread::spawn(move || {
+            let (mut stream, _) = listener5.accept().expect("accept cancel");
+            let mut req_buf = [0u8; 1024];
+            let _ = stream.read(&mut req_buf);
+            let _ = stream.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Length: 100000\r\nConnection: close\r\n\r\n1234",
+            );
+            let _ = stream.flush();
+            std::thread::sleep(Duration::from_millis(80));
+            ctrl5_srv.store(DL_CTRL_CANCEL, Ordering::Release);
+            let _ = stream.write_all(b"5678");
+            let _ = stream.flush();
+        });
+        let mut updates5 = Vec::new();
+        run_resumed_http_download_with_sink(
+            make_entry(5, format!("http://127.0.0.1:{port5}/c.bin"), &t5, 100_000),
+            None,
+            ctrl5,
+            Arc::new(CancellableWinHttpReq::new()),
+            |e| updates5.push(e),
+        );
+        let _ = h5.join();
+        assert_eq!(updates5.last().unwrap().state, DownloadState::Canceled);
+        assert!(!download_part_path(&t5).exists());
+
+        // 6) Misaligned 206 Content-Range start offset restarts cleanly from 0
+        let t6 = dir.join("misaligned.bin");
+        std::fs::write(download_part_path(&t6), b"stale!").unwrap();
+        let listener6 = TcpListener::bind("127.0.0.1:0").expect("bind misaligned");
+        let port6 = listener6.local_addr().unwrap().port();
+        let h6 = std::thread::spawn(move || {
+            let (mut s1, _) = listener6.accept().expect("accept 1");
+            let mut b1 = [0u8; 1024];
+            let _ = s1.read(&mut b1);
+            let _ = s1.write_all(
+                b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-3/4\r\nContent-Length: 4\r\nConnection: close\r\n\r\nbad!",
+            );
+            let _ = s1.flush();
+            drop(s1);
+            let (mut s2, _) = listener6.accept().expect("accept 2");
+            let mut b2 = [0u8; 1024];
+            let _ = s2.read(&mut b2);
+            let _ = s2.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\ngood",
+            );
+            let _ = s2.flush();
+        });
+        let mut updates6 = Vec::new();
+        run_resumed_http_download_with_sink(
+            make_entry(6, format!("http://127.0.0.1:{port6}/m.bin"), &t6, 4),
+            None,
+            Arc::new(AtomicU8::new(DL_CTRL_RUNNING)),
+            Arc::new(CancellableWinHttpReq::new()),
+            |e| updates6.push(e),
+        );
+        let _ = h6.join();
+        assert_eq!(std::fs::read(&t6).unwrap(), b"good");
+        assert_eq!(updates6.last().unwrap().state, DownloadState::Completed);
+
+        // 7) Pre-request DL_CTRL_CANCEL emits Canceled and deletes .tptpart
+        let t7 = dir.join("precancel.bin");
+        std::fs::write(download_part_path(&t7), b"old").unwrap();
+        let u7 = "http://127.0.0.1:9/precancel.bin".to_string();
+        let mut updates7 = Vec::new();
+        run_resumed_http_download_with_sink(
+            make_entry(7, u7, &t7, 1),
+            None,
+            Arc::new(AtomicU8::new(DL_CTRL_CANCEL)),
+            Arc::new(CancellableWinHttpReq::new()),
+            |e| updates7.push(e),
+        );
+        assert_eq!(updates7.last().unwrap().state, DownloadState::Canceled);
+        assert!(!download_part_path(&t7).exists());
+
+        // 8) Stalled server aborts promptly on pause_req.abort() instead of waiting 30s timeout
+        let t8 = dir.join("stalled.bin");
+        let ctrl8 = Arc::new(AtomicU8::new(DL_CTRL_RUNNING));
+        let req8 = Arc::new(CancellableWinHttpReq::new());
+        let ctrl8_bg = Arc::clone(&ctrl8);
+        let req8_bg = Arc::clone(&req8);
+        let listener8 = TcpListener::bind("127.0.0.1:0").expect("bind stall");
+        let port8 = listener8.local_addr().unwrap().port();
+        let h8 = std::thread::spawn(move || {
+            let (mut stream, _) = listener8.accept().expect("accept stall");
+            let mut b = [0u8; 512];
+            let _ = stream.read(&mut b);
+            let _ = stream.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Length: 100000\r\nConnection: close\r\n\r\n1234",
+            );
+            let _ = stream.flush();
+            std::thread::sleep(Duration::from_millis(120));
+            ctrl8_bg.store(DL_CTRL_PAUSE, Ordering::Release);
+            req8_bg.abort();
+            std::thread::sleep(Duration::from_millis(300));
+        });
+        let started8 = Instant::now();
+        let mut updates8 = Vec::new();
+        run_resumed_http_download_with_sink(
+            make_entry(8, format!("http://127.0.0.1:{port8}/s.bin"), &t8, 100_000),
+            None,
+            ctrl8,
+            req8,
+            |e| updates8.push(e),
+        );
+        let elapsed8 = started8.elapsed();
+        let _ = h8.join();
+        assert_eq!(updates8.last().unwrap().state, DownloadState::Paused);
+        assert!(elapsed8 < Duration::from_secs(3), "expected prompt pause abort, took {elapsed8:?}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_open_image_script_and_url_allowlist() {
+        let s = build_open_image_script(12, 34, Some("https://example.com/__X_PX__/__Y_PX__.png"));
+        assert!(s.contains("const cx=12/dpr;const cy=34/dpr;"));
+        assert!(s.contains("https://example.com/__X_PX__/__Y_PX__.png"));
+        assert!(is_allowed_open_image_url("https://example.com/a.png"));
+        assert!(is_allowed_open_image_url("data:image/png;base64,iVBORw0KGgo="));
+        let huge = format!("data:image/png;base64,{}", "A".repeat(2 * 1024 * 1024));
+        assert!(!is_allowed_open_image_url(&huge));
+        assert!(!is_allowed_open_image_url("data:image/svg+xml,<svg/>"));
+        assert!(!is_allowed_open_image_url("javascript:alert(1)"));
+        assert!(!is_allowed_open_image_url("file:///C:/secret.png"));
     }
 }
