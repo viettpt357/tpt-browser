@@ -327,6 +327,8 @@ pub struct UiSyncPayload {
     pub estimated_ram_saved_mb: usize,
     pub tabs: Vec<UiTabItem>,
     pub bookmarks: Vec<BookmarkNode>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bookmarks_unchanged: bool,
     pub history: Vec<HistoryEntry>,
     pub history_auto_delete: HistoryAutoDelete,
     pub downloads: Vec<UiDownloadItem>,
@@ -845,6 +847,7 @@ fn build_sync_payload_inner(
         estimated_ram_saved_mb: hibernated_tabs_count * ESTIMATED_MB_PER_HIBERNATED_TAB,
         tabs: tab_items,
         bookmarks: state.bookmarks.clone(),
+        bookmarks_unchanged: false,
         history: if include_history {
             state.history.clone()
         } else {

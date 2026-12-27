@@ -211,12 +211,15 @@ class TestTier1F1ToolbarButton(_BaseUiTier1):
             active_downloads_count=1,
             vpn=make_vpn_snapshot(enabled=True, latency_ms=19, active_server_name="Proton CH #1"),
         ))
-        self.ui.eval_main(
+        has_find_bar = self.ui.eval_main(
             """() => {
-                document.getElementById('feature-tray')?.classList.add('open');
-                document.getElementById('find-bar')?.classList.add('open');
+                const fb = document.getElementById('find-bar');
+                if (!fb) return false;
+                fb.classList.add('open');
+                return true;
             }"""
         )
+        self.assertTrue(has_find_bar, "Expected #find-bar in chrome.html")
         box = self.ui.bounding_box("#btn-vpn")
         self.assertIsNotNone(box)
         assert box is not None
@@ -428,7 +431,7 @@ class TestTier1F4OutOfBoxConnectivity(unittest.TestCase):
                 "bypass_domains": [],
                 "servers": [],
             }
-            with BrowserSandbox(vpn_config=vpn_cfg) as sb:
+            with BrowserSandbox(vpn_config=vpn_cfg, state_overrides={"block_local_network": False}) as sb:
                 sb.launch(f"{origin.base_url}/probe")
                 ok = sb.wait_for(lambda: any(r.path == "/probe" for r in origin.snapshot_requests()), timeout=10.0)
                 self.assertTrue(ok, "Browser blackholed traffic with default enabled VPN and no local daemon")
@@ -445,6 +448,24 @@ class TestTier1F4OutOfBoxConnectivity(unittest.TestCase):
 
     def test_f4_03_ui_displays_direct_doh_or_fallback_reachable_status(self) -> None:
         with PatchrightUiPage_ctx("bookmark_popup.html", width=360, height=640) as ui:
+            # 1) Direct DoH mode shows .is-doh and explicitly states IP is not hidden
+            ui.push_popup_state({
+                "mode": "vpn_menu",
+                "is_incognito": False,
+                "vpn": make_vpn_snapshot(
+                    enabled=True,
+                    active_server_id="direct-doh",
+                    active_server_name="Direct Encrypted DoH",
+                    fallback_active=False,
+                    last_error=None,
+                ),
+            })
+            doh_txt = ui.page.inner_text("#vpn-menu-title")
+            self.assertRegex(doh_txt, r"(?i)Encrypted DNS Only|IP Not Hidden")
+            is_doh = ui.eval_main("() => Boolean(document.querySelector('.vpn-hero.is-doh'))")
+            self.assertTrue(is_doh, "Expected .vpn-hero.is-doh class for Direct DoH status")
+
+            # 2) Fallback active (proxy failed with Kill Switch OFF) shows .is-error and Real IP Exposed warning
             ui.push_popup_state({
                 "mode": "vpn_menu",
                 "is_incognito": False,
@@ -453,13 +474,13 @@ class TestTier1F4OutOfBoxConnectivity(unittest.TestCase):
                     active_server_id="direct-doh",
                     active_server_name="Direct Encrypted DoH",
                     fallback_active=True,
-                    last_error=None,
+                    last_error="Upstream unreachable",
                 ),
             })
-            txt = ui.page.inner_text("#vpn-menu-title")
-            self.assertRegex(txt, r"(?i)DoH|Direct|Protected|Fallback")
-            is_doh = ui.eval_main("() => Boolean(document.querySelector('.vpn-hero.is-doh'))")
-            self.assertTrue(is_doh, "Expected .vpn-hero.is-doh class for Direct DoH status")
+            fb_txt = ui.page.inner_text("#vpn-menu-title")
+            self.assertRegex(fb_txt, r"(?i)Fallback Active|Real IP Exposed")
+            is_err = ui.eval_main("() => Boolean(document.querySelector('.vpn-hero.is-error'))")
+            self.assertTrue(is_err, "Expected .vpn-hero.is-error class when fallback_active is true")
 
     def test_f4_04_browser_http11_query_only_and_keepalive_subresources(self) -> None:
         host_map = {
@@ -480,7 +501,7 @@ class TestTier1F4OutOfBoxConnectivity(unittest.TestCase):
                     make_vpn_server("s1", "S1", "CH", "CH", "Zurich", "socks5", socks.host, socks.port),
                 ],
             }
-            with BrowserSandbox(vpn_config=vpn_cfg) as sb:
+            with BrowserSandbox(vpn_config=vpn_cfg, state_overrides={"block_local_network": False}) as sb:
                 sb.launch(f"http://assets.test:{origin.port}/multi-asset")
                 ok = sb.wait_for(
                     lambda: any(r.path == "/" and "query_script" in r.query for r in origin.snapshot_requests())
@@ -502,7 +523,7 @@ class TestTier1F4OutOfBoxConnectivity(unittest.TestCase):
                     make_vpn_server("dead-local", "Dead Local", "US", "US", "NYC", "socks5", "127.0.0.1", unused_port),
                 ],
             }
-            with BrowserSandbox(vpn_config=vpn_cfg) as sb:
+            with BrowserSandbox(vpn_config=vpn_cfg, state_overrides={"block_local_network": False}) as sb:
                 sb.launch(f"{origin.base_url}/probe")
                 ok = sb.wait_for(lambda: any(r.path == "/probe" for r in origin.snapshot_requests()), timeout=10.0)
                 self.assertTrue(ok, "Browser failed to fall back when kill_switch=False and upstream closed")
@@ -573,7 +594,7 @@ class TestTier1F5MultiRegionAndQuickConnect(unittest.TestCase):
                     make_vpn_server("ch-zurich", "CH Zurich", "CH", "CH", "Zurich", "socks5", ch_proxy.host, ch_proxy.port),
                 ],
             }
-            with BrowserSandbox(vpn_config=vpn_cfg) as sb:
+            with BrowserSandbox(vpn_config=vpn_cfg, state_overrides={"block_local_network": False}) as sb:
                 sb.launch(f"http://region.test:{origin.port}/probe")
                 ok = sb.wait_for(lambda: any(r.path == "/probe" for r in origin.snapshot_requests()), timeout=10.0)
                 self.assertTrue(ok, "Origin did not receive /probe via selected CH proxy")
@@ -618,7 +639,7 @@ class TestTier1F6KillSwitch(unittest.TestCase):
                     make_vpn_server("dead-custom", "Dead Custom", "CH", "CH", "Zurich", "socks5", "127.0.0.1", dead_port),
                 ],
             }
-            with BrowserSandbox(vpn_config=vpn_cfg) as sb:
+            with BrowserSandbox(vpn_config=vpn_cfg, state_overrides={"block_local_network": False}) as sb:
                 sb.launch(f"http://127.0.0.2:{origin.port}/probe")
                 sb.assert_stays_alive_and_blocked(
                     lambda: len(origin.snapshot_requests()) == 0,
@@ -640,7 +661,7 @@ class TestTier1F6KillSwitch(unittest.TestCase):
                     make_vpn_server("dead-custom", "Dead Custom", "CH", "CH", "Zurich", "socks5", "127.0.0.1", dead_port),
                 ],
             }
-            with BrowserSandbox(vpn_config=vpn_cfg) as sb:
+            with BrowserSandbox(vpn_config=vpn_cfg, state_overrides={"block_local_network": False}) as sb:
                 sb.launch(f"http://127.0.0.2:{origin.port}/probe")
                 ok = sb.wait_for(lambda: any(r.path == "/probe" for r in origin.snapshot_requests()), timeout=10.0)
                 self.assertTrue(ok, "Kill Switch OFF should fall back to direct connection")
@@ -655,7 +676,7 @@ class TestTier1F6KillSwitch(unittest.TestCase):
                 "bypass_domains": [],
                 "servers": [make_vpn_server("live-s", "Live", "CH", "CH", "Zurich", "socks5", socks.host, socks.port)],
             }
-            with BrowserSandbox(vpn_config=vpn_cfg) as sb:
+            with BrowserSandbox(vpn_config=vpn_cfg, state_overrides={"block_local_network": False}) as sb:
                 sb.launch(f"http://live.test:{origin.port}/probe")
                 ok = sb.wait_for(lambda: any(r.path == "/probe" for r in origin.snapshot_requests()), timeout=10.0)
                 self.assertTrue(ok, "Kill Switch ON with live proxy failed to reach origin")
@@ -686,7 +707,7 @@ class TestTier1F7SplitTunneling(unittest.TestCase):
                 "auto_optimize_route": False,
                 "servers": [make_vpn_server("dead-custom", "Dead", "CH", "CH", "Zurich", "socks5", "127.0.0.1", dead_port)],
             }
-            with BrowserSandbox(vpn_config=vpn_cfg) as sb:
+            with BrowserSandbox(vpn_config=vpn_cfg, state_overrides={"block_local_network": False}) as sb:
                 sb.launch(f"http://127.0.0.2:{origin.port}/probe")
                 ok = sb.wait_for(lambda: any(r.path == "/probe" for r in origin.snapshot_requests()), timeout=10.0)
                 self.assertTrue(ok, "Bypassed 127.0.0.2 did not reach origin directly")
@@ -706,7 +727,7 @@ class TestTier1F7SplitTunneling(unittest.TestCase):
                 "bypass_domains": ["*.split-bypass.test"],
                 "servers": [make_vpn_server("live-s", "Live", "CH", "CH", "Zurich", "socks5", socks.host, socks.port)],
             }
-            with BrowserSandbox(vpn_config=vpn_cfg) as sb:
+            with BrowserSandbox(vpn_config=vpn_cfg, state_overrides={"block_local_network": False}) as sb:
                 sb.launch(f"http://sub.split-bypass.test:{origin.port}/probe")
                 ok = sb.wait_for(lambda: any(r.path == "/probe" for r in origin.snapshot_requests()), timeout=10.0)
                 self.assertTrue(ok, "Wildcard *.split-bypass.test bypass did not reach origin")
@@ -726,7 +747,7 @@ class TestTier1F7SplitTunneling(unittest.TestCase):
                 "bypass_domains": ["127.0.0.0/8"],
                 "servers": [make_vpn_server("live-s", "Live", "CH", "CH", "Zurich", "socks5", socks.host, socks.port)],
             }
-            with BrowserSandbox(vpn_config=vpn_cfg) as sb:
+            with BrowserSandbox(vpn_config=vpn_cfg, state_overrides={"block_local_network": False}) as sb:
                 sb.launch(f"http://127.0.0.2:{origin.port}/probe")
                 ok = sb.wait_for(lambda: any(r.path == "/probe" for r in origin.snapshot_requests()), timeout=10.0)
                 self.assertTrue(ok, "CIDR 127.0.0.0/8 bypass did not reach origin")
@@ -742,7 +763,7 @@ class TestTier1F7SplitTunneling(unittest.TestCase):
                 "bypass_domains": ["other.local"],
                 "servers": [make_vpn_server("live-s", "Live", "CH", "CH", "Zurich", "socks5", socks.host, socks.port)],
             }
-            with BrowserSandbox(vpn_config=vpn_cfg) as sb:
+            with BrowserSandbox(vpn_config=vpn_cfg, state_overrides={"block_local_network": False}) as sb:
                 sb.launch(f"http://proxied.test:{origin.port}/probe")
                 ok = sb.wait_for(lambda: any(r.path == "/probe" for r in origin.snapshot_requests()), timeout=10.0)
                 self.assertTrue(ok)
@@ -783,7 +804,7 @@ class TestTier1F8DnsDohAndWebRtc(unittest.TestCase):
                 "bypass_domains": [],
                 "servers": [make_vpn_server("live-s", "Live", "CH", "CH", "Zurich", "socks5", socks.host, socks.port)],
             }
-            with BrowserSandbox(vpn_config=vpn_cfg) as sb:
+            with BrowserSandbox(vpn_config=vpn_cfg, state_overrides={"block_local_network": False}) as sb:
                 sb.launch(f"http://dns-leak-check.test:{origin.port}/probe")
                 ok = sb.wait_for(lambda: any(r.path == "/probe" for r in origin.snapshot_requests()), timeout=10.0)
                 self.assertTrue(ok)
@@ -801,7 +822,7 @@ class TestTier1F8DnsDohAndWebRtc(unittest.TestCase):
                 "bypass_domains": [],
                 "servers": [make_vpn_server("live-s", "Live", "CH", "CH", "Zurich", "socks5", socks.host, socks.port)],
             }
-            with BrowserSandbox(vpn_config=vpn_cfg) as sb:
+            with BrowserSandbox(vpn_config=vpn_cfg, state_overrides={"block_local_network": False}) as sb:
                 sb.launch(f"http://webrtc.test:{origin.port}/webrtc-check")
                 ok = sb.wait_for(lambda: any(r.path == "/echo" and r.method == "POST" for r in origin.snapshot_requests()), timeout=12.0)
                 self.assertTrue(ok, "WebRTC check page did not post ICE candidate report to /echo")
@@ -827,7 +848,7 @@ class TestTier1F8DnsDohAndWebRtc(unittest.TestCase):
                     make_vpn_server("direct-doh", "Direct DoH", "INTL", "INTL", "Auto", "direct_doh", "127.0.0.1", 0, builtin=True),
                 ],
             }
-            with BrowserSandbox(vpn_config=vpn_cfg) as sb:
+            with BrowserSandbox(vpn_config=vpn_cfg, state_overrides={"block_local_network": False}) as sb:
                 sb.launch(f"http://directdoh.test:{origin.port}/probe")
                 ok = sb.wait_for(lambda: any(r.path == "/probe" for r in origin.snapshot_requests()), timeout=10.0)
                 self.assertTrue(ok, "DirectDoh mode failed to reach origin")
@@ -1025,7 +1046,7 @@ class TestTier1F10MultiHopAndProtocolPort(unittest.TestCase):
                     make_vpn_server("exit", "Exit US", "US", "US", "NYC", "socks5", pair.exit.host, pair.exit.port),
                 ],
             }
-            with BrowserSandbox(vpn_config=vpn_cfg) as sb:
+            with BrowserSandbox(vpn_config=vpn_cfg, state_overrides={"block_local_network": False}) as sb:
                 sb.launch(f"http://multihop.test:{origin.port}/probe")
                 ok = sb.wait_for(lambda: any(r.path == "/probe" for r in origin.snapshot_requests()), timeout=10.0)
                 self.assertTrue(ok, "Origin did not receive /probe over multi-hop chain")
@@ -1043,7 +1064,7 @@ class TestTier1F10MultiHopAndProtocolPort(unittest.TestCase):
                     make_vpn_server("http1", "HTTP Relay", "NL", "NL", "Amsterdam", "http", http_proxy.host, http_proxy.port),
                 ],
             }
-            with BrowserSandbox(vpn_config=vpn_cfg) as sb:
+            with BrowserSandbox(vpn_config=vpn_cfg, state_overrides={"block_local_network": False}) as sb:
                 sb.launch(f"http://httprelay.test:{origin.port}/probe")
                 ok = sb.wait_for(lambda: any(r.path == "/probe" for r in origin.snapshot_requests()), timeout=10.0)
                 self.assertTrue(ok, "HTTP proxy relay failed to deliver /probe")
@@ -1070,7 +1091,7 @@ class TestTier1F10MultiHopAndProtocolPort(unittest.TestCase):
                     make_vpn_server("s1", "Override Target", "CH", "CH", "Zurich", "socks5", "127.0.0.1", dead_port),
                 ],
             }
-            with BrowserSandbox(vpn_config=vpn_cfg) as sb:
+            with BrowserSandbox(vpn_config=vpn_cfg, state_overrides={"block_local_network": False}) as sb:
                 sb.launch(f"http://portov.test:{origin.port}/probe")
                 ok = sb.wait_for(lambda: any(r.path == "/probe" for r in origin.snapshot_requests()), timeout=10.0)
                 self.assertTrue(ok, "port_override did not route traffic to overridden live SOCKS5 port")
@@ -1129,7 +1150,7 @@ class TestTier1F11ExitLagOptimizer(unittest.TestCase):
                     make_vpn_server("fast", "Fast Node", "SG", "SG", "Singapore", "socks5", fast_proxy.host, fast_proxy.port),
                 ],
             }
-            with BrowserSandbox(vpn_config=vpn_cfg) as sb:
+            with BrowserSandbox(vpn_config=vpn_cfg, state_overrides={"block_local_network": False}) as sb:
                 sb.launch(f"http://exitlag.test:{origin.port}/probe")
                 ok = sb.wait_for(lambda: any(r.path == "/probe" for r in origin.snapshot_requests()), timeout=12.0)
                 self.assertTrue(ok, "Origin did not receive /probe")
@@ -1151,7 +1172,7 @@ class TestTier1F11ExitLagOptimizer(unittest.TestCase):
                     make_vpn_server("fast", "Fast Node", "JP", "JP", "Tokyo", "socks5", fast_proxy.host, fast_proxy.port),
                 ],
             }
-            with BrowserSandbox(vpn_config=vpn_cfg) as sb:
+            with BrowserSandbox(vpn_config=vpn_cfg, state_overrides={"block_local_network": False}) as sb:
                 sb.launch(f"http://exitlag2.test:{origin.port}/probe")
                 ok = sb.wait_for(lambda: any(r.path == "/probe" for r in origin.snapshot_requests()), timeout=12.0)
                 self.assertTrue(ok, "ExitLag optimizer failed to route around dead candidate to fast relay")
@@ -1167,7 +1188,7 @@ class TestTier1F11ExitLagOptimizer(unittest.TestCase):
                 "auto_optimize_route": True,
                 "servers": [make_vpn_server("s1", "S1", "CH", "CH", "Zurich", "socks5", socks.host, socks.port)],
             }
-            with BrowserSandbox(vpn_config=vpn_cfg) as sb:
+            with BrowserSandbox(vpn_config=vpn_cfg, state_overrides={"block_local_network": False}) as sb:
                 before_bytes = sb.state_path.read_bytes()
                 sb.launch(f"http://incog.test:{origin.port}/probe")
                 ok = sb.wait_for(lambda: any(r.path == "/probe" for r in origin.snapshot_requests()), timeout=10.0)

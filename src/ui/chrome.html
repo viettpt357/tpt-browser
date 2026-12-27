@@ -290,6 +290,7 @@
     opacity: 1;
   }
   .tab-strip {
+    position: relative;
     display: flex;
     align-items: stretch;
     height: 40px;
@@ -3385,6 +3386,7 @@
         });
       };
 
+      let newlyAddedWrap = null;
       if (tabsStructSig === lastTabsStructSig && strip.querySelectorAll('.tab-wrap:not(.tab-exit)').length === tabs.length) {
         // Fast path for Ctrl+Tab / tab click: toggle active/divider classes with 0 DOM churn
         updateActiveDividers();
@@ -3716,6 +3718,7 @@
                 }
               } else {
                 if (existingById.size > 0) {
+                  newlyAddedWrap = fresh;
                   fresh.classList.add('tab-enter');
                   fresh.addEventListener('animationend', () => {
                     fresh.classList.remove('tab-enter');
@@ -3732,16 +3735,37 @@
         }
       }
 
+      updateTabScrollArrows();
+      let scrollTargetWrap = null;
       if (activeTabId !== lastActiveTabId) {
         lastActiveTabId = activeTabId;
         const activeTabEl = strip.querySelector('.tab.active');
-        if (activeTabEl) {
+        scrollTargetWrap = activeTabEl ? activeTabEl.closest('.tab-wrap') : null;
+      } else if (newlyAddedWrap && newlyAddedWrap.isConnected) {
+        scrollTargetWrap = newlyAddedWrap;
+      }
+      if (scrollTargetWrap) {
+        if (document.body.classList.contains('vertical-tabs')) {
           const sr = strip.getBoundingClientRect();
-          const tr = activeTabEl.getBoundingClientRect();
-          if ((tr.left < sr.left || tr.right > sr.right - 36) && typeof activeTabEl.scrollIntoView === 'function') {
-            cancelTabScrollAnim();
+          const tr = scrollTargetWrap.getBoundingClientRect();
+          if ((tr.top < sr.top || tr.bottom > sr.bottom) && typeof scrollTargetWrap.scrollIntoView === 'function') {
             const behavior = (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) ? 'auto' : 'smooth';
-            activeTabEl.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior });
+            scrollTargetWrap.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior });
+          }
+        } else {
+          const curScroll = strip.scrollLeft;
+          const visibleWidth = Math.max(0, strip.clientWidth - 38);
+          const wrapLeft = scrollTargetWrap.offsetLeft;
+          const wrapRight = wrapLeft + scrollTargetWrap.offsetWidth;
+          let delta = 0;
+          if (wrapLeft < curScroll) {
+            delta = wrapLeft - curScroll;
+          } else if (wrapRight > curScroll + visibleWidth) {
+            delta = wrapRight - (curScroll + visibleWidth);
+          }
+          if (Math.abs(delta) > 1) {
+            cancelTabScrollAnim();
+            scrollTabStripBy(delta);
           }
         }
       }
@@ -3749,6 +3773,11 @@
     }
 
     // 6. Render Bookmarks
+    if (state.bookmarks_unchanged && Array.isArray(window.__tptLastBookmarks)) {
+      state.bookmarks = window.__tptLastBookmarks;
+    } else if (Array.isArray(state.bookmarks)) {
+      window.__tptLastBookmarks = state.bookmarks;
+    }
     const toolbar = document.querySelector('.toolbar');
     const bmBar = document.getElementById('bookmarks-bar');
     const vis = state.bookmark_bar_visibility || 'always';

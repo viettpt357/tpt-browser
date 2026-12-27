@@ -11,6 +11,7 @@ use crate::url_cleaner::{extract_host, is_http_or_https};
 
 const MAX_HISTORY_ENTRIES: usize = 500;
 const MAX_DOWNLOAD_ENTRIES: usize = 200;
+const MAX_CREDENTIAL_ENTRIES: usize = 2000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -771,27 +772,10 @@ pub fn normalize_permission_origin(raw: &str) -> Option<String> {
     if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
         return None;
     }
-    let with_scheme = if trimmed.contains("://") {
-        trimmed.to_string()
+    if trimmed.contains("://") {
+        normalize_credential_origin(trimmed)
     } else {
-        format!("https://{trimmed}")
-    };
-    let parsed = url::Url::parse(&with_scheme).ok()?;
-    if !matches!(parsed.scheme(), "http" | "https") {
-        return None;
-    }
-    let host = parsed.host_str()?.trim_end_matches('.').to_ascii_lowercase();
-    if host.is_empty() {
-        return None;
-    }
-    let formatted_host = if host.contains(':') && !host.starts_with('[') {
-        format!("[{host}]")
-    } else {
-        host
-    };
-    match parsed.port() {
-        Some(port) => Some(format!("{}://{formatted_host}:{port}", parsed.scheme())),
-        None => Some(format!("{}://{formatted_host}", parsed.scheme())),
+        normalize_credential_origin(&format!("https://{trimmed}"))
     }
 }
 
@@ -1484,6 +1468,9 @@ impl BrowserState {
             existing.updated_at = now_unix;
             return Ok(existing.id);
         }
+        if self.credentials.len() >= MAX_CREDENTIAL_ENTRIES {
+            return Err("Credential storage limit reached".to_string());
+        }
         let next_id = self
             .credentials
             .iter()
@@ -2120,6 +2107,7 @@ impl BrowserState {
             }
         }
         loaded.downloads.truncate(MAX_DOWNLOAD_ENTRIES);
+        loaded.credentials.truncate(MAX_CREDENTIAL_ENTRIES);
         loaded.custom_accent_hex = loaded
             .custom_accent_hex
             .as_deref()

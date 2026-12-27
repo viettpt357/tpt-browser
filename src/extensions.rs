@@ -639,39 +639,6 @@ fn stream_extract_zip_via_tar(temp_zip_path: &Path, dest_dir: &Path) -> Result<(
     Ok(())
 }
 
-pub fn validate_verbose_tar_listing(stdout: &str) -> bool {
-    let mut total_bytes: u64 = 0;
-    let mut count: usize = 0;
-    for raw_line in stdout.lines() {
-        let line = raw_line.trim();
-        if line.is_empty() {
-            continue;
-        }
-        count += 1;
-        if count > MAX_EXTENSION_ENTRY_COUNT {
-            return false;
-        }
-        let mut parts = line.split_whitespace();
-        let Some(mode) = parts.next() else {
-            return false;
-        };
-        if !(mode.starts_with('-') || mode.starts_with('d')) || line.contains(" -> ") {
-            return false;
-        }
-        let Some(size_str) = parts.nth(3) else {
-            return false;
-        };
-        let Ok(sz) = size_str.parse::<u64>() else {
-            return false;
-        };
-        total_bytes = total_bytes.saturating_add(sz);
-        if total_bytes > MAX_EXTENSION_UNCOMPRESSED_BYTES {
-            return false;
-        }
-    }
-    true
-}
-
 fn verify_extracted_tree_safe(
     dir: &Path,
     canon_root: &Path,
@@ -883,21 +850,6 @@ mod tests {
         assert!(!validate_archive_entry_path("\\Windows\\System32\\x.dll"));
         assert!(!validate_archive_entry_path("C:\\Windows\\foo"));
         assert!(!validate_archive_entry_path("foo:bar"));
-        assert!(validate_verbose_tar_listing(
-            "-rw-rw-r--  0 0      0        1140 Dec 15 18:00 manifest.json\n"
-        ));
-        assert!(!validate_verbose_tar_listing(
-            "lrwxrwxrwx  0 0      0           0 Dec 15 18:00 evil -> C:\\Windows\\win.ini\n"
-        ));
-        assert!(!validate_verbose_tar_listing(
-            "hrwxr-xr-x  0 0      0           0 Dec 15 18:00 hard -> target\n"
-        ));
-        assert!(!validate_verbose_tar_listing(
-            "crw-rw-rw-  0 0      0       1, 3 Dec 15 18:00 devnull\n"
-        ));
-        assert!(!validate_verbose_tar_listing(
-            "-rw-rw-r--  0 0      0   not_a_num Dec 15 18:00 manifest.json\n"
-        ));
         assert!(!validate_archive_entry_path("CON"));
         assert!(!validate_archive_entry_path("sub/nul.txt"));
         assert!(!validate_archive_entry_path("bad|name.js"));

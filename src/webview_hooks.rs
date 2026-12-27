@@ -2116,52 +2116,9 @@ pub fn is_cross_site_login_probe(request_url: &str, tab_host: Option<&str>, req_
     let Some(req_host) = parsed.host_str().map(|h| h.trim_end_matches('.').to_ascii_lowercase()) else {
         return false;
     };
-    let registrable = |h: &str| -> String {
-        let parts: Vec<&str> = h.split('.').filter(|p| !p.is_empty()).collect();
-        if parts.len() >= 3 {
-            let sld = format!("{}.{}", parts[parts.len() - 2], parts[parts.len() - 1]);
-            let is_two_part_tld = matches!(
-                sld.as_str(),
-                "co.uk"
-                    | "org.uk"
-                    | "ac.uk"
-                    | "gov.uk"
-                    | "com.vn"
-                    | "net.vn"
-                    | "org.vn"
-                    | "edu.vn"
-                    | "com.au"
-                    | "net.au"
-                    | "org.au"
-                    | "co.jp"
-                    | "ne.jp"
-                    | "or.jp"
-                    | "co.kr"
-                    | "or.kr"
-                    | "com.br"
-                    | "com.cn"
-                    | "com.tw"
-                    | "com.hk"
-                    | "com.sg"
-                    | "co.in"
-                    | "co.nz"
-                    | "co.za"
-                    | "com.mx"
-                    | "com.tr"
-                    | "com.ua"
-                    | "com.ar"
-            );
-            if is_two_part_tld {
-                return format!("{}.{}", parts[parts.len() - 3], sld);
-            }
-        }
-        if parts.len() >= 2 {
-            format!("{}.{}", parts[parts.len() - 2], parts[parts.len() - 1])
-        } else {
-            h.to_string()
-        }
-    };
-    if registrable(&req_host) == registrable(&page_host) {
+    if ShieldEngine::registrable_domain(&req_host)
+        .eq_ignore_ascii_case(ShieldEngine::registrable_domain(&page_host))
+    {
         return false;
     }
     if matches!(
@@ -2211,28 +2168,35 @@ pub(crate) fn is_fast_path_media_chunk_url(uri: &str) -> bool {
     if !is_http_or_https(uri) {
         return false;
     }
-    if should_block_local_network_request(uri, Some("public.invalid")) {
+    let after_scheme = uri.split_once("://").map(|(_, rest)| rest).unwrap_or("");
+    let (authority, path_q) = match after_scheme.find('/') {
+        Some(i) => (&after_scheme[..i], &after_scheme[i..]),
+        None => (after_scheme, ""),
+    };
+    let host_only = authority
+        .rsplit_once('@')
+        .map(|(_, h)| h)
+        .unwrap_or(authority);
+    let host_no_port = if host_only.starts_with('[') {
+        host_only
+    } else {
+        host_only.split_once(':').map(|(h, _)| h).unwrap_or(host_only)
+    };
+    let is_googlevideo = host_no_port.eq_ignore_ascii_case("googlevideo.com")
+        || (host_no_port.len() > 16
+            && host_no_port[host_no_port.len() - 16..].eq_ignore_ascii_case(".googlevideo.com"));
+    let is_media_ext = if is_googlevideo {
+        true
+    } else {
+        let path = path_q.split(['?', '#']).next().unwrap_or("");
+        path.rsplit_once('.').is_some_and(|(_, ext)| {
+            ext.eq_ignore_ascii_case("ts") || ext.eq_ignore_ascii_case("m4s")
+        })
+    };
+    if !is_media_ext {
         return false;
     }
-    if let Some(host) = extract_host(uri) {
-        if host == "googlevideo.com" || host.ends_with(".googlevideo.com") {
-            return true;
-        }
-    }
-    let after_scheme = uri.split_once("://").map(|(_, rest)| rest).unwrap_or("");
-    let path_q = after_scheme
-        .find('/')
-        .map(|i| &after_scheme[i..])
-        .unwrap_or("");
-    let path = path_q
-        .split(['?', '#'])
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    matches!(
-        path.rsplit_once('.').map(|(_, ext)| ext),
-        Some("ts" | "m4s")
-    )
+    !should_block_local_network_request(uri, Some("public.invalid"))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2371,6 +2335,14 @@ pub fn install_native_adblocker(
         return;
     }
 
+    let h_forbidden = HSTRING::from("Forbidden");
+    let h_text_plain = HSTRING::from("Content-Type: text/plain");
+    let h_sec_gpc = HSTRING::from("Sec-GPC");
+    let h_one = HSTRING::from("1");
+    let h_dnt = HSTRING::from("DNT");
+    let h_accept_lang = HSTRING::from("Accept-Language");
+    let h_referer = HSTRING::from("Referer");
+
     let req_shield = Arc::clone(&shield);
     let req_state = Arc::clone(&state);
     let req_incognito = incognito_disabled.clone();
@@ -2421,7 +2393,9 @@ pub fn install_native_adblocker(
         let _ = unsafe { args.ResourceContext(&mut ctx) };
         let mut method_ptr = PWSTR::null();
         let method = if unsafe { req.Method(&mut method_ptr) }.is_ok() && !method_ptr.is_null() {
-            take_pwstr(method_ptr).to_ascii_lowercase()
+            let mut m = take_pwstr(method_ptr);
+            m.make_ascii_lowercase();
+            m
         } else {
             "get".to_string()
         };
@@ -2443,8 +2417,8 @@ pub fn install_native_adblocker(
             });
 
         let req_type = map_resource_context(ctx, &uri, tab_host.as_deref());
-        // Snapshot request-scoped settings under one read lock instead of locking 3x per subresource.
-        let (global_block_local, normal_block_local, send_dnt, preferred_language) = req_state
+        // Snapshot all request-scoped settings under one read lock, then drop before adblock matching.
+        let (global_block_local, normal_block_local, normal_shield_disabled, send_dnt, preferred_language) = req_state
             .read()
             .map(|s| {
                 let normal_local = if req_incognito_local.is_none() {
@@ -2456,14 +2430,20 @@ pub fn install_native_adblocker(
                 } else {
                     s.block_local_network
                 };
+                let normal_disabled = if req_incognito.is_none() {
+                    ShieldEngine::is_host_disabled(tab_host.as_deref(), &s.disabled_shield_hosts)
+                } else {
+                    false
+                };
                 (
                     s.block_local_network,
                     normal_local,
+                    normal_disabled,
                     s.send_dnt,
                     s.preferred_language.clone(),
                 )
             })
-            .unwrap_or((true, true, false, None));
+            .unwrap_or((true, true, false, false, None));
         let block_local = if let Some(incog_lock) = &req_incognito_local {
             incog_lock
                 .read()
@@ -2483,51 +2463,45 @@ pub fn install_native_adblocker(
             && should_block_local_network_request(&uri, tab_host.as_deref())
         {
             if let Ok(resp) = unsafe {
-                env.CreateWebResourceResponse(
-                    None,
-                    403,
-                    &HSTRING::from("Forbidden"),
-                    &HSTRING::from("Content-Type: text/plain"),
-                )
+                env.CreateWebResourceResponse(None, 403, &h_forbidden, &h_text_plain)
             } {
                 let _ = unsafe { args.SetResponse(&resp) };
             }
             return Ok(());
         }
 
-        let (decision, shield_disabled_for_tab) =
-            with_disabled_shield_hosts(&req_state, req_incognito.as_ref(), |disabled| {
-                let disabled_tab =
-                    ShieldEngine::is_host_disabled(tab_host.as_deref(), disabled);
-                let dec = evaluate_web_resource_request(
-                    &req_shield,
-                    &uri,
-                    tab_host.as_deref(),
-                    disabled,
-                    req_type,
-                    &method,
-                );
-                (dec, disabled_tab)
-            })
-            .unwrap_or((
-                ResourceBlockDecision {
-                    blocked: false,
-                    netshield_category: None,
-                },
-                false,
-            ));
+        let shield_disabled_for_tab = if let Some(incog_lock) = &req_incognito {
+            incog_lock
+                .read()
+                .map(|disabled| ShieldEngine::is_host_disabled(tab_host.as_deref(), &disabled))
+                .unwrap_or(false)
+        } else {
+            normal_shield_disabled
+        };
+        let decision = if shield_disabled_for_tab {
+            ResourceBlockDecision {
+                blocked: false,
+                netshield_category: None,
+            }
+        } else {
+            static EMPTY_DISABLED: std::sync::OnceLock<HashSet<String>> = std::sync::OnceLock::new();
+            let empty = EMPTY_DISABLED.get_or_init(HashSet::new);
+            evaluate_web_resource_request(
+                &req_shield,
+                &uri,
+                tab_host.as_deref(),
+                empty,
+                req_type,
+                &method,
+            )
+        };
 
         if !shield_disabled_for_tab
             && !ShieldEngine::is_auth_exempt_host(tab_host.as_deref())
             && is_cross_site_login_probe(&uri, tab_host.as_deref(), req_type)
         {
             if let Ok(resp) = unsafe {
-                env.CreateWebResourceResponse(
-                    None,
-                    403,
-                    &HSTRING::from("Forbidden"),
-                    &HSTRING::from("Content-Type: text/plain"),
-                )
+                env.CreateWebResourceResponse(None, 403, &h_forbidden, &h_text_plain)
             } {
                 let _ = unsafe { args.SetResponse(&resp) };
             }
@@ -2576,9 +2550,9 @@ pub fn install_native_adblocker(
         }
 
         if let Ok(headers) = unsafe { req.Headers() } {
-            let _ = unsafe { headers.SetHeader(&HSTRING::from("Sec-GPC"), &HSTRING::from("1")) };
+            let _ = unsafe { headers.SetHeader(&h_sec_gpc, &h_one) };
             if send_dnt {
-                let _ = unsafe { headers.SetHeader(&HSTRING::from("DNT"), &HSTRING::from("1")) };
+                let _ = unsafe { headers.SetHeader(&h_dnt, &h_one) };
             }
             if let Some(lang) = preferred_language.as_deref() {
                 let accept_lang = if lang.eq_ignore_ascii_case("en-US") {
@@ -2587,23 +2561,16 @@ pub fn install_native_adblocker(
                     let base = lang.split('-').next().unwrap_or(lang);
                     format!("{lang},{base};q=0.9,en;q=0.8")
                 };
-                let _ = unsafe {
-                    headers.SetHeader(
-                        &HSTRING::from("Accept-Language"),
-                        &HSTRING::from(accept_lang),
-                    )
-                };
+                let _ = unsafe { headers.SetHeader(&h_accept_lang, &HSTRING::from(accept_lang)) };
             }
             if !shield_disabled_for_tab {
                 let mut ref_ptr = PWSTR::null();
-                if unsafe { headers.GetHeader(&HSTRING::from("Referer"), &mut ref_ptr) }.is_ok()
+                if unsafe { headers.GetHeader(&h_referer, &mut ref_ptr) }.is_ok()
                     && !ref_ptr.is_null()
                 {
                     let ref_val = take_pwstr(ref_ptr);
                     if let Some(trimmed) = trim_cross_site_referer(&ref_val, &uri) {
-                        let _ = unsafe {
-                            headers.SetHeader(&HSTRING::from("Referer"), &HSTRING::from(trimmed))
-                        };
+                        let _ = unsafe { headers.SetHeader(&h_referer, &HSTRING::from(trimmed)) };
                     }
                 }
             }

@@ -82,7 +82,7 @@ class TestTier3Combinations(unittest.TestCase):
                     make_vpn_server("exit", "Exit NL", "NL", "NL", "Amsterdam", "socks5", pair.exit.host, pair.exit.port),
                 ],
             }
-            with BrowserSandbox(vpn_config=vpn_cfg) as sb:
+            with BrowserSandbox(vpn_config=vpn_cfg, state_overrides={"block_local_network": False}) as sb:
                 sb.launch(f"http://mhop-opt.test:{origin.port}/probe")
                 ok = sb.wait_for(lambda: any(r.path == "/probe" for r in origin.snapshot_requests()), timeout=10.0)
                 self.assertTrue(ok)
@@ -130,7 +130,8 @@ class TestTier3Combinations(unittest.TestCase):
                 is_default_browser=False,
                 vpn=make_vpn_snapshot(enabled=True, kill_switch=True, last_error="503 Blocked", blocked_conns=2),
             ))
-            ui.eval_main("() => { document.getElementById('feature-tray')?.classList.add('open'); document.getElementById('find-bar')?.classList.add('open'); }")
+            has_find_bar = ui.eval_main("() => { const fb = document.getElementById('find-bar'); if (!fb) return false; fb.classList.add('open'); return true; }")
+            self.assertTrue(has_find_bar, "Expected #find-bar in chrome.html")
             cls = ui.page.get_attribute("#btn-vpn", "class") or ""
             self.assertIn("error", cls)
             self.assertTrue(ui.element_from_point_hits("#btn-vpn"))
@@ -189,7 +190,7 @@ class TestTier3Combinations(unittest.TestCase):
                 "netshield": "off",
                 "servers": [make_vpn_server("h1", "HTTP", "NL", "NL", "AMS", "http", proxy.host, proxy.port)],
             }
-            with BrowserSandbox(vpn_config=vpn_cfg) as sb:
+            with BrowserSandbox(vpn_config=vpn_cfg, state_overrides={"block_local_network": False}) as sb:
                 sb.launch(f"http://combo-http.test:{origin.port}/multi-asset")
                 ok = sb.wait_for(
                     lambda: any(r.path == "/" and "query_script" in r.query for r in origin.snapshot_requests())
@@ -222,7 +223,7 @@ class TestTier3Combinations(unittest.TestCase):
                     make_vpn_server("live-jp", "Live JP", "JP", "JP", "Tokyo", "socks5", live_proxy.host, live_proxy.port),
                 ],
             }
-            with BrowserSandbox(vpn_config=vpn_cfg) as sb:
+            with BrowserSandbox(vpn_config=vpn_cfg, state_overrides={"block_local_network": False}) as sb:
                 sb.launch(f"http://recover.test:{origin.port}/probe")
                 ok = sb.wait_for(lambda: any(r.path == "/probe" for r in origin.snapshot_requests()), timeout=10.0)
                 self.assertTrue(ok)
@@ -244,7 +245,7 @@ class TestTier3Combinations(unittest.TestCase):
                     make_vpn_server("direct-doh", "Direct Encrypted DoH", "DOH", "DOH", "Auto", "direct_doh", "doh-resolver", 443, builtin=True),
                 ],
             }
-            with BrowserSandbox(vpn_config=vpn_cfg) as sb:
+            with BrowserSandbox(vpn_config=vpn_cfg, state_overrides={"block_local_network": False}) as sb:
                 sb.launch(f"http://direct-doh-combo.test:{origin.port}/probe")
                 ok = sb.wait_for(lambda: any(r.path == "/probe" for r in origin.snapshot_requests()), timeout=10.0)
                 self.assertTrue(ok)

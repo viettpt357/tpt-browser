@@ -113,7 +113,7 @@ use webview_hooks::{
 use win32::{
     apply_embedded_window_icon, apply_popup_dark_rounded_dwm, apply_popup_noactivate_style,
     bring_window_to_front, cancel_window_move, clamp_popup_size_to_work_area,
-    clamp_rect_to_work_area, client_size_px, close_hwnd, cursor_screen_pos,
+    clamp_rect_to_work_area, client_size_px, close_hwnd, confirm_external_protocol_launch, cursor_screen_pos,
     ensure_parent_clip_children, find_devtools_hwnd,
     get_clipboard_sequence_number, hide_window_direct, install_event_loop_msg_hook,
     set_window_bounds_px, set_window_enabled,
@@ -876,6 +876,7 @@ struct BrowserController {
     incognito_vpn_sync_timezone: Option<Arc<AtomicBool>>,
     is_default_browser: bool,
     dismissed_download_id: Option<u64>,
+    last_chrome_bookmarks_hash: Cell<Option<u64>>,
     session_download_ids: HashSet<u64>,
     removed_download_ids: HashSet<u64>,
     download_exists_cache: HashMap<u64, bool>,
@@ -1406,6 +1407,7 @@ impl BrowserController {
             incognito_vpn_sync_timezone,
             is_default_browser: is_default_browser(),
             dismissed_download_id: None,
+            last_chrome_bookmarks_hash: Cell::new(None),
             session_download_ids: HashSet::new(),
             removed_download_ids: HashSet::new(),
             download_exists_cache: HashMap::new(),
@@ -1965,7 +1967,9 @@ impl BrowserController {
             })
             .with_navigation_handler(move |nav_url| {
                 if tpt_browser::url_cleaner::is_allowed_external_protocol_url(&nav_url) {
-                    shell_open_path(Path::new(nav_url.trim()));
+                    if confirm_external_protocol_launch(&nav_url) {
+                        shell_open_path(Path::new(nav_url.trim()));
+                    }
                     return false;
                 }
                 match evaluate_navigation_precheck(&nav_url, is_file_tab, is_internal_tab, || {
@@ -8515,6 +8519,44 @@ impl BrowserController {
             .replace('\u{2029}', "\\u2029")
     }
 
+    fn hash_bookmarks_tree(nodes: &[BookmarkNode]) -> u64 {
+        use std::hash::{Hash, Hasher};
+        fn visit(nodes: &[BookmarkNode], h: &mut std::collections::hash_map::DefaultHasher) {
+            nodes.len().hash(h);
+            for n in nodes {
+                match n {
+                    BookmarkNode::Link {
+                        id,
+                        title,
+                        url,
+                        favicon_data_url,
+                        icon_only,
+                    } => {
+                        0u8.hash(h);
+                        id.hash(h);
+                        title.hash(h);
+                        url.hash(h);
+                        favicon_data_url.hash(h);
+                        icon_only.hash(h);
+                    }
+                    BookmarkNode::Folder {
+                        id,
+                        title,
+                        children,
+                    } => {
+                        1u8.hash(h);
+                        id.hash(h);
+                        title.hash(h);
+                        visit(children, h);
+                    }
+                }
+            }
+        }
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        visit(nodes, &mut hasher);
+        hasher.finish()
+    }
+
     fn sync_chrome_ui(&self) {
         let (mut chrome_payload, lang) = {
             let Ok(state_guard) = self.state.read() else {
@@ -8525,7 +8567,9 @@ impl BrowserController {
             } else {
                 &state_guard.downloads
             };
-            let payload = build_chrome_sync_payload(
+            let bm_hash = Self::hash_bookmarks_tree(&state_guard.bookmarks);
+            let bm_unchanged = self.last_chrome_bookmarks_hash.get() == Some(bm_hash);
+            let mut payload = build_chrome_sync_payload(
                 &self.tabs,
                 &state_guard,
                 self.is_incognito,
@@ -8533,6 +8577,12 @@ impl BrowserController {
                 self.dismissed_download_id,
                 Some(&self.session_download_ids),
             );
+            if bm_unchanged {
+                payload.bookmarks.clear();
+                payload.bookmarks_unchanged = true;
+            } else {
+                self.last_chrome_bookmarks_hash.set(Some(bm_hash));
+            }
             let lang = state_guard
                 .preferred_language
                 .as_deref()
@@ -8768,6 +8818,7 @@ fn sanitize_vpn_host(raw: &str) -> Option<String> {
         || trimmed
             .chars()
             .any(|c| c.is_whitespace() || matches!(c, '/' | '\\' | '?' | '#' | '@'))
+        || tpt_browser::vpn::is_link_local_metadata_host(trimmed)
     {
         return None;
     }
@@ -9967,6 +10018,7 @@ fn main() {
     let initial_url = args
         .iter()
         .find(|a| !a.trim().is_empty() && !a.starts_with('-'))
+        .filter(|u| is_safe_external_open_url(u, &resolve_input(u)))
         .cloned();
 
     let _instance_guard = if start_incognito {
@@ -10248,6 +10300,8 @@ fn main() {
     fn close_window(
         window_id: WindowId,
         controllers: &mut HashMap<WindowId, BrowserController>,
+        open_controllers: &OpenControllersRegistry,
+        normal_vpn_ctxs: &mut HashMap<String, VpnSessionContext>,
         active_tab_drag: &mut Option<ActiveTabDrag>,
         control_flow: &mut ControlFlow,
     ) {
@@ -10268,6 +10322,9 @@ fn main() {
             .unwrap_or(true);
         let canceled_ids = cleanup_window_download_ops(window_id, preserve_for_resume);
         cancel_pending_permission_requests_for_window(window_id);
+        if let Ok(mut reg) = open_controllers.lock() {
+            reg.remove(&window_id);
+        }
         if let Some(mut ctrl) = controllers.remove(&window_id) {
             let save_session_tabs = !ctrl.is_incognito && !ctrl.is_secondary_window;
             let is_last_profile = !ctrl.is_incognito
@@ -10285,6 +10342,9 @@ fn main() {
             let scope_id = ctrl.vpn_scope_id;
             let still_has_scope = controllers.values().any(|other| other.vpn_scope_id == scope_id);
             if !still_has_scope {
+                if !ctrl.is_incognito {
+                    normal_vpn_ctxs.remove(&ctrl.profile_id);
+                }
                 if let Some(ref p) = ctrl.vpn_proxy {
                     p.shutdown();
                 }
@@ -10352,7 +10412,7 @@ fn main() {
                     {
                         return;
                     }
-                    close_window(window_id, controllers, &mut active_tab_drag, control_flow);
+                    close_window(window_id, controllers, &open_controllers, &mut normal_vpn_ctxs, &mut active_tab_drag, control_flow);
                 }
             }
             Event::WindowEvent {
@@ -10464,7 +10524,7 @@ fn main() {
             Event::UserEvent(user_event) => match user_event {
                 UserEvent::Window { window_id, kind } => match kind {
                     WindowEventKind::CloseWindow => {
-                        close_window(window_id, controllers, &mut active_tab_drag, control_flow);
+                        close_window(window_id, controllers, &open_controllers, &mut normal_vpn_ctxs, &mut active_tab_drag, control_flow);
                     }
                     WindowEventKind::DownloadSaveDialogCompleted { prompt_id, path } => {
                         if let Some(ctrl) = controllers.get_mut(&window_id) {
@@ -11115,11 +11175,11 @@ fn main() {
                             }
                             target_ctrl.insert_merged_tab(tab, Some(cx), live_wv);
                         }
-                        close_window(src_id, controllers, &mut active_tab_drag, control_flow);
+                        close_window(src_id, controllers, &open_controllers, &mut normal_vpn_ctxs, &mut active_tab_drag, control_flow);
                     }
                 }
                 UserEvent::CloseWindowDeferred(win_id) => {
-                    close_window(win_id, controllers, &mut active_tab_drag, control_flow);
+                    close_window(win_id, controllers, &open_controllers, &mut normal_vpn_ctxs, &mut active_tab_drag, control_flow);
                 }
                 UserEvent::SyncProfiles => {
                     for ctrl in controllers.values() {
@@ -11198,7 +11258,7 @@ fn main() {
                 UserEvent::SessionEnding => {
                     let ids: Vec<WindowId> = controllers.keys().copied().collect();
                     for wid in ids {
-                        close_window(wid, controllers, &mut active_tab_drag, control_flow);
+                        close_window(wid, controllers, &open_controllers, &mut normal_vpn_ctxs, &mut active_tab_drag, control_flow);
                     }
                     clear_pending_transferred_webviews();
                     *control_flow = ControlFlow::Exit;
@@ -11253,6 +11313,10 @@ fn main() {
                     for c in controllers.values().filter(|c| !c.is_incognito) {
                         *remaining_by_profile.entry(c.profile_id.clone()).or_insert(0) += 1;
                     }
+                    if let Ok(mut reg) = open_controllers.lock() {
+                        reg.clear();
+                    }
+                    normal_vpn_ctxs.clear();
                     for (_wid, mut ctrl) in controllers.drain() {
                         let (is_last_profile, is_last_normal) = if !ctrl.is_incognito {
                             let prof_rem = remaining_by_profile

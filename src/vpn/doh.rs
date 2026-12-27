@@ -246,6 +246,23 @@ fn winhttp_request(
     let port = parsed
         .port_or_known_default()
         .unwrap_or(if is_https { 443 } else { 80 });
+    // Reject custom HTTPS DoH/fetch hostnames that resolve to private/loopback/metadata IPs (SSRF/rebinding).
+    if is_https && connect_host.eq_ignore_ascii_case(raw_host) {
+        use std::net::ToSocketAddrs;
+        let resolved: Vec<std::net::SocketAddr> = (connect_host, port)
+            .to_socket_addrs()
+            .map(|iter| iter.collect())
+            .map_err(|e| format!("{label} DNS resolution failed for {connect_host}: {e}"))?;
+        if resolved.is_empty()
+            || resolved
+                .iter()
+                .any(|addr| crate::url_cleaner::is_non_public_ip(addr.ip()))
+        {
+            return Err(format!(
+                "{label} host '{connect_host}' resolves to a disallowed private/local IP"
+            ));
+        }
+    }
     let mut path_query = parsed.path().to_string();
     if path_query.is_empty() {
         path_query.push('/');

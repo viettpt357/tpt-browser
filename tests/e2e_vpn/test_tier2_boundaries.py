@@ -67,12 +67,15 @@ class TestTier2F1ToolbarBoundaries(_BaseUiTier2):
             active_downloads_count=2,
             vpn=make_vpn_snapshot(enabled=True, latency_ms=25),
         ))
-        self.ui.eval_main(
+        has_find_bar = self.ui.eval_main(
             """() => {
-                document.getElementById('feature-tray')?.classList.add('open');
-                document.getElementById('find-bar')?.classList.add('open');
+                const fb = document.getElementById('find-bar');
+                if (!fb) return false;
+                fb.classList.add('open');
+                return true;
             }"""
         )
+        self.assertTrue(has_find_bar, "Expected #find-bar in chrome.html")
         box = self.ui.bounding_box("#btn-vpn")
         self.assertIsNotNone(box)
         assert box is not None

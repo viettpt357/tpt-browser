@@ -194,7 +194,7 @@ fn is_link_local_metadata_ip(ip: IpAddr) -> bool {
     }
 }
 
-fn is_link_local_metadata_host(host: &str) -> bool {
+pub fn is_link_local_metadata_host(host: &str) -> bool {
     let trimmed = host
         .trim()
         .trim_end_matches('.')
@@ -2635,7 +2635,15 @@ impl VpnProxyServer {
                 if probe_epoch != spawn_epoch {
                     return;
                 }
-                let Some(server) = cfg.active_server().cloned() else {
+                let Some(server) = (if cfg.multihop_enabled {
+                    // Never directly probe the exit hop from the user's real IP when multi-hop is enabled.
+                    cfg.entry_server_id
+                        .as_deref()
+                        .and_then(|id| cfg.servers.iter().find(|s| s.id == id))
+                        .cloned()
+                } else {
+                    cfg.active_server().cloned()
+                }) else {
                     if rt.config_epoch.load(Ordering::Acquire) != probe_epoch {
                         return;
                     }
@@ -3803,6 +3811,7 @@ pub fn parse_server_import(raw: &str) -> Result<Vec<(VpnServer, VpnServerMeta)>,
                         || c.is_control()
                         || matches!(c, '/' | '\\' | '?' | '#' | '@')
                 })
+                || is_link_local_metadata_host(&host)
             {
                 return Err(format!("Server entry #{} has invalid host or port", idx + 1));
             }
@@ -3872,8 +3881,8 @@ pub fn parse_server_import(raw: &str) -> Result<Vec<(VpnServer, VpnServerMeta)>,
         let host = parsed
             .host_str()
             .map(|h| h.trim_matches(['[', ']']).to_string())
-            .filter(|h| !h.is_empty())
-            .ok_or_else(|| format!("Proxy URI '{item}' missing host"))?;
+            .filter(|h| !h.is_empty() && !is_link_local_metadata_host(h))
+            .ok_or_else(|| format!("Proxy URI '{item}' missing or disallowed host"))?;
         let default_port = match protocol {
             VpnProtocol::Socks5 => 1080,
             VpnProtocol::Http => 8080,
@@ -4405,10 +4414,31 @@ fn probe_all_servers_internal_with_budget(
         None
     };
     let sink_port = _probe_sink.as_ref().map(|s| s.port).unwrap_or(0);
+    let servers_to_probe: Vec<VpnServer> = if cfg.multihop_enabled {
+        // When multi-hop is active, only probe entry-hop candidates and direct-doh from the client IP;
+        // never directly probe exit servers from the user's real IP.
+        cfg.servers
+            .iter()
+            .filter(|s| {
+                s.id == "direct-doh"
+                    || cfg
+                        .entry_server_id
+                        .as_deref()
+                        .is_some_and(|eid| eid == s.id)
+                    || cfg
+                        .server_meta
+                        .get(&s.id)
+                        .is_some_and(|m| m.secure_core_entry)
+            })
+            .cloned()
+            .collect()
+    } else {
+        cfg.servers.clone()
+    };
     let next_metrics: BTreeMap<String, VpnServerMetrics> = probe_servers_bounded(
         runtime,
         &cfg,
-        &cfg.servers,
+        &servers_to_probe,
         samples,
         sink_port,
         Some(remote_timeout),
@@ -4540,9 +4570,15 @@ fn optimize_route_internal_inner(
             });
             preferred_entries.truncate(4);
             let mut preferred_exits: Vec<VpnServer> = {
-                let non_sc: Vec<VpnServer> = entries
+                // Exits are never direct-probed from client IP in multi-hop mode;
+                // select non-DirectDoh non-entry candidates and probe them exclusively through entry hops.
+                let non_sc: Vec<VpnServer> = cfg_snapshot
+                    .servers
                     .iter()
-                    .filter(|s| !is_sc_entry(s))
+                    .filter(|s| {
+                        effective_protocol(&cfg_snapshot, s) != VpnProtocol::DirectDoh
+                            && !is_sc_entry(s)
+                    })
                     .cloned()
                     .collect();
                 if non_sc.is_empty() { entries.clone() } else { non_sc }
@@ -6808,11 +6844,25 @@ fn connect_via_vpn(
         if entry_id == exit.id {
             return Err("Multi-hop entry server cannot match exit server".to_string());
         }
+        if is_link_local_metadata_host(&exit.host) {
+            return Err("Multi-hop exit server cannot target a link-local metadata address".to_string());
+        }
+        let self_port = runtime
+            .map(|rt| rt.local_port.load(Ordering::Relaxed))
+            .unwrap_or(0);
+        if self_port != 0 && exit_port == self_port && is_loopback_host(&exit.host) {
+            return Err("Multi-hop exit server cannot loop back to local proxy".to_string());
+        }
         let entry = cfg
             .servers
             .iter()
             .find(|s| s.id == entry_id)
             .ok_or_else(|| format!("Multi-hop entry server '{entry_id}' not found"))?;
+        if entry.host.trim().eq_ignore_ascii_case(exit.host.trim())
+            && effective_port(cfg, entry) == exit_port
+        {
+            return Err("Multi-hop entry and exit servers cannot share the same endpoint".to_string());
+        }
         let entry_proto = effective_protocol(cfg, entry);
         if entry_proto == VpnProtocol::DirectDoh {
             return Err("Multi-hop entry server cannot use Direct DoH".to_string());
@@ -9575,8 +9625,9 @@ mod tests {
             active_server_id: "direct-doh".to_string(),
             ..Default::default()
         };
-        let proxy = VpnProxyServer::start_unauth_for_test(cfg).unwrap();
+        let proxy = VpnProxyServer::start(cfg).unwrap();
         proxy.set_block_local_network(false);
+        let auth_hdr = proxy.proxy_auth_header().to_string();
         proxy.set_netshield_checker(Arc::new(|host, _| {
             if host == "ads.test" {
                 Some(NetShieldCategory::Ad)
@@ -9589,7 +9640,7 @@ mod tests {
         let mut c = TcpStream::connect(("127.0.0.1", proxy.port())).unwrap();
         c.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
         let req1 = format!(
-            "GET http://127.0.0.1:{origin_port}/first HTTP/1.1\r\nHost: 127.0.0.1:{origin_port}\r\n\r\n"
+            "GET http://127.0.0.1:{origin_port}/first HTTP/1.1\r\nHost: 127.0.0.1:{origin_port}\r\nProxy-Authorization: {auth_hdr}\r\n\r\n"
         );
         c.write_all(req1.as_bytes()).unwrap();
         let resp1 = read_http_response_msg(&mut c);
@@ -9598,7 +9649,7 @@ mod tests {
         assert!(resp1_s.ends_with("OK"));
 
         let req2 = format!(
-            "GET http://ads.test:{origin_port}/tracker HTTP/1.1\r\nHost: ads.test:{origin_port}\r\nProxy-Connection: keep-alive\r\n\r\n"
+            "GET http://ads.test:{origin_port}/tracker HTTP/1.1\r\nHost: ads.test:{origin_port}\r\nProxy-Authorization: {auth_hdr}\r\nProxy-Connection: keep-alive\r\n\r\n"
         );
         c.write_all(req2.as_bytes()).unwrap();
         let mut resp2 = [0u8; 256];
@@ -9618,7 +9669,7 @@ mod tests {
         assert!(String::from_utf8_lossy(&r_a).starts_with("HTTP/1.1 200 OK"));
 
         let req2_ok = format!(
-            "GET http://allowed.test:{origin_port}/second HTTP/1.1\r\nHost: allowed.test:{origin_port}\r\nProxy-Connection: keep-alive\r\n\r\n"
+            "GET http://allowed.test:{origin_port}/second HTTP/1.1\r\nHost: allowed.test:{origin_port}\r\nProxy-Authorization: {auth_hdr}\r\nProxy-Connection: keep-alive\r\n\r\n"
         );
         c2.write_all(req2_ok.as_bytes()).unwrap();
         let r_b = read_http_response_msg(&mut c2);
@@ -9626,6 +9677,7 @@ mod tests {
         let seen = origin_requests.lock().unwrap();
         assert_eq!(seen.len(), 3);
         assert!(seen[2].starts_with("GET /second HTTP/1.1\r\n"));
+        assert!(!seen[2].to_ascii_lowercase().contains("proxy-authorization"));
         assert!(!seen[2].contains("Proxy-Connection"));
         assert!(seen[2].contains("Connection: close\r\n"));
         drop(seen);
@@ -9634,7 +9686,7 @@ mod tests {
         let mut c3 = TcpStream::connect(("127.0.0.1", proxy.port())).unwrap();
         c3.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
         let req_chunked = format!(
-            "GET http://127.0.0.1:{origin_port}/chunked HTTP/1.1\r\nHost: 127.0.0.1:{origin_port}\r\n\r\n"
+            "GET http://127.0.0.1:{origin_port}/chunked HTTP/1.1\r\nHost: 127.0.0.1:{origin_port}\r\nProxy-Authorization: {auth_hdr}\r\n\r\n"
         );
         c3.write_all(req_chunked.as_bytes()).unwrap();
         let r_chunk = read_http_response_msg(&mut c3);
@@ -13631,6 +13683,88 @@ with opener.open(req, timeout=15) as r:
             "expected 502/503 on DNS rebinding, got: {resp}"
         );
         assert_eq!(origin_hits.lock().unwrap().len(), 0, "loopback origin must never be dialed");
+    }
+
+    #[test]
+    fn test_multihop_rejects_metadata_ssrf_and_duplicate_endpoint() {
+        // Metadata IP import is rejected
+        assert!(parse_server_import("socks5://169.254.169.254:1080").is_err());
+        assert!(parse_server_import(r#"{"host":"169.254.169.254","port":1080}"#).is_err());
+
+        let doh = DohResolver::default();
+        // Multi-hop exit pointing to metadata IP is rejected
+        let meta_cfg = VpnConfig {
+            enabled: true,
+            multihop_enabled: true,
+            entry_server_id: Some("entry".to_string()),
+            active_server_id: "exit-meta".to_string(),
+            servers: vec![
+                VpnServer {
+                    id: "entry".to_string(),
+                    name: "Entry".to_string(),
+                    country: "CH".to_string(),
+                    protocol: VpnProtocol::Socks5,
+                    host: "127.0.0.1".to_string(),
+                    port: 1080,
+                    username: None,
+                    password: None,
+                    builtin: false,
+                },
+                VpnServer {
+                    id: "exit-meta".to_string(),
+                    name: "Meta".to_string(),
+                    country: "US".to_string(),
+                    protocol: VpnProtocol::Socks5,
+                    host: "169.254.169.254".to_string(),
+                    port: 80,
+                    username: None,
+                    password: None,
+                    builtin: false,
+                },
+            ],
+            ..Default::default()
+        };
+        let err_meta = connect_via_vpn(&meta_cfg, "example.com", 443, &doh, None)
+            .err()
+            .expect("metadata exit must fail");
+        assert!(err_meta.contains("metadata"), "got: {err_meta}");
+
+        // Multi-hop entry and exit sharing identical (host, port) under different IDs is rejected
+        let dup_cfg = VpnConfig {
+            enabled: true,
+            multihop_enabled: true,
+            entry_server_id: Some("entry".to_string()),
+            active_server_id: "exit-dup".to_string(),
+            servers: vec![
+                VpnServer {
+                    id: "entry".to_string(),
+                    name: "Entry".to_string(),
+                    country: "CH".to_string(),
+                    protocol: VpnProtocol::Socks5,
+                    host: "127.0.0.1".to_string(),
+                    port: 1080,
+                    username: None,
+                    password: None,
+                    builtin: false,
+                },
+                VpnServer {
+                    id: "exit-dup".to_string(),
+                    name: "Dup".to_string(),
+                    country: "US".to_string(),
+                    protocol: VpnProtocol::Socks5,
+                    host: "127.0.0.1".to_string(),
+                    port: 1080,
+                    username: None,
+                    password: None,
+                    builtin: false,
+                },
+            ],
+            ..Default::default()
+        };
+        let err_dup = connect_via_vpn(&dup_cfg, "example.com", 443, &doh, None)
+            .err()
+            .expect("duplicate endpoint must fail");
+        assert!(err_dup.contains("same endpoint"), "got: {err_dup}");
     }
 
     #[test]

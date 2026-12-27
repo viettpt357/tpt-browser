@@ -775,6 +775,40 @@ pub fn client_size_px(window: &Window) -> (i32, i32) {
     }
 }
 
+pub fn confirm_external_protocol_launch(raw_url: &str) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        MessageBoxW, IDYES, MB_DEFBUTTON2, MB_ICONWARNING, MB_SETFOREGROUND, MB_YESNO,
+    };
+    use windows_core::{w, HSTRING};
+
+    let trimmed = raw_url.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+        return false;
+    }
+    let scheme = trimmed
+        .split_once(':')
+        .map(|(s, _)| s)
+        .unwrap_or("external");
+    let preview: String = if trimmed.chars().count() > 240 {
+        format!("{}...", trimmed.chars().take(240).collect::<String>())
+    } else {
+        trimmed.to_string()
+    };
+    let body = format!(
+        "A webpage wants to open an external application ({scheme}:).\n\n{preview}\n\nOpen this link?"
+    );
+    let hbody = HSTRING::from(body);
+    let result = unsafe {
+        MessageBoxW(
+            None,
+            &hbody,
+            w!("Open external application?"),
+            MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_SETFOREGROUND,
+        )
+    };
+    result == IDYES
+}
+
 pub fn shell_open_path(path: &Path) {
     use windows::Win32::UI::Shell::ShellExecuteW;
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
