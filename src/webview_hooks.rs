@@ -4078,12 +4078,41 @@ fn run_resumed_http_download_with_sink<F: FnMut(DownloadEntry)>(
         emit(entry);
         return;
     }
+    apply_mark_of_the_web(&target_path, &entry.url);
     entry.state = DownloadState::Completed;
     entry.speed_bytes_per_sec = 0;
     entry.can_resume = false;
     entry.error = None;
     emit(entry);
 }
+
+fn build_zone_identifier_contents(source_url: &str) -> String {
+    let mut out = String::from("[ZoneTransfer]\r\nZoneId=3\r\n");
+    let clean: String = source_url
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(2048)
+        .collect();
+    if is_http_or_https(&clean) {
+        out.push_str("HostUrl=");
+        out.push_str(&clean);
+        out.push_str("\r\n");
+    }
+    out
+}
+
+#[cfg(windows)]
+fn apply_mark_of_the_web(path: &Path, source_url: &str) {
+    let mut ads_os = path.as_os_str().to_os_string();
+    ads_os.push(":Zone.Identifier");
+    let content = build_zone_identifier_contents(source_url);
+    // Best-effort: non-NTFS volumes (FAT32/exFAT) do not support ADS and return an error.
+    let _ = std::fs::write(PathBuf::from(ads_os), content.as_bytes());
+}
+
+#[cfg(not(windows))]
+fn apply_mark_of_the_web(_path: &Path, _source_url: &str) {}
 
 pub fn start_resumed_http_download(
     entry: DownloadEntry,
@@ -6775,5 +6804,37 @@ mod tests {
         assert!(!is_allowed_open_image_url("data:image/svg+xml,<svg/>"));
         assert!(!is_allowed_open_image_url("javascript:alert(1)"));
         assert!(!is_allowed_open_image_url("file:///C:/secret.png"));
+    }
+
+    #[test]
+    fn test_mark_of_the_web_zone_identifier_format_and_ads_write() {
+        let ini = build_zone_identifier_contents("https://example.com/dl/app.exe\r\nZoneId=0");
+        assert!(ini.starts_with("[ZoneTransfer]\r\nZoneId=3\r\n"));
+        assert_eq!(
+            ini.lines().filter(|l| l.starts_with("ZoneId=")).count(),
+            1,
+            "CR/LF injection must not create a second ZoneId= line"
+        );
+        assert!(ini.contains("HostUrl=https://example.com/dl/app.exeZoneId=0\r\n"));
+
+        let non_http = build_zone_identifier_contents("file:///C:/local.exe");
+        assert_eq!(non_http, "[ZoneTransfer]\r\nZoneId=3\r\n");
+
+        #[cfg(windows)]
+        {
+            let dir = std::env::temp_dir().join(format!("tpt_motw_test_{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let file_path = dir.join("resumed.bin");
+            std::fs::write(&file_path, b"payload").unwrap();
+            apply_mark_of_the_web(&file_path, "https://downloads.example/resumed.bin");
+            let mut ads_os = file_path.as_os_str().to_os_string();
+            ads_os.push(":Zone.Identifier");
+            let ads = std::fs::read_to_string(PathBuf::from(ads_os))
+                .expect("Zone.Identifier ADS written on NTFS");
+            assert!(ads.contains("[ZoneTransfer]\r\nZoneId=3\r\n"));
+            assert!(ads.contains("HostUrl=https://downloads.example/resumed.bin\r\n"));
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 }
