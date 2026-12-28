@@ -86,7 +86,7 @@ use webview_hooks::{
     complete_pending_download_prompt, complete_pending_new_window_request,
     complete_pending_page_context_menu, complete_pending_permission_request,
     apply_reputation_checking_to_webview, configure_webview_and_navigate, copy_webview_image_at_point, delete_all_webview_cookies,
-    install_proxy_basic_auth_listener,
+    install_external_protocol_listener, install_proxy_basic_auth_listener,
     delete_webview_cookie, delete_webview_cookies_for_domain, fetch_tab_memory_usage,
     fetch_webview_cookies, fetch_webview_extensions, fetch_webview_profile_permissions,
     harden_chrome_webview, harden_internal_webview, install_audio_listener,
@@ -113,7 +113,7 @@ use webview_hooks::{
 use win32::{
     apply_embedded_window_icon, apply_popup_dark_rounded_dwm, apply_popup_noactivate_style,
     bring_window_to_front, cancel_window_move, clamp_popup_size_to_work_area,
-    clamp_rect_to_work_area, client_size_px, close_hwnd, confirm_external_protocol_launch, cursor_screen_pos,
+    clamp_rect_to_work_area, client_size_px, close_hwnd, cursor_screen_pos,
     ensure_parent_clip_children, find_devtools_hwnd,
     get_clipboard_sequence_number, hide_window_direct, install_event_loop_msg_hook,
     set_window_bounds_px, set_window_enabled,
@@ -1967,9 +1967,8 @@ impl BrowserController {
             })
             .with_navigation_handler(move |nav_url| {
                 if tpt_browser::url_cleaner::is_allowed_external_protocol_url(&nav_url) {
-                    if confirm_external_protocol_launch(&nav_url) {
-                        shell_open_path(Path::new(nav_url.trim()));
-                    }
+                    // Handled by `install_external_protocol_listener` which verifies user gesture,
+                    // shows requesting origin, and enforces prompt cooldowns.
                     return false;
                 }
                 match evaluate_navigation_precheck(&nav_url, is_file_tab, is_internal_tab, || {
@@ -2113,6 +2112,7 @@ impl BrowserController {
                 }
             } else {
                 install_content_ipc_listener(&wv, route.clone(), webview_gen, self.proxy.clone());
+                install_external_protocol_listener(&wv, Arc::clone(&live_host));
                 install_history_listener(&wv, route.clone(), self.proxy.clone());
                 install_favicon_listener(&wv, route.clone(), self.proxy.clone());
                 install_native_downloads(

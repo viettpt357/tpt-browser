@@ -775,28 +775,45 @@ pub fn client_size_px(window: &Window) -> (i32, i32) {
     }
 }
 
-pub fn confirm_external_protocol_launch(raw_url: &str) -> bool {
-    use windows::Win32::UI::WindowsAndMessaging::{
-        MessageBoxW, IDYES, MB_DEFBUTTON2, MB_ICONWARNING, MB_SETFOREGROUND, MB_YESNO,
-    };
-    use windows_core::{w, HSTRING};
-
+pub fn format_external_protocol_prompt(requesting_origin: &str, raw_url: &str) -> Option<String> {
     let trimmed = raw_url.trim();
     if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
-        return false;
+        return None;
     }
     let scheme = trimmed
         .split_once(':')
         .map(|(s, _)| s)
         .unwrap_or("external");
+    let origin = requesting_origin
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(160)
+        .collect::<String>();
+    let origin_label = if origin.is_empty() {
+        "An unknown page".to_string()
+    } else {
+        origin
+    };
     let preview: String = if trimmed.chars().count() > 240 {
         format!("{}...", trimmed.chars().take(240).collect::<String>())
     } else {
         trimmed.to_string()
     };
-    let body = format!(
-        "A webpage wants to open an external application ({scheme}:).\n\n{preview}\n\nOpen this link?"
-    );
+    Some(format!(
+        "{origin_label} wants to open an external application ({scheme}:).\n\n{preview}\n\nOpen this link?"
+    ))
+}
+
+pub fn confirm_external_protocol_launch(requesting_origin: &str, raw_url: &str) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        MessageBoxW, IDYES, MB_DEFBUTTON2, MB_ICONWARNING, MB_SETFOREGROUND, MB_YESNO,
+    };
+    use windows_core::{w, HSTRING};
+
+    let Some(body) = format_external_protocol_prompt(requesting_origin, raw_url) else {
+        return false;
+    };
     let hbody = HSTRING::from(body);
     let result = unsafe {
         MessageBoxW(

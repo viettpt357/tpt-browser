@@ -301,6 +301,121 @@ fn is_local_proxy_auth_challenge(
         || trimmed.eq_ignore_ascii_case(&format!("http://{expected_hp}/"))
 }
 
+#[derive(Default)]
+struct ExternalProtocolPromptGuard {
+    in_flight: bool,
+    cooldowns: HashMap<(String, String), Instant>,
+}
+
+impl ExternalProtocolPromptGuard {
+    const ALLOWED_COOLDOWN: Duration = Duration::from_secs(5);
+    const DENIED_COOLDOWN: Duration = Duration::from_secs(60);
+
+    fn begin_prompt(&mut self, origin: &str, scheme: &str, now: Instant) -> bool {
+        if self.in_flight {
+            return false;
+        }
+        let key = (origin.to_ascii_lowercase(), scheme.to_ascii_lowercase());
+        if self.cooldowns.get(&key).is_some_and(|until| now < *until) {
+            return false;
+        }
+        self.in_flight = true;
+        true
+    }
+
+    fn finish_prompt(&mut self, origin: &str, scheme: &str, allowed: bool, now: Instant) {
+        self.in_flight = false;
+        if self.cooldowns.len() >= 128 {
+            self.cooldowns.retain(|_, until| now < *until);
+        }
+        let key = (origin.to_ascii_lowercase(), scheme.to_ascii_lowercase());
+        let dur = if allowed {
+            Self::ALLOWED_COOLDOWN
+        } else {
+            Self::DENIED_COOLDOWN
+        };
+        self.cooldowns.insert(key, now + dur);
+    }
+}
+
+pub fn install_external_protocol_listener(
+    wv: &WebView,
+    live_host: Arc<Mutex<Option<String>>>,
+) {
+    use webview2_com::{take_pwstr, NavigationStartingEventHandler};
+    use windows_core::PWSTR;
+    use wry::WebViewExtWindows;
+
+    let Ok(core) = (unsafe { wv.controller().CoreWebView2() }) else {
+        return;
+    };
+    let guard = Arc::new(Mutex::new(ExternalProtocolPromptGuard::default()));
+    let mut token = 0i64;
+    let handler = NavigationStartingEventHandler::create(Box::new(move |sender, args| {
+        let Some(args) = args else {
+            return Ok(());
+        };
+        let mut uri_ptr = PWSTR::null();
+        if unsafe { args.Uri(&mut uri_ptr) }.is_err() || uri_ptr.is_null() {
+            return Ok(());
+        }
+        let uri = take_pwstr(uri_ptr);
+        if !tpt_browser::url_cleaner::is_allowed_external_protocol_url(&uri) {
+            return Ok(());
+        }
+        // Always cancel WebView2's own navigation so it never launches external handlers directly.
+        let _ = unsafe { args.SetCancel(true) };
+
+        // Require an explicit user gesture; silently ignore drive-by script redirects/timers.
+        let mut is_user_initiated = windows::core::BOOL(0);
+        if unsafe { args.IsUserInitiated(&mut is_user_initiated) }.is_err()
+            || !is_user_initiated.as_bool()
+        {
+            return Ok(());
+        }
+
+        let scheme = uri
+            .trim()
+            .split_once(':')
+            .map(|(s, _)| s.to_ascii_lowercase())
+            .unwrap_or_default();
+        let origin = sender
+            .and_then(|wv_core| {
+                let mut src_ptr = PWSTR::null();
+                if unsafe { wv_core.Source(&mut src_ptr) }.is_ok() && !src_ptr.is_null() {
+                    let src = take_pwstr(src_ptr);
+                    url::Url::parse(&src)
+                        .ok()
+                        .map(|u| u.origin().ascii_serialization())
+                        .filter(|o| o != "null" && !o.is_empty())
+                        .or_else(|| extract_host(&src))
+                } else {
+                    None
+                }
+            })
+            .or_else(|| live_host.lock().ok().and_then(|g| g.clone()))
+            .unwrap_or_default();
+
+        let now = Instant::now();
+        let can_prompt = guard
+            .lock()
+            .map(|mut g| g.begin_prompt(&origin, &scheme, now))
+            .unwrap_or(false);
+        if !can_prompt {
+            return Ok(());
+        }
+        let allowed = crate::win32::confirm_external_protocol_launch(&origin, &uri);
+        if let Ok(mut g) = guard.lock() {
+            g.finish_prompt(&origin, &scheme, allowed, Instant::now());
+        }
+        if allowed {
+            crate::win32::shell_open_path(Path::new(uri.trim()));
+        }
+        Ok(())
+    }));
+    let _ = unsafe { core.add_NavigationStarting(&handler, &mut token) };
+}
+
 pub fn install_proxy_basic_auth_listener(
     wv: &WebView,
     proxy_port: u16,
@@ -6836,5 +6951,55 @@ mod tests {
             assert!(ads.contains("HostUrl=https://downloads.example/resumed.bin\r\n"));
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+
+    #[test]
+    fn test_external_protocol_prompt_guard_and_origin_message() {
+        let msg = crate::win32::format_external_protocol_prompt(
+            "https://evil.example",
+            "vscode://file/C:/test",
+        )
+        .expect("prompt formatted");
+        assert!(msg.contains("https://evil.example"));
+        assert!(msg.contains("(vscode:)"));
+        assert!(msg.contains("vscode://file/C:/test"));
+
+        let mut guard = ExternalProtocolPromptGuard::default();
+        let t0 = Instant::now();
+        assert!(guard.begin_prompt("https://evil.example", "vscode", t0));
+        // Re-entrant prompt while dialog is open is suppressed
+        assert!(!guard.begin_prompt("https://evil.example", "vscode", t0));
+        // User declines -> suppressed for 60s on same (origin, scheme)
+        guard.finish_prompt("https://evil.example", "vscode", false, t0);
+        assert!(!guard.begin_prompt(
+            "https://evil.example",
+            "vscode",
+            t0 + Duration::from_secs(30)
+        ));
+        // Different scheme or origin is still allowed
+        assert!(guard.begin_prompt(
+            "https://evil.example",
+            "mailto",
+            t0 + Duration::from_secs(1)
+        ));
+        guard.finish_prompt("https://evil.example", "mailto", true, t0 + Duration::from_secs(1));
+        // Allowed prompt has shorter 5s cooldown
+        assert!(!guard.begin_prompt(
+            "https://evil.example",
+            "mailto",
+            t0 + Duration::from_secs(3)
+        ));
+        assert!(guard.begin_prompt(
+            "https://evil.example",
+            "mailto",
+            t0 + Duration::from_secs(7)
+        ));
+        // Declined prompt expires after 60s
+        guard.finish_prompt("https://evil.example", "mailto", true, t0 + Duration::from_secs(7));
+        assert!(guard.begin_prompt(
+            "https://evil.example",
+            "vscode",
+            t0 + Duration::from_secs(61)
+        ));
     }
 }
