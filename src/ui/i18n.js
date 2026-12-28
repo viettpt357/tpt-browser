@@ -5,8 +5,9 @@
   const DICTS = {
     'vi-VN': {
       'Protected': 'Đã bảo vệ',
-      'DNS Protected (Direct DoH)': 'Đã bảo vệ DNS (DoH trực tiếp)',
-      'DNS Protected (DoH)': 'Đã bảo vệ DNS (DoH)',
+      'Encrypted DNS Only (IP Not Hidden)': 'Chỉ mã hóa DNS (Không ẩn IP)',
+      'Fallback Active — Real IP Exposed': 'Đang dùng dự phòng — Lộ IP thật',
+      'IP EXPOSED !': 'LỘ IP !',
       'Connected (Proxy)': 'Đã kết nối (Proxy)',
       'Kill Switch Active': 'Kill Switch đang bật',
       'Connection Error': 'Lỗi kết nối',
@@ -272,7 +273,7 @@
       'Fingerprint protection mode': 'Chế độ bảo vệ dấu vân tay',
       'Native CDP hardware/timezone/locale overrides plus stealth canvas, WebGL & audio farbling (applies to new & reloaded tabs).': 'Ghi đè phần cứng/múi giờ/ngôn ngữ và làm nhiễu canvas, WebGL, âm thanh.',
       'Scramble (Recommended)': 'Xáo trộn (Khuyên dùng)',
-      'Resist (Uniform RFP)': 'Chống nhận diện (RFP đồng nhất)',
+      'Resist (Highest)': 'Chống nhận diện (Mức cao nhất)',
       'Adblock filter lists': 'Danh sách bộ lọc chặn quảng cáo',
       'Built-in fallback': 'Dự phòng tích hợp',
       'EasyList, EasyPrivacy, uBlock, AdGuard, Peter Lowe, ABPVN, and hostsVN (auto-updates daily).': 'EasyList, EasyPrivacy, uBlock, AdGuard, Peter Lowe, ABPVN và hostsVN (tự cập nhật hằng ngày).',
@@ -664,8 +665,9 @@
     },
     'ja-JP': {
       'Protected': '保護中',
-      'DNS Protected (Direct DoH)': 'DNS 保護中 (直接 DoH)',
-      'DNS Protected (DoH)': 'DNS 保護中 (DoH)',
+      'Encrypted DNS Only (IP Not Hidden)': '暗号化 DNS のみ (IP は非表示になりません)',
+      'Fallback Active — Real IP Exposed': 'フォールバック中 — 実 IP が公開されています',
+      'IP EXPOSED !': 'IP 公開中 !',
       'Connected (Proxy)': '接続中 (プロキシ)',
       'Kill Switch Active': 'Kill Switch 作動中',
       'Connection Error': '接続エラー',
@@ -924,7 +926,7 @@
       'Fingerprint protection mode': 'フィンガープリント保護モード',
       'Native CDP hardware/timezone/locale overrides plus stealth canvas, WebGL & audio farbling (applies to new & reloaded tabs).': 'ハードウェア・タイムゾーン・ロケールの上書きと Canvas/WebGL/Audio 保護。',
       'Scramble (Recommended)': 'ランダム化（推奨）',
-      'Resist (Uniform RFP)': '統一保護 (RFP)',
+      'Resist (Highest)': '統一保護（最高レベル）',
       'Adblock filter lists': '広告ブロックフィルター',
       'Built-in fallback': '内蔵フォールバック',
       'EasyList, EasyPrivacy, uBlock, AdGuard, Peter Lowe, ABPVN, and hostsVN (auto-updates daily).': 'EasyList、EasyPrivacy、uBlock、AdGuard、Peter Lowe、ABPVN、hostsVN（毎日自動更新）。',
@@ -1304,8 +1306,9 @@
     },
     'ko-KR': {
       'Protected': '보호 중',
-      'DNS Protected (Direct DoH)': 'DNS 보호 중 (직접 DoH)',
-      'DNS Protected (DoH)': 'DNS 보호 중 (DoH)',
+      'Encrypted DNS Only (IP Not Hidden)': '암호화된 DNS 전용 (IP 숨겨지지 않음)',
+      'Fallback Active — Real IP Exposed': '폴백 활성 — 실제 IP 노출됨',
+      'IP EXPOSED !': 'IP 노출 !',
       'Connected (Proxy)': '연결됨 (프록시)',
       'Kill Switch Active': 'Kill Switch 활성',
       'Connection Error': '연결 오류',
@@ -1564,7 +1567,7 @@
       'Fingerprint protection mode': '핑거프린트 보호 모드',
       'Native CDP hardware/timezone/locale overrides plus stealth canvas, WebGL & audio farbling (applies to new & reloaded tabs).': '하드웨어/시간대/로케일 재정의 및 Canvas/WebGL/오디오 보호.',
       'Scramble (Recommended)': '무작위화 (권장)',
-      'Resist (Uniform RFP)': '균일 보호 (RFP)',
+      'Resist (Highest)': '균일 보호 (최고 수준)',
       'Adblock filter lists': '광고 차단 필터 목록',
       'Built-in fallback': '내장 대체 목록',
       'EasyList, EasyPrivacy, uBlock, AdGuard, Peter Lowe, ABPVN, and hostsVN (auto-updates daily).': 'EasyList, EasyPrivacy, uBlock, AdGuard, Peter Lowe, ABPVN, hostsVN (매일 자동 업데이트).',
@@ -1944,8 +1947,9 @@
     },
     'zh-CN': {
       'Protected': '已保护',
-      'DNS Protected (Direct DoH)': 'DNS 已保护 (直连 DoH)',
-      'DNS Protected (DoH)': 'DNS 已保护 (DoH)',
+      'Encrypted DNS Only (IP Not Hidden)': '仅加密 DNS (未隐藏 IP)',
+      'Fallback Active — Real IP Exposed': '已回退 — 真实 IP 已暴露',
+      'IP EXPOSED !': 'IP 已暴露 !',
       'Connected (Proxy)': '已连接 (代理)',
       'Kill Switch Active': 'Kill Switch 已启用',
       'Connection Error': '连接错误',
@@ -2204,7 +2208,7 @@
       'Fingerprint protection mode': '指纹防护模式',
       'Native CDP hardware/timezone/locale overrides plus stealth canvas, WebGL & audio farbling (applies to new & reloaded tabs).': '硬件/时区/语言覆盖及 Canvas/WebGL/音频扰动。',
       'Scramble (Recommended)': '随机扰动（推荐）',
-      'Resist (Uniform RFP)': '统一防护 (RFP)',
+      'Resist (Highest)': '统一防护（最高级别）',
       'Adblock filter lists': '广告拦截过滤列表',
       'Built-in fallback': '内置备用规则',
       'EasyList, EasyPrivacy, uBlock, AdGuard, Peter Lowe, ABPVN, and hostsVN (auto-updates daily).': 'EasyList、EasyPrivacy、uBlock、AdGuard、Peter Lowe、ABPVN 和 hostsVN（每日自动更新）。',
@@ -2631,6 +2635,24 @@
       },
     ],
     [
+      /^DNS-over-HTTPS Only \(IP Not Hidden\) — (.+)$/,
+      {
+        'vi-VN': (m) => `Chỉ DNS-over-HTTPS (Không ẩn IP) — ${m[1]}`,
+        'ja-JP': (m) => `DNS-over-HTTPS のみ (IP 非表示なし) — ${m[1]}`,
+        'ko-KR': (m) => `DNS-over-HTTPS 전용 (IP 숨겨지지 않음) — ${m[1]}`,
+        'zh-CN': (m) => `仅 DNS-over-HTTPS (未隐藏 IP) — ${m[1]}`,
+      },
+    ],
+    [
+      /^WARNING: VPN proxy failed — using your REAL IP \(Kill Switch is OFF\)(: .*)?$/,
+      {
+        'vi-VN': (m) => `CẢNH BÁO: Proxy VPN lỗi — đang dùng IP THẬT (Kill Switch đang TẮT)${m[1] || ''}`,
+        'ja-JP': (m) => `警告: VPN プロキシ障害 — 実際の IP を使用中 (Kill Switch オフ)${m[1] || ''}`,
+        'ko-KR': (m) => `경고: VPN 프록시 실패 — 실제 IP 사용 중 (Kill Switch 꺼짐)${m[1] || ''}`,
+        'zh-CN': (m) => `警告：VPN 代理失败 — 正在使用真实 IP（Kill Switch 已关闭）${m[1] || ''}`,
+      },
+    ],
+    [
       /^Block ads, trackers, and malware inside the VPN proxy\. Ads: (\d+) · Trackers: (\d+) · Malware: (\d+)$/,
       {
         'vi-VN': (m) => `Chặn quảng cáo, trình theo dõi & mã độc trong VPN. QC: ${m[1]} · Theo dõi: ${m[2]} · Mã độc: ${m[3]}`,
@@ -2775,6 +2797,9 @@
   let obsTimer = 0;
   let observer = null;
   let isApplying = false;
+  let hasEverTranslated = false;
+  let lastAppliedLang = 'en-US';
+  const pendingRoots = new Set();
   function walk(root, lang, dict) {
     if (!root || isApplying) return;
     isApplying = true;
@@ -2819,14 +2844,47 @@
     }
   }
 
-  function scheduleWalk() {
-    if (obsTimer || isApplying) return;
+  function scheduleWalk(records) {
+    if (isApplying) return;
+    if (Array.isArray(records)) {
+      for (let i = 0; i < records.length; i++) {
+        const m = records[i];
+        if (m.type === 'childList') {
+          for (let j = 0; j < m.addedNodes.length; j++) {
+            pendingRoots.add(m.addedNodes[j]);
+          }
+        } else if (m.target) {
+          pendingRoots.add(m.target);
+        }
+      }
+    }
+    if (obsTimer) return;
     obsTimer = setTimeout(() => {
       obsTimer = 0;
       const lang = window.__veloLang || 'en-US';
-      if (lang === 'en-US') return;
+      if (lang === 'en-US') {
+        pendingRoots.clear();
+        return;
+      }
       const dict = DICTS[lang];
-      if (dict && document.body) walk(document.body, lang, dict);
+      if (!dict || !document.body) {
+        pendingRoots.clear();
+        return;
+      }
+      if (pendingRoots.size === 0 || pendingRoots.size > 64) {
+        pendingRoots.clear();
+        walk(document.body, lang, dict);
+        return;
+      }
+      const batch = Array.from(pendingRoots);
+      pendingRoots.clear();
+      for (let i = 0; i < batch.length; i++) {
+        const raw = batch[i];
+        const root = raw && raw.nodeType === 3 ? raw.parentNode : raw;
+        if (!root || !document.body.contains(root)) continue;
+        if (root.nodeType === 1 && root.closest && root.closest('[data-no-i18n]')) continue;
+        walk(root, lang, dict);
+      }
     }, 30);
   }
 
@@ -2835,6 +2893,13 @@
     window.__veloLang = norm;
     if (document.documentElement) document.documentElement.lang = norm;
     const dict = DICTS[norm] || null;
+    if (norm === 'en-US' && !hasEverTranslated && !observer) {
+      lastAppliedLang = 'en-US';
+      return;
+    }
+    if (norm !== 'en-US' && norm === lastAppliedLang && observer) {
+      return;
+    }
     if (typeof document.title === 'string' && document.title) {
       const curTitle = document.title;
       if (origTitle === null || (lastTitle !== null && curTitle !== lastTitle)) {
@@ -2849,12 +2914,17 @@
         clearTimeout(obsTimer);
         obsTimer = 0;
       }
+      pendingRoots.clear();
       if (observer) {
         observer.disconnect();
         observer = null;
       }
     }
-    if (document.body) walk(document.body, norm, dict);
+    if (document.body) {
+      walk(document.body, norm, dict);
+      if (norm !== 'en-US') hasEverTranslated = true;
+    }
+    lastAppliedLang = norm;
     if (norm !== 'en-US' && !observer && document.body && typeof MutationObserver === 'function') {
       observer = new MutationObserver(scheduleWalk);
       observer.observe(document.body, {

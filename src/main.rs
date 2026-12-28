@@ -81,6 +81,7 @@ use tpt_browser::vpn::{
 use webview_hooks::{
     add_webview_extension, apply_profile_privacy_settings, cancel_download_op,
     cancel_pending_page_context_menu, cancel_pending_permission_requests_for_tab,
+    cancel_pending_new_window_requests_for_window,
     cancel_pending_permission_requests_for_window,
     capture_webview_screenshot, cleanup_window_download_ops, clear_webview_browsing_data,
     complete_pending_download_prompt, complete_pending_new_window_request,
@@ -702,6 +703,11 @@ struct SharedIncognitoSession {
     permissions: Option<Arc<RwLock<Vec<SitePermissionRule>>>>,
     default_permissions: Option<Arc<RwLock<BTreeMap<SitePermissionKind, PermissionDecision>>>>,
     vpn: Option<Arc<RwLock<VpnConfig>>>,
+    vpn_sync_timezone: Option<Arc<AtomicBool>>,
+    tracking_prevention: Option<TrackingPreventionLevel>,
+    fingerprint_protection: Option<FingerprintProtection>,
+    force_dark_mode: Option<bool>,
+    search_engine: Option<SearchEngine>,
 }
 
 fn cleanup_stale_incognito_dirs_in(base: &Path, my_pid: u32, pid_is_alive: impl Fn(u32) -> bool) {
@@ -1224,6 +1230,11 @@ impl BrowserController {
             initial_fingerprint_protection,
             initial_permission_rules,
             incognito_vpn,
+            shared_vpn_sync_timezone,
+            shared_tracking_prevention,
+            shared_fingerprint_protection,
+            shared_force_dark_mode,
+            shared_search_engine,
         ) = {
             let guard = state.read().ok();
             let yt_nonstop = guard.as_ref().map(|s| s.yt_nonstop_enabled).unwrap_or(true);
@@ -1313,6 +1324,41 @@ impl BrowserController {
             } else {
                 None
             };
+            let shared_tz = if is_incognito {
+                shared_incognito
+                    .as_mut()
+                    .and_then(|s| s.vpn_sync_timezone.take())
+            } else {
+                None
+            };
+            let shared_tp = if is_incognito {
+                shared_incognito
+                    .as_mut()
+                    .and_then(|s| s.tracking_prevention.take())
+            } else {
+                None
+            };
+            let shared_fp = if is_incognito {
+                shared_incognito
+                    .as_mut()
+                    .and_then(|s| s.fingerprint_protection.take())
+            } else {
+                None
+            };
+            let shared_dark = if is_incognito {
+                shared_incognito
+                    .as_mut()
+                    .and_then(|s| s.force_dark_mode.take())
+            } else {
+                None
+            };
+            let shared_se = if is_incognito {
+                shared_incognito
+                    .as_mut()
+                    .and_then(|s| s.search_engine.take())
+            } else {
+                None
+            };
             (
                 shield_hosts,
                 incog_popups,
@@ -1320,10 +1366,15 @@ impl BrowserController {
                 yt_nonstop,
                 incog_perms,
                 incog_defs,
-                tracking,
-                fingerprint_protection,
+                shared_tp.unwrap_or(tracking),
+                shared_fp.unwrap_or(fingerprint_protection),
                 rules,
                 incog_vpn,
+                shared_tz,
+                shared_tp,
+                shared_fp,
+                shared_dark,
+                shared_se,
             )
         };
 
@@ -1338,11 +1389,13 @@ impl BrowserController {
 
         let initial_is_maximized = window.is_maximized();
         let incognito_vpn_sync_timezone = if is_incognito {
-            let init_tz = state
-                .read()
-                .map(|s| s.vpn_sync_timezone)
-                .unwrap_or(true);
-            Some(Arc::new(AtomicBool::new(init_tz)))
+            shared_vpn_sync_timezone.or_else(|| {
+                let init_tz = state
+                    .read()
+                    .map(|s| s.vpn_sync_timezone)
+                    .unwrap_or(true);
+                Some(Arc::new(AtomicBool::new(init_tz)))
+            })
         } else {
             None
         };
@@ -1391,12 +1444,12 @@ impl BrowserController {
             incognito_downloads: Vec::new(),
             incognito_disabled_shield,
             incognito_yt_nonstop,
-            incognito_search_engine: None,
+            incognito_search_engine: shared_search_engine,
             incognito_permissions,
             incognito_default_permissions,
-            incognito_tracking_prevention: initial_tracking_prevention,
-            incognito_fingerprint_protection: initial_fingerprint_protection,
-            incognito_force_dark_mode: false,
+            incognito_tracking_prevention: shared_tracking_prevention.unwrap_or(initial_tracking_prevention),
+            incognito_fingerprint_protection: shared_fingerprint_protection.unwrap_or(initial_fingerprint_protection),
+            incognito_force_dark_mode: shared_force_dark_mode.unwrap_or(false),
             incognito_force_dark_excluded: HashSet::new(),
             incognito_allowed_popup_hosts,
             incognito_allowed_local_network_hosts,
@@ -1501,6 +1554,20 @@ impl BrowserController {
                 self.state.read().map(|s| s.vpn.clone()).unwrap_or_default()
             };
             tpt_browser::ui::vpn_snapshot_from_config(&cfg, self.vpn_bind_error.clone())
+        };
+        add_shield_counts_to_snapshot(&mut snap, self.shield.netshield_counts());
+        snap
+    }
+
+    fn vpn_chrome_summary(&self) -> VpnStatusSnapshot {
+        let mut snap = if let Some(proxy) = &self.vpn_proxy {
+            proxy.chrome_summary()
+        } else {
+            let mut full = self.vpn_status_snapshot();
+            full.servers.clear();
+            full.server_metrics.clear();
+            full.bypass_domains.clear();
+            full
         };
         add_shield_counts_to_snapshot(&mut snap, self.shield.netshield_counts());
         snap
@@ -6750,11 +6817,17 @@ impl BrowserController {
                             .vpn_proxy
                             .as_ref()
                             .map(|p| p.proxy_url_with_auth());
+                        let block_local_network = self
+                            .state
+                            .read()
+                            .map(|s| s.block_local_network)
+                            .unwrap_or(true);
                         let _ = start_resumed_http_download(
                             entry,
                             self.window.id(),
                             self.proxy.clone(),
                             proxy_url,
+                            block_local_network,
                         );
                     }
                 }
@@ -8640,7 +8713,7 @@ impl BrowserController {
                 chrome_payload.profiles = reg.profiles.clone();
             }
         }
-        chrome_payload.vpn = self.vpn_status_snapshot();
+        chrome_payload.vpn = self.vpn_chrome_summary();
         self.sync_all_webviews_timezone(false);
         self.reconcile_split_tabs_to_active();
         if let Some((l, r)) = self.split_tabs.get() {
@@ -10212,6 +10285,7 @@ fn main() {
                         .map(|c| !c.is_incognito)
                         .unwrap_or(true);
                     let canceled_ids = cleanup_window_download_ops(wid, preserve_for_resume);
+                    cancel_pending_new_window_requests_for_window(wid);
                     cancel_pending_permission_requests_for_window(wid);
                     if let Ok(mut reg) = end_open_controllers.lock() {
                         reg.remove(&wid);
@@ -10249,6 +10323,7 @@ fn main() {
                     .into_iter()
                     .map(|(wid, pid, st, incog)| {
                         let canceled_ids = cleanup_window_download_ops(wid, !incog);
+                        cancel_pending_new_window_requests_for_window(wid);
                         cancel_pending_permission_requests_for_window(wid);
                         (pid, st, incog, canceled_ids)
                     })
@@ -10340,6 +10415,7 @@ fn main() {
             .map(|c| !c.is_incognito)
             .unwrap_or(true);
         let canceled_ids = cleanup_window_download_ops(window_id, preserve_for_resume);
+        cancel_pending_new_window_requests_for_window(window_id);
         cancel_pending_permission_requests_for_window(window_id);
         if let Ok(mut reg) = open_controllers.lock() {
             reg.remove(&window_id);
@@ -10631,6 +10707,11 @@ fn main() {
                                 permissions: src.incognito_permissions.clone(),
                                 default_permissions: src.incognito_default_permissions.clone(),
                                 vpn: src.incognito_vpn.clone(),
+                                vpn_sync_timezone: src.incognito_vpn_sync_timezone.clone(),
+                                tracking_prevention: Some(src.incognito_tracking_prevention),
+                                fingerprint_protection: Some(src.incognito_fingerprint_protection),
+                                force_dark_mode: Some(src.incognito_force_dark_mode),
+                                search_engine: src.incognito_search_engine,
                             })
                         } else {
                             None
@@ -10886,6 +10967,11 @@ fn main() {
                                     permissions: src.incognito_permissions.clone(),
                                     default_permissions: src.incognito_default_permissions.clone(),
                                     vpn: src.incognito_vpn.clone(),
+                                    vpn_sync_timezone: src.incognito_vpn_sync_timezone.clone(),
+                                    tracking_prevention: Some(src.incognito_tracking_prevention),
+                                    fingerprint_protection: Some(src.incognito_fingerprint_protection),
+                                    force_dark_mode: Some(src.incognito_force_dark_mode),
+                                    search_engine: src.incognito_search_engine,
                                 };
                                 (ctx, Some(session))
                             });
@@ -11352,6 +11438,7 @@ fn main() {
                         } else {
                             (false, false)
                         };
+                        cancel_pending_new_window_requests_for_window(ctrl.window.id());
                         cancel_pending_permission_requests_for_window(ctrl.window.id());
                         let canceled =
                             cleanup_window_download_ops(ctrl.window.id(), !ctrl.is_incognito);

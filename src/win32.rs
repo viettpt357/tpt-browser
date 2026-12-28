@@ -1371,7 +1371,7 @@ pub fn set_clipboard_text(text: &str) -> bool {
 }
 
 pub fn to_wide_nul(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(std::iter::once(0)).collect()
+    tpt_browser::vpn::to_wide_null(s)
 }
 
 fn reg_set_sz(subkey: &str, value_name: Option<&str>, data: &str) -> bool {

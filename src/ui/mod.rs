@@ -510,10 +510,18 @@ pub fn vpn_snapshot_from_config(
     cfg: &crate::vpn::VpnConfig,
     last_error: Option<String>,
 ) -> crate::vpn::VpnStatusSnapshot {
-    let active_name = cfg
+    let (active_name, active_protocol, active_country) = cfg
         .active_server()
-        .map(|s| s.name.clone())
-        .unwrap_or_else(|| "None".to_string());
+        .map(|s| {
+            let cc = cfg
+                .server_meta
+                .get(&s.id)
+                .map(|m| m.country_code.clone())
+                .filter(|c| !c.is_empty())
+                .unwrap_or_else(|| s.country.clone());
+            (s.name.clone(), Some(s.protocol), cc)
+        })
+        .unwrap_or_else(|| ("None".to_string(), None, String::new()));
     let server_metrics = cfg
         .servers
         .iter()
@@ -543,6 +551,8 @@ pub fn vpn_snapshot_from_config(
         enabled: cfg.enabled,
         active_server_id: cfg.active_server_id.clone(),
         active_server_name: active_name,
+        active_server_protocol: active_protocol,
+        active_server_country: active_country,
         kill_switch: cfg.kill_switch,
         doh_provider: cfg.doh_provider,
         doh_custom_url: cfg.doh_custom_url.clone(),
@@ -1006,6 +1016,26 @@ fn build_sync_payload_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_vpn_snapshot_from_config_populates_active_server_protocol_and_country() {
+        let mut cfg = crate::vpn::VpnConfig::default();
+        cfg.servers.push(crate::vpn::VpnServer {
+            id: "s1".to_string(),
+            name: "SG-1".to_string(),
+            country: "SG".to_string(),
+            protocol: crate::vpn::VpnProtocol::Socks5,
+            host: "1.2.3.4".to_string(),
+            port: 1080,
+            username: None,
+            password: None,
+            builtin: false,
+        });
+        cfg.active_server_id = "s1".to_string();
+        let snap = vpn_snapshot_from_config(&cfg, None);
+        assert_eq!(snap.active_server_protocol, Some(crate::vpn::VpnProtocol::Socks5));
+        assert_eq!(snap.active_server_country, "SG");
+    }
 
     #[test]
     fn test_ui_sync_payload_computes_live_and_hibernated_counts_and_shield_state() {

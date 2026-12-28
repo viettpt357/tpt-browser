@@ -152,7 +152,8 @@ pub fn is_valid_doh_url(u: &str) -> bool {
             }
             true
         }
-        "http" if cfg!(test) || std::env::var_os("TPT_ALLOW_LOOPBACK_DOH").is_some() => {
+        #[cfg(any(test, feature = "e2e-loopback-doh"))]
+        "http" if std::env::var_os("TPT_ALLOW_LOOPBACK_DOH").is_some() || cfg!(test) => {
             is_loopback_host(clean)
         }
         _ => false,
@@ -736,6 +737,10 @@ pub struct VpnStatusSnapshot {
     #[serde(default)]
     pub active_server_name: String,
     #[serde(default)]
+    pub active_server_protocol: Option<VpnProtocol>,
+    #[serde(default)]
+    pub active_server_country: String,
+    #[serde(default)]
     pub kill_switch: bool,
     #[serde(default)]
     pub doh_provider: DohProvider,
@@ -794,6 +799,10 @@ struct VpnStatusSnapshotWire<'a> {
     enabled: bool,
     active_server_id: &'a str,
     active_server_name: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    active_server_protocol: Option<VpnProtocol>,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    active_server_country: &'a str,
     kill_switch: bool,
     doh_provider: DohProvider,
     doh_custom_url: &'a Option<String>,
@@ -840,6 +849,8 @@ impl Serialize for VpnStatusSnapshot {
             enabled: self.enabled,
             active_server_id: &self.active_server_id,
             active_server_name: &self.active_server_name,
+            active_server_protocol: self.active_server_protocol,
+            active_server_country: &self.active_server_country,
             kill_switch: self.kill_switch,
             doh_provider: self.doh_provider,
             doh_custom_url: &self.doh_custom_url,
@@ -986,6 +997,7 @@ mod discovery;
 mod doh;
 use doh::*;
 pub use discovery::parse_public_region_proxies;
+pub use doh::to_wide_null;
 
 trait TunnelStream: Read + Write + Send {
     fn raw_socket(&self) -> u64;
@@ -1835,7 +1847,7 @@ impl<S: TunnelStream> TunnelStream for SchannelStream<S> {
 type StateChangeCallback = Arc<dyn Fn() + Send + Sync>;
 
 struct VpnRuntime {
-    config: RwLock<VpnConfig>,
+    config: RwLock<Arc<VpnConfig>>,
     doh: DohResolver,
     tx_bytes: AtomicU64,
     rx_bytes: AtomicU64,
@@ -1937,7 +1949,7 @@ impl VpnRuntime {
             crate::storage::b64_encode(format!("{proxy_username}:{proxy_password}").as_bytes())
         );
         Ok(Self {
-            config: RwLock::new(initial),
+            config: RwLock::new(Arc::new(initial)),
             doh: DohResolver::default(),
             tx_bytes: AtomicU64::new(0),
             rx_bytes: AtomicU64::new(0),
@@ -1973,6 +1985,13 @@ impl VpnRuntime {
             #[cfg(not(test))]
             last_auto_region_sync: Mutex::new(None),
         })
+    }
+
+    fn config_arc(&self) -> Arc<VpnConfig> {
+        self.config
+            .read()
+            .map(|c| Arc::clone(&c))
+            .unwrap_or_else(|_| Arc::new(VpnConfig::default()))
     }
 
     fn should_block_rebind_for_host(&self, host: &str, bypassed: bool) -> bool {
@@ -2139,25 +2158,29 @@ impl Drop for StartupOptGateGuard {
     }
 }
 
-fn wait_for_startup_optimize(runtime: &Arc<VpnRuntime>) {
+fn wait_for_startup_optimize(runtime: &Arc<VpnRuntime>) -> bool {
     let (lock, cvar) = &runtime.startup_opt_gate;
     let deadline = Instant::now() + Duration::from_secs(5);
     let Ok(mut done) = lock.lock() else {
-        return;
+        return false;
     };
+    if *done || runtime.shutdown.load(Ordering::Acquire) {
+        return false;
+    }
     while !*done && !runtime.shutdown.load(Ordering::Acquire) {
         let now = Instant::now();
         if now >= deadline {
             break;
         }
         let Ok((guard, wait_res)) = cvar.wait_timeout(done, deadline.saturating_duration_since(now)) else {
-            return;
+            return true;
         };
         done = guard;
         if wait_res.timed_out() {
             break;
         }
     }
+    true
 }
 
 fn server_country_code<'a>(cfg: &'a VpnConfig, server: &'a VpnServer) -> &'a str {
@@ -2279,7 +2302,8 @@ fn sync_public_region_servers_internal(
     let live_count = live.len();
     let live_ids: HashSet<String> = live.iter().map(|(c, _)| c.id.clone()).collect();
     let mut measured_rtts: HashMap<String, u64> = HashMap::with_capacity(live_count);
-    let updated_cfg = if let Ok(mut cfg) = runtime.config.write() {
+    let updated_cfg = if let Ok(mut cfg_arc) = runtime.config.write() {
+        let cfg = Arc::make_mut(&mut cfg_arc);
         let active_id = cfg.active_server_id.clone();
         cfg.servers.retain(|s| {
             !s.id.starts_with("pub-") || s.id == active_id || live_ids.contains(&s.id)
@@ -2605,16 +2629,16 @@ impl VpnProxyServer {
         let enabled = cfg.enabled;
         let next_active_id = cfg.active_server_id.clone();
         let updated_metrics = merge_metrics_with_config(&self.runtime, &cfg);
-        let (active_changed, route_changed) = if let Ok(mut guard) = self.runtime.config.write() {
-            let changed = guard.active_server_id != next_active_id;
-            let route = guard.enabled != cfg.enabled
+        let (active_changed, route_changed) = if let Ok(mut guard_arc) = self.runtime.config.write() {
+            let changed = guard_arc.active_server_id != next_active_id;
+            let route = guard_arc.enabled != cfg.enabled
                 || changed
-                || guard.multihop_enabled != cfg.multihop_enabled
-                || guard.entry_server_id != cfg.entry_server_id
-                || guard.protocol_override != cfg.protocol_override
-                || guard.port_override != cfg.port_override
-                || (!guard.kill_switch && cfg.kill_switch);
-            *guard = cfg;
+                || guard_arc.multihop_enabled != cfg.multihop_enabled
+                || guard_arc.entry_server_id != cfg.entry_server_id
+                || guard_arc.protocol_override != cfg.protocol_override
+                || guard_arc.port_override != cfg.port_override
+                || (!guard_arc.kill_switch && cfg.kill_switch);
+            *guard_arc = Arc::new(cfg);
             self.runtime.config_epoch.fetch_add(1, Ordering::Release);
             (changed, route)
         } else {
@@ -2658,7 +2682,7 @@ impl VpnProxyServer {
                     return;
                 }
                 let (cfg, probe_epoch) = match rt.config.read() {
-                    Ok(c) => (c.clone(), rt.config_epoch.load(Ordering::Acquire)),
+                    Ok(c) => (Arc::clone(&c), rt.config_epoch.load(Ordering::Acquire)),
                     Err(_) => return,
                 };
                 if probe_epoch != spawn_epoch {
@@ -2780,7 +2804,8 @@ impl VpnProxyServer {
         }
 
         let live_count = live.len();
-        if let Ok(mut cfg) = self.runtime.config.write() {
+        if let Ok(mut cfg_arc) = self.runtime.config.write() {
+            let cfg = Arc::make_mut(&mut cfg_arc);
             for cand in live {
                 if let Some((existing_id, existing_builtin)) = cfg
                     .servers
@@ -2912,11 +2937,12 @@ impl VpnProxyServer {
         }
 
         let chosen_id = {
-            let mut cfg = self
+            let mut cfg_arc = self
                 .runtime
                 .config
                 .write()
                 .map_err(|_| "VPN config lock poisoned".to_string())?;
+            let cfg = Arc::make_mut(&mut cfg_arc);
             let mut matches: Vec<(String, bool, u64, u8)> = cfg
                 .servers
                 .iter()
@@ -2972,7 +2998,8 @@ impl VpnProxyServer {
     pub fn import_servers(&self, raw: &str) -> Result<usize, String> {
         let parsed = parse_server_import(raw)?;
         let count = parsed.len();
-        if let Ok(mut cfg) = self.runtime.config.write() {
+        if let Ok(mut cfg_arc) = self.runtime.config.write() {
+            let cfg = Arc::make_mut(&mut cfg_arc);
             for (mut srv, meta) in parsed {
                 if let Some(existing) = cfg
                     .servers
@@ -3049,12 +3076,13 @@ impl VpnProxyServer {
             .unwrap_or_default();
 
         let mut qc_epoch: Option<u64> = None;
-        if let Ok(mut cfg) = self.runtime.config.write() {
+        if let Ok(mut cfg_arc) = self.runtime.config.write() {
+            let cfg = Arc::make_mut(&mut cfg_arc);
             let prev_active = cfg.active_server_id.clone();
             let mut reachable_tunnels: Vec<(String, u64, Option<u64>, bool, bool)> = cfg
                 .servers
                 .iter()
-                .filter(|s| effective_protocol(&cfg, s) != VpnProtocol::DirectDoh)
+                .filter(|s| effective_protocol(cfg, s) != VpnProtocol::DirectDoh)
                 .filter_map(|s| {
                     let m = metrics.get(&s.id)?;
                     if m.reachable {
@@ -3190,17 +3218,55 @@ impl VpnProxyServer {
         optimize_route_internal(&self.runtime);
     }
 
-    pub fn snapshot(&self) -> VpnStatusSnapshot {
-        let cfg = self
-            .runtime
-            .config
-            .read()
-            .map(|c| c.clone())
-            .unwrap_or_default();
-        let active_name = cfg
+    pub fn chrome_summary(&self) -> VpnStatusSnapshot {
+        let cfg = self.runtime.config_arc();
+        let (active_name, active_protocol, active_country) = cfg
             .active_server()
-            .map(|s| s.name.clone())
-            .unwrap_or_else(|| "None".to_string());
+            .map(|s| {
+                let cc = cfg
+                    .server_meta
+                    .get(&s.id)
+                    .map(|m| m.country_code.clone())
+                    .filter(|c| !c.is_empty())
+                    .unwrap_or_else(|| s.country.clone());
+                (s.name.clone(), Some(s.protocol), cc)
+            })
+            .unwrap_or_else(|| ("None".to_string(), None, String::new()));
+        let raw_lat = self.runtime.last_latency_ms.load(Ordering::Relaxed);
+        let latency_ms = (raw_lat != NO_LATENCY).then_some(raw_lat);
+        let last_error = self.runtime.last_error.lock().ok().and_then(|g| g.clone());
+        VpnStatusSnapshot {
+            enabled: cfg.enabled,
+            active_server_id: cfg.active_server_id.clone(),
+            active_server_name: active_name,
+            active_server_protocol: active_protocol,
+            active_server_country: active_country,
+            kill_switch: cfg.kill_switch,
+            latency_ms,
+            blocked_conns: self.runtime.blocked_conns.load(Ordering::Relaxed),
+            last_error,
+            multihop_enabled: cfg.multihop_enabled,
+            protocol_override: cfg.protocol_override,
+            fallback_active: self.runtime.fallback_active.load(Ordering::Relaxed),
+            ..Default::default()
+        }
+    }
+
+    pub fn snapshot(&self) -> VpnStatusSnapshot {
+        let cfg = self.runtime.config_arc();
+        let active_name_tuple = cfg
+            .active_server()
+            .map(|s| {
+                let cc = cfg
+                    .server_meta
+                    .get(&s.id)
+                    .map(|m| m.country_code.clone())
+                    .filter(|c| !c.is_empty())
+                    .unwrap_or_else(|| s.country.clone());
+                (s.name.clone(), Some(s.protocol), cc)
+            })
+            .unwrap_or_else(|| ("None".to_string(), None, String::new()));
+        let (active_name, active_protocol, active_country) = active_name_tuple;
         let raw_lat = self.runtime.last_latency_ms.load(Ordering::Relaxed);
         let latency_ms = (raw_lat != NO_LATENCY).then_some(raw_lat);
         let last_error = self.runtime.last_error.lock().ok().and_then(|g| g.clone());
@@ -3218,15 +3284,18 @@ impl VpnProxyServer {
             .unwrap_or_default();
         VpnStatusSnapshot {
             enabled: cfg.enabled,
-            active_server_id: cfg.active_server_id,
+            active_server_id: cfg.active_server_id.clone(),
             active_server_name: active_name,
+            active_server_protocol: active_protocol,
+            active_server_country: active_country,
             kill_switch: cfg.kill_switch,
             doh_provider: cfg.doh_provider,
-            doh_custom_url: cfg.doh_custom_url,
-            bypass_domains: cfg.bypass_domains,
+            doh_custom_url: cfg.doh_custom_url.clone(),
+            bypass_domains: cfg.bypass_domains.clone(),
             servers: cfg
                 .servers
-                .into_iter()
+                .iter()
+                .cloned()
                 .map(|mut s| {
                     s.password = None;
                     s
@@ -3248,7 +3317,7 @@ impl VpnProxyServer {
                 .netshield_malware_blocked
                 .load(Ordering::Relaxed),
             multihop_enabled: cfg.multihop_enabled,
-            entry_server_id: cfg.entry_server_id,
+            entry_server_id: cfg.entry_server_id.clone(),
             port_override: cfg.port_override,
             protocol_override: cfg.protocol_override,
             auto_optimize_route: cfg.auto_optimize_route,
@@ -4428,7 +4497,7 @@ fn probe_all_servers_internal_with_budget(
         return;
     }
     let (cfg, probe_epoch) = match runtime.config.read() {
-        Ok(c) => (c.clone(), runtime.config_epoch.load(Ordering::Acquire)),
+        Ok(c) => (Arc::clone(&c), runtime.config_epoch.load(Ordering::Acquire)),
         Err(_) => return,
     };
     let needs_sink = cfg.servers.iter().any(|s| {
@@ -4557,7 +4626,7 @@ fn optimize_route_internal_inner(
         ..Default::default()
     };
 
-    let cfg_snapshot = runtime.config.read().map(|c| c.clone()).unwrap_or_default();
+    let cfg_snapshot = runtime.config_arc();
     let mut best_multihop: Option<(String, String, u64, u64)> = None;
     let mut current_multihop_score: Option<u64> = None;
     if cfg_snapshot.multihop_enabled {
@@ -4781,16 +4850,17 @@ fn optimize_route_internal_inner(
         return;
     }
 
-    if let Ok(mut cfg) = runtime.config.write() {
+    if let Ok(mut cfg_arc) = runtime.config.write() {
         if expected_epoch.is_some_and(|epoch| runtime.config_epoch.load(Ordering::Acquire) != epoch)
         {
             return;
         }
+        let cfg = Arc::make_mut(&mut cfg_arc);
         let current_id = cfg.active_server_id.clone();
         let current_metric = metrics.get(&current_id).cloned();
         let current_is_tunnel = cfg
             .active_server()
-            .map(|s| effective_protocol(&cfg, s) != VpnProtocol::DirectDoh)
+            .map(|s| effective_protocol(cfg, s) != VpnProtocol::DirectDoh)
             .unwrap_or(false);
 
         if cfg.auto_optimize_route {
@@ -4823,17 +4893,17 @@ fn optimize_route_internal_inner(
                 let locked_region: Option<String> = current_active
                     .filter(|s| {
                         s.id.starts_with("pub-")
-                            && effective_protocol(&cfg, s) != VpnProtocol::DirectDoh
+                            && effective_protocol(cfg, s) != VpnProtocol::DirectDoh
                     })
-                    .map(|s| server_country_code(&cfg, s).to_string())
+                    .map(|s| server_country_code(cfg, s).to_string())
                     .filter(|cc| !cc.is_empty());
 
                 let best_tunnel = cfg
                     .servers
                     .iter()
-                    .filter(|s| effective_protocol(&cfg, s) != VpnProtocol::DirectDoh)
+                    .filter(|s| effective_protocol(cfg, s) != VpnProtocol::DirectDoh)
                     .filter(|s| match locked_region.as_deref() {
-                        Some(cc) => server_country_code(&cfg, s).eq_ignore_ascii_case(cc),
+                        Some(cc) => server_country_code(cfg, s).eq_ignore_ascii_case(cc),
                         None => true,
                     })
                     .filter_map(|s| {
@@ -4841,7 +4911,7 @@ fn optimize_route_internal_inner(
                         if !m.reachable {
                             return None;
                         }
-                        let is_vn = server_country_code(&cfg, s).eq_ignore_ascii_case("VN");
+                        let is_vn = server_country_code(cfg, s).eq_ignore_ascii_case("VN");
                         Some((s.id.clone(), m.route_score?, is_vn))
                     })
                     .min_by_key(|(_, score, is_vn)| (*is_vn, *score));
@@ -4849,7 +4919,7 @@ fn optimize_route_internal_inner(
                 if let Some((best_id, best_score, best_is_vn)) = best_tunnel {
                     let current_is_vn = cfg
                         .active_server()
-                        .map(|s| server_country_code(&cfg, s).eq_ignore_ascii_case("VN"))
+                        .map(|s| server_country_code(cfg, s).eq_ignore_ascii_case("VN"))
                         .unwrap_or(false);
                     let hysteresis = if current_id.starts_with("pub-") {
                         120
@@ -4912,8 +4982,8 @@ fn optimize_route_internal_inner(
                 .zip(final_active.as_ref())
                 .map(|(en, ex)| {
                     en.id != ex.id
-                        && effective_protocol(&cfg, en) != VpnProtocol::DirectDoh
-                        && effective_protocol(&cfg, ex) != VpnProtocol::DirectDoh
+                        && effective_protocol(cfg, en) != VpnProtocol::DirectDoh
+                        && effective_protocol(cfg, ex) != VpnProtocol::DirectDoh
                 })
                 .unwrap_or(false);
 
@@ -5387,8 +5457,9 @@ fn connect_http_forwarding_with_failover(
                         m.loss_pct = 100;
                     }
                 }
-                if let Ok(mut wcfg) = runtime.config.write() {
-                    if wcfg.active_server_id == server.id {
+                if let Ok(mut wcfg_arc) = runtime.config.write() {
+                    if wcfg_arc.active_server_id == server.id {
+                        let wcfg = Arc::make_mut(&mut wcfg_arc);
                         wcfg.active_server_id = backup.id.clone();
                         wcfg.port_override = None;
                         wcfg.protocol_override = None;
@@ -5485,11 +5556,8 @@ fn handle_client(mut client: TcpStream, runtime: &Arc<VpnRuntime>) {
             }
         }
 
-        let cfg = runtime
-            .config
-            .read()
-            .map(|c| c.clone())
-            .unwrap_or_default();
+        let start_tunnel_epoch = runtime.tunnel_epoch.load(Ordering::Acquire);
+        let cfg = runtime.config_arc();
 
         if method.eq_ignore_ascii_case("CONNECT") {
             let Some((host, port)) = parse_authority(target, 443) else {
@@ -5516,13 +5584,8 @@ fn handle_client(mut client: TcpStream, runtime: &Arc<VpnRuntime>) {
 
             let mut cfg = cfg;
             let mut route_via_vpn = cfg.enabled && !is_host_bypassed(&host, &cfg.bypass_domains);
-            if route_via_vpn && cfg.auto_optimize_route {
-                wait_for_startup_optimize(runtime);
-                cfg = runtime
-                    .config
-                    .read()
-                    .map(|c| c.clone())
-                    .unwrap_or_default();
+            if route_via_vpn && cfg.auto_optimize_route && wait_for_startup_optimize(runtime) {
+                cfg = runtime.config_arc();
                 route_via_vpn = cfg.enabled && !is_host_bypassed(&host, &cfg.bypass_domains);
             }
             let upstream = if route_via_vpn {
@@ -5584,13 +5647,16 @@ fn handle_client(mut client: TcpStream, runtime: &Arc<VpnRuntime>) {
                 }
             };
 
+            if runtime.tunnel_epoch.load(Ordering::Acquire) != start_tunnel_epoch {
+                return;
+            }
             if client
                 .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
                 .is_err()
             {
                 return;
             }
-            relay_bidirectional(client, upstream, &client_buf, runtime);
+            relay_bidirectional(client, upstream, &client_buf, runtime, start_tunnel_epoch);
             return;
         }
 
@@ -5633,13 +5699,8 @@ fn handle_client(mut client: TcpStream, runtime: &Arc<VpnRuntime>) {
 
         let mut cfg = cfg;
         let mut route_via_vpn = cfg.enabled && !is_host_bypassed(&host, &cfg.bypass_domains);
-        if route_via_vpn && cfg.auto_optimize_route {
-            wait_for_startup_optimize(runtime);
-            cfg = runtime
-                .config
-                .read()
-                .map(|c| c.clone())
-                .unwrap_or_default();
+        if route_via_vpn && cfg.auto_optimize_route && wait_for_startup_optimize(runtime) {
+            cfg = runtime.config_arc();
             route_via_vpn = cfg.enabled && !is_host_bypassed(&host, &cfg.bypass_domains);
         }
         let mut stale_auto_http_target: Option<(VpnServer, u16)> = None;
@@ -5878,6 +5939,9 @@ fn handle_client(mut client: TcpStream, runtime: &Arc<VpnRuntime>) {
                 runtime.record_upstream_success();
             }
             if status == 101 {
+                if runtime.tunnel_epoch.load(Ordering::Acquire) != start_tunnel_epoch {
+                    return;
+                }
                 if client.write_all(&resp_head_bytes).is_err()
                     || (!upstream_buf.is_empty() && client.write_all(&upstream_buf).is_err())
                     || client.flush().is_err()
@@ -5889,7 +5953,7 @@ fn handle_client(mut client: TcpStream, runtime: &Arc<VpnRuntime>) {
                     Ordering::Relaxed,
                 );
                 let _ = upstream.set_io_timeouts(None);
-                let _ = relay_bidirectional(client, upstream, &[], runtime);
+                let _ = relay_bidirectional(client, upstream, &[], runtime, start_tunnel_epoch);
                 return;
             }
             let Ok(resp_framing) = parse_response_body_framing(&resp_head_str, method, status) else {
@@ -7174,8 +7238,9 @@ fn connect_via_vpn(
                                 bm.loss_pct = 0;
                             }
                         }
-                        if let Ok(mut wcfg) = rt.config.write() {
-                            if wcfg.active_server_id == exit.id {
+                        if let Ok(mut wcfg_arc) = rt.config.write() {
+                            if wcfg_arc.active_server_id == exit.id {
+                                let wcfg = Arc::make_mut(&mut wcfg_arc);
                                 wcfg.active_server_id = backup.id.clone();
                                 wcfg.port_override = None;
                                 wcfg.protocol_override = None;
@@ -7791,6 +7856,7 @@ fn relay_bidirectional(
     upstream: Box<dyn TunnelStream>,
     initial_upstream_bytes: &[u8],
     runtime: &Arc<VpnRuntime>,
+    start_tunnel_epoch: u64,
 ) -> u64 {
     let mut rx_from_upstream = 0u64;
     let _ = client.set_nodelay(true);
@@ -7813,7 +7879,6 @@ fn relay_bidirectional(
     let c_sock = SOCKET(c.stream.raw_socket() as usize);
     let u_sock = SOCKET(u.stream.raw_socket() as usize);
     enable_tcp_nodelay_raw(u_sock);
-    let start_tunnel_epoch = runtime.tunnel_epoch.load(Ordering::Acquire);
     let mut last_activity = Instant::now();
     let mut buf = vec![0u8; 65_536];
 
@@ -9269,7 +9334,8 @@ mod tests {
         let rt_c = Arc::clone(&runtime);
         let relay_handle = std::thread::spawn(move || {
             TEST_WSAPOLL_ITERS.with(|c| c.set(0));
-            relay_bidirectional(server_client_side, Box::new(upstream_side), &[], &rt_c);
+            let epoch = rt_c.tunnel_epoch.load(Ordering::Acquire);
+            relay_bidirectional(server_client_side, Box::new(upstream_side), &[], &rt_c, epoch);
             TEST_WSAPOLL_ITERS.with(|c| c.get())
         });
 
@@ -9314,7 +9380,8 @@ mod tests {
         let rt2 = Arc::clone(&runtime);
         let relay_handle2 = std::thread::spawn(move || {
             TEST_WSAPOLL_ITERS.with(|c| c.set(0));
-            relay_bidirectional(server_client2, Box::new(upstream_side2), &[], &rt2);
+            let epoch = rt2.tunnel_epoch.load(Ordering::Acquire);
+            relay_bidirectional(server_client2, Box::new(upstream_side2), &[], &rt2, epoch);
             TEST_WSAPOLL_ITERS.with(|c| c.get())
         });
 
@@ -9466,7 +9533,8 @@ mod tests {
         let runtime = Arc::new(VpnRuntime::new(VpnConfig::default()));
         let rt_c = Arc::clone(&runtime);
         let t = std::thread::spawn(move || {
-            relay_bidirectional(server_client_side, Box::new(multi), &[], &rt_c);
+            let epoch = rt_c.tunnel_epoch.load(Ordering::Acquire);
+            relay_bidirectional(server_client_side, Box::new(multi), &[], &rt_c, epoch);
         });
         client_peer.shutdown(Shutdown::Write).unwrap();
         let _ = u_acc.shutdown(Shutdown::Both);
@@ -12213,10 +12281,10 @@ with opener.open(req, timeout=15) as r:
         let proxy = VpnProxyServer::start_unauth_for_test(cfg.clone()).unwrap();
         proxy.wait_for_startup_optimize();
         // Force active back to dead HK server while keeping SG marked reachable in metrics.
-        if let Ok(mut wcfg) = proxy.runtime.config.write() {
-            wcfg.active_server_id = "pub-hk-dead".to_string();
+        if let Ok(mut wcfg_arc) = proxy.runtime.config.write() {
+            Arc::make_mut(&mut wcfg_arc).active_server_id = "pub-hk-dead".to_string();
         }
-        let cfg_now = proxy.runtime.config.read().unwrap().clone();
+        let cfg_now = proxy.runtime.config_arc();
         let res = connect_via_vpn(
             &cfg_now,
             "127.0.0.1",
@@ -12351,7 +12419,8 @@ with opener.open(req, timeout=15) as r:
 
         // Even if pub-us-fast is removed and pub-us-slow becomes unreachable, optimizer must stay in US.
         {
-            let mut w = rt.config.write().unwrap();
+            let mut w_arc = rt.config.write().unwrap();
+            let w = Arc::make_mut(&mut w_arc);
             w.servers.retain(|s| s.id != "pub-us-fast");
             w.active_server_id = "pub-us-slow".to_string();
         }
@@ -12884,16 +12953,21 @@ with opener.open(req, timeout=15) as r:
         let (live_port, _) = spawn_mock_socks5(None, 0);
         // Local loopback blackhole: accepts TCP connections and stalls without responding.
         let blackhole_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        blackhole_listener.set_nonblocking(true).unwrap();
         let blackhole_port = blackhole_listener.local_addr().unwrap().port();
-        std::thread::spawn(move || {
+        let stop_bh = Arc::new(AtomicBool::new(false));
+        let stop_bh_thr = Arc::clone(&stop_bh);
+        let bh_handle = std::thread::spawn(move || {
             let mut held = Vec::new();
-            while let Ok((stream, _)) = blackhole_listener.accept() {
-                held.push(stream);
-                if held.len() >= 16 {
-                    break;
+            while !stop_bh_thr.load(Ordering::Relaxed) && held.len() < 16 {
+                match blackhole_listener.accept() {
+                    Ok((stream, _)) => held.push(stream),
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(_) => break,
                 }
             }
-            std::thread::sleep(Duration::from_secs(6));
         });
         let cfg = VpnConfig {
             enabled: true,
@@ -12935,6 +13009,16 @@ with opener.open(req, timeout=15) as r:
             "startup optimize took {elapsed:?}, expected well below 5s gate"
         );
         assert_eq!(proxy.snapshot().active_server_id, "live-local");
+        stop_bh.store(true, Ordering::Relaxed);
+        let _ = bh_handle.join();
+    }
+
+    #[test]
+    fn vpn_runtime_config_arc_reuses_allocation_until_mutated() {
+        let rt = VpnRuntime::new(VpnConfig::default());
+        let a = rt.config_arc();
+        let b = rt.config_arc();
+        assert!(Arc::ptr_eq(&a, &b));
     }
 
     #[test]
@@ -13941,5 +14025,46 @@ with opener.open(req, timeout=15) as r:
             "stale tunnel took too long to abort: {:?}",
             start.elapsed()
         );
+    }
+
+    #[test]
+    fn test_inflight_direct_connect_aborts_when_vpn_enabled_mid_handshake() {
+        let up_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let up_port = up_listener.local_addr().unwrap().port();
+        let up_thread = std::thread::spawn(move || {
+            if let Ok((mut s, _)) = up_listener.accept() {
+                let mut buf = [0u8; 16];
+                while let Ok(n) = s.read(&mut buf) {
+                    if n == 0 {
+                        break;
+                    }
+                }
+            }
+        });
+
+        let c_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let c_port = c_listener.local_addr().unwrap().port();
+        let mut client_conn = TcpStream::connect(("127.0.0.1", c_port)).unwrap();
+        client_conn.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let (server_client_side, _) = c_listener.accept().unwrap();
+        let upstream_side = TcpStream::connect(("127.0.0.1", up_port)).unwrap();
+
+        let runtime = Arc::new(VpnRuntime::new(VpnConfig::default()));
+        let start_epoch = runtime.tunnel_epoch.load(Ordering::Acquire);
+        // Simulate VPN enabling while the direct connect handshake was in flight.
+        runtime.tunnel_epoch.fetch_add(1, Ordering::Release);
+
+        let rt_c = Arc::clone(&runtime);
+        let relay_handle = std::thread::spawn(move || {
+            relay_bidirectional(server_client_side, Box::new(upstream_side), &[], &rt_c, start_epoch);
+        });
+
+        let started = Instant::now();
+        let mut buf = [0u8; 16];
+        let res = client_conn.read(&mut buf);
+        relay_handle.join().unwrap();
+        let _ = up_thread.join();
+        assert!(matches!(res, Ok(0) | Err(_)), "expected immediate abort on stale epoch, got {res:?}");
+        assert!(started.elapsed() < Duration::from_secs(1), "stale in-flight tunnel took too long: {:?}", started.elapsed());
     }
 }

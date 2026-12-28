@@ -3149,6 +3149,7 @@
         const isDirectDoh = Boolean(
           v.active_server_id === 'direct-doh'
           || v.protocol_override === 'direct_doh'
+          || v.active_server_protocol === 'direct_doh'
           || (activeSrv && activeSrv.protocol === 'direct_doh')
         );
         vpnBtn.classList.toggle('connected', Boolean(v.enabled && !hasErr && !isFallback));
@@ -3156,7 +3157,8 @@
         vpnBtn.classList.toggle('error', Boolean(hasErr || isFallback));
         vpnBtn.classList.toggle('multihop', Boolean(v.enabled && !isFallback && v.multihop_enabled && !isDirectDoh));
 
-        const cc = (activeSrv && (activeSrv.country_code || activeSrv.country))
+        const cc = v.active_server_country
+          || (activeSrv && (activeSrv.country_code || activeSrv.country))
           || (v.server_metrics && v.server_metrics[v.active_server_id]?.country_code)
           || '';
         const hasLat = typeof v.latency_ms === 'number' && Number.isFinite(v.latency_ms);
@@ -3549,6 +3551,7 @@
 
           const title = document.createElement('span');
           title.className = 'tab-title';
+          title.setAttribute('data-no-i18n', '1');
           title.textContent = tab.title || 'New Tab';
           el.appendChild(title);
 

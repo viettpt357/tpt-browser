@@ -8,6 +8,9 @@ license = "MIT"
 [lib]
 doctest = false
 
+[features]
+e2e-loopback-doh = []
+
 [dependencies]
 tao = { version = "0.37", features = ["rwh_06"] }
 wry = { version = "0.57", features = ["devtools"] }

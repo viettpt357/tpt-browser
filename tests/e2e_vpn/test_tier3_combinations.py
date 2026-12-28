@@ -180,7 +180,14 @@ class TestTier3Combinations(unittest.TestCase):
             self.assertTrue(ch and not ch[0]["visible"], f"Expected Proton CH hidden for 'New York' search: {vis}")
 
     def test_t3_07_f4_http11_query_only_keepalive_plus_f10_http_proxy_protocol(self) -> None:
-        with MockOriginServer() as origin, MockHttpProxyServer(host_map={"combo-http.test": "127.0.0.1"}) as proxy:
+        with MockOriginServer() as origin, MockHttpProxyServer(
+            host_map={
+                "combo-http.test": "127.0.0.1",
+                "ads.doubleclick.net": "127.0.0.1",
+                "google-analytics.com": "127.0.0.1",
+                "malware.wicar.org": "127.0.0.1",
+            }
+        ) as proxy:
             vpn_cfg = {
                 "enabled": True,
                 "active_server_id": "h1",

@@ -55,13 +55,15 @@ $env:RUSTFLAGS = if ([string]::IsNullOrWhiteSpace($prevRustFlags)) {
     "$prevRustFlags $($remapFlags -join ' ')"
 }
 
+$toolchain = if ($env:RUSTUP_TOOLCHAIN) { $env:RUSTUP_TOOLCHAIN } else { "1.100.0-x86_64-pc-windows-gnu" }
+
 try {
-    Write-Host "Building release binary with remapped paths..."
+    Write-Host "Building release binary with remapped paths (toolchain: $toolchain)..."
     Push-Location $repoRoot
     try {
-        & cargo build --locked --release
+        & cargo "+$toolchain" build --locked --release
         if ($LASTEXITCODE -ne 0) {
-            throw "cargo build --locked --release failed (exit $LASTEXITCODE)"
+            throw "cargo +$toolchain build --locked --release failed (exit $LASTEXITCODE)"
         }
     } finally {
         Pop-Location

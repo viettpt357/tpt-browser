@@ -108,6 +108,7 @@ pub struct NativeProfileOverrides<'a> {
     pub locale: Option<&'a str>,
     pub uniform_media: bool,
     pub disable_cache: bool,
+    pub hardware_concurrency: Option<u32>,
 }
 
 fn sanitize_browser_arg_value(val: &str) -> Option<&str> {
@@ -197,18 +198,26 @@ pub fn build_cache_disabled_params(disabled: bool) -> String {
     serde_json::json!({ "cacheDisabled": disabled }).to_string()
 }
 
+pub fn build_hardware_concurrency_override_params(concurrency: u32) -> String {
+    serde_json::json!({ "hardwareConcurrency": concurrency }).to_string()
+}
+
 pub fn native_profile_overrides_for_mode(
     mode: FingerprintProtection,
-    _session_seed: u64,
+    session_seed: u64,
 ) -> NativeProfileOverrides<'static> {
     match mode {
         FingerprintProtection::Off => NativeProfileOverrides::default(),
-        FingerprintProtection::Scramble => NativeProfileOverrides::default(),
+        FingerprintProtection::Scramble => NativeProfileOverrides {
+            hardware_concurrency: Some(if session_seed.is_multiple_of(2) { 4 } else { 8 }),
+            ..NativeProfileOverrides::default()
+        },
         FingerprintProtection::Resist => NativeProfileOverrides {
             timezone_id: Some("UTC"),
             locale: Some("en-US"),
             uniform_media: true,
             disable_cache: true,
+            hardware_concurrency: Some(4),
         },
     }
 }
@@ -1214,6 +1223,7 @@ pub fn fetch_webview_profile_permissions(
 static NEXT_NEW_WINDOW_REQUEST_ID: AtomicU64 = AtomicU64::new(1);
 
 struct PendingNewWindowRequest {
+    source_window_id: WindowId,
     args: webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2NewWindowRequestedEventArgs,
     deferral: webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Deferral,
     environment: Option<webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment>,
@@ -1250,6 +1260,24 @@ pub fn complete_pending_new_window_request(
             let _ = req.args.SetHandled(false);
         }
         let _ = req.deferral.Complete();
+    }
+}
+
+pub fn cancel_pending_new_window_requests_for_window(window_id: WindowId) {
+    let pending: Vec<PendingNewWindowRequest> = PENDING_NEW_WINDOW_REQUESTS.with(|slot| {
+        let mut map = slot.borrow_mut();
+        let ids: Vec<u64> = map
+            .iter()
+            .filter(|(_, req)| req.source_window_id == window_id)
+            .map(|(id, _)| *id)
+            .collect();
+        ids.into_iter().filter_map(|id| map.remove(&id)).collect()
+    });
+    for req in pending {
+        unsafe {
+            let _ = req.args.SetHandled(false);
+            let _ = req.deferral.Complete();
+        }
     }
 }
 
@@ -1435,6 +1463,7 @@ pub fn install_new_window_listener(
                     slot.borrow_mut().insert(
                         request_id,
                         PendingNewWindowRequest {
+                            source_window_id: route.window_id(),
                             args,
                             deferral,
                             environment: Some(env),
@@ -1810,6 +1839,17 @@ pub fn apply_native_profile_cdp_overrides(
             )
         };
     }
+    if let Some(hc) = overrides.hardware_concurrency.filter(|&n| n > 0) {
+        let params = HSTRING::from(build_hardware_concurrency_override_params(hc));
+        let handler = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|_, _| Ok(())));
+        let _ = unsafe {
+            core.CallDevToolsProtocolMethod(
+                &HSTRING::from("Emulation.setHardwareConcurrencyOverride"),
+                &params,
+                &handler,
+            )
+        };
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1840,6 +1880,7 @@ pub fn clear_native_profile_cdp_overrides(
         ("Emulation.setLocaleOverride", build_locale_override_params("")),
         ("Emulation.setEmulatedMedia", build_clear_emulated_media_params()),
         ("Network.setCacheDisabled", build_cache_disabled_params(false)),
+        ("Emulation.setHardwareConcurrencyOverride", build_hardware_concurrency_override_params(0)),
     ] {
         let handler = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|_, _| Ok(())));
         let _ = unsafe {
@@ -3684,22 +3725,57 @@ fn emit_download_update(
     });
 }
 
+fn validate_resumed_download_url(
+    raw: &str,
+    block_local_network: bool,
+    require_https: bool,
+) -> Result<url::Url, &'static str> {
+    let parsed = url::Url::parse(raw).map_err(|_| "Invalid download URL")?;
+    let scheme = parsed.scheme();
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+        return Err("Unsupported download URL scheme");
+    }
+    if require_https && !scheme.eq_ignore_ascii_case("https") {
+        return Err("Refusing insecure HTTP redirect during download");
+    }
+    let host = parsed
+        .host_str()
+        .filter(|h| !h.is_empty())
+        .ok_or("Invalid download host")?;
+    if tpt_browser::vpn::is_link_local_metadata_host(host) {
+        return Err("Refusing download from link-local metadata address");
+    }
+    if block_local_network && should_block_local_network_request(parsed.as_str(), None) {
+        return Err("Refusing download from local network address");
+    }
+    Ok(parsed)
+}
+
 fn run_resumed_http_download(
     entry: DownloadEntry,
     window_id: WindowId,
     proxy: EventLoopProxy<UserEvent>,
     proxy_server: Option<String>,
+    block_local_network: bool,
     control: Arc<AtomicU8>,
     active_req: Arc<CancellableWinHttpReq>,
 ) {
-    run_resumed_http_download_with_sink(entry, proxy_server, control, active_req, |e| {
-        emit_download_update(&proxy, window_id, e);
-    });
+    run_resumed_http_download_with_sink(
+        entry,
+        proxy_server,
+        block_local_network,
+        control,
+        active_req,
+        |e| {
+            emit_download_update(&proxy, window_id, e);
+        },
+    );
 }
 
 fn run_resumed_http_download_with_sink<F: FnMut(DownloadEntry)>(
     mut entry: DownloadEntry,
     proxy_server: Option<String>,
+    block_local_network: bool,
     control: Arc<AtomicU8>,
     active_req: Arc<CancellableWinHttpReq>,
     mut on_update: F,
@@ -3709,10 +3785,12 @@ fn run_resumed_http_download_with_sink<F: FnMut(DownloadEntry)>(
     use windows::Win32::Networking::WinHttp::{
         WinHttpAddRequestHeaders, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest,
         WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest,
-        WinHttpSetTimeouts, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_ACCESS_TYPE_NAMED_PROXY,
-        WINHTTP_ADDREQ_FLAG_ADD, WINHTTP_ADDREQ_FLAG_REPLACE, WINHTTP_FLAG_SECURE,
-        WINHTTP_OPEN_REQUEST_FLAGS, WINHTTP_QUERY_CONTENT_LENGTH, WINHTTP_QUERY_CONTENT_RANGE,
-        WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
+        WinHttpSetOption, WinHttpSetTimeouts, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+        WINHTTP_ACCESS_TYPE_NAMED_PROXY, WINHTTP_ADDREQ_FLAG_ADD, WINHTTP_ADDREQ_FLAG_REPLACE,
+        WINHTTP_FLAG_SECURE, WINHTTP_OPEN_REQUEST_FLAGS, WINHTTP_OPTION_REDIRECT_POLICY,
+        WINHTTP_OPTION_REDIRECT_POLICY_NEVER, WINHTTP_QUERY_CONTENT_LENGTH,
+        WINHTTP_QUERY_CONTENT_RANGE, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_LOCATION,
+        WINHTTP_QUERY_STATUS_CODE,
     };
     let emit = &mut on_update;
 
@@ -3722,31 +3800,17 @@ fn run_resumed_http_download_with_sink<F: FnMut(DownloadEntry)>(
         let _ = std::fs::create_dir_all(parent);
     }
 
-    let Ok(parsed) = url::Url::parse(&entry.url) else {
-        entry.state = DownloadState::Interrupted;
-        entry.can_resume = false;
-        entry.speed_bytes_per_sec = 0;
-        entry.error = Some("Invalid download URL".to_string());
-        emit(entry);
-        return;
+    let mut current_url = match validate_resumed_download_url(&entry.url, block_local_network, false) {
+        Ok(u) => u,
+        Err(msg) => {
+            entry.state = DownloadState::Interrupted;
+            entry.can_resume = false;
+            entry.speed_bytes_per_sec = 0;
+            entry.error = Some(msg.to_string());
+            emit(entry);
+            return;
+        }
     };
-    let is_https = parsed.scheme().eq_ignore_ascii_case("https");
-    let Some(host) = parsed.host_str() else {
-        entry.state = DownloadState::Interrupted;
-        entry.can_resume = false;
-        entry.speed_bytes_per_sec = 0;
-        entry.error = Some("Invalid download host".to_string());
-        emit(entry);
-        return;
-    };
-    let port = parsed
-        .port_or_known_default()
-        .unwrap_or(if is_https { 443 } else { 80 });
-    let mut path_q = parsed.path().to_string();
-    if let Some(q) = parsed.query() {
-        path_q.push('?');
-        path_q.push_str(q);
-    }
 
     let ua_w = to_wide_null("TPTBrowser/1.0");
     let (proxy_host_port, proxy_creds) = match proxy_server.as_deref() {
@@ -3796,28 +3860,11 @@ fn run_resumed_http_download_with_sink<F: FnMut(DownloadEntry)>(
     let session = WinHttpHandle(session_raw);
     let _ = unsafe { WinHttpSetTimeouts(session.0, 10_000, 10_000, 15_000, 30_000) };
 
-    let host_w = to_wide_null(host);
-    let connect_raw = unsafe { WinHttpConnect(session.0, PCWSTR(host_w.as_ptr()), port, 0) };
-    if connect_raw.is_null() {
-        entry.state = DownloadState::Interrupted;
-        entry.can_resume = true;
-        entry.speed_bytes_per_sec = 0;
-        entry.error = Some("Connection failed".to_string());
-        emit(entry);
-        return;
-    }
-    let connect = WinHttpHandle(connect_raw);
-
     let verb_w = to_wide_null("GET");
-    let path_w = to_wide_null(&path_q);
-    let flags = if is_https {
-        WINHTTP_FLAG_SECURE
-    } else {
-        WINHTTP_OPEN_REQUEST_FLAGS(0)
-    };
-
+    let mut cached_connect: Option<(String, u16, WinHttpHandle)> = None;
     let mut offset = std::fs::metadata(&part_path).map(|m| m.len()).unwrap_or(0);
     let mut retried_without_range = false;
+    let mut redirects: u8 = 0;
 
     let (req, status_code, is_partial, content_len, verified_range_total) = loop {
         match control.load(Ordering::Acquire) {
@@ -3839,9 +3886,50 @@ fn run_resumed_http_download_with_sink<F: FnMut(DownloadEntry)>(
             DL_CTRL_CLOSE_FOR_RESUME => return,
             _ => {}
         }
+        let is_https = current_url.scheme().eq_ignore_ascii_case("https");
+        let Some(host) = current_url.host_str().map(str::to_string) else {
+            entry.state = DownloadState::Interrupted;
+            entry.can_resume = false;
+            entry.speed_bytes_per_sec = 0;
+            entry.error = Some("Invalid download host".to_string());
+            emit(entry);
+            return;
+        };
+        let port = current_url
+            .port_or_known_default()
+            .unwrap_or(if is_https { 443 } else { 80 });
+        let mut path_q = current_url.path().to_string();
+        if let Some(q) = current_url.query() {
+            path_q.push('?');
+            path_q.push_str(q);
+        }
+        let need_reconnect = !matches!(
+            cached_connect.as_ref(),
+            Some((h, p, _)) if h.eq_ignore_ascii_case(&host) && *p == port
+        );
+        if need_reconnect {
+            let host_w = to_wide_null(&host);
+            let connect_raw = unsafe { WinHttpConnect(session.0, PCWSTR(host_w.as_ptr()), port, 0) };
+            if connect_raw.is_null() {
+                entry.state = DownloadState::Interrupted;
+                entry.can_resume = true;
+                entry.speed_bytes_per_sec = 0;
+                entry.error = Some("Connection failed".to_string());
+                emit(entry);
+                return;
+            }
+            cached_connect = Some((host, port, WinHttpHandle(connect_raw)));
+        }
+        let connect_raw = cached_connect.as_ref().unwrap().2.0;
+        let path_w = to_wide_null(&path_q);
+        let flags = if is_https {
+            WINHTTP_FLAG_SECURE
+        } else {
+            WINHTTP_OPEN_REQUEST_FLAGS(0)
+        };
         let req_raw = unsafe {
             WinHttpOpenRequest(
-                connect.0,
+                connect_raw,
                 PCWSTR(verb_w.as_ptr()),
                 PCWSTR(path_w.as_ptr()),
                 PCWSTR::null(),
@@ -3859,6 +3947,14 @@ fn run_resumed_http_download_with_sink<F: FnMut(DownloadEntry)>(
             return;
         }
         let req = ManagedWinHttpReq::new(req_raw, Arc::clone(&active_req));
+        let redirect_policy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER.to_ne_bytes();
+        let _ = unsafe {
+            WinHttpSetOption(
+                Some(req.raw),
+                WINHTTP_OPTION_REDIRECT_POLICY,
+                Some(&redirect_policy),
+            )
+        };
         if let (Some(ref pu), Some(ref pp)) = (&proxy_user_w, &proxy_pass_w) {
             use windows::Win32::Networking::WinHttp::{
                 WinHttpSetCredentials, WINHTTP_AUTH_SCHEME_BASIC, WINHTTP_AUTH_TARGET_PROXY,
@@ -3954,6 +4050,54 @@ fn run_resumed_http_download_with_sink<F: FnMut(DownloadEntry)>(
                 std::ptr::null_mut(),
             )
         };
+        if matches!(status, 301 | 302 | 303 | 307 | 308) {
+            if redirects >= 5 {
+                entry.state = DownloadState::Interrupted;
+                entry.can_resume = false;
+                entry.speed_bytes_per_sec = 0;
+                entry.error = Some("Too many redirects".to_string());
+                emit(entry);
+                return;
+            }
+            let Some(loc) = winhttp_query_header_string(req.raw, WINHTTP_QUERY_LOCATION) else {
+                entry.state = DownloadState::Interrupted;
+                entry.can_resume = false;
+                entry.speed_bytes_per_sec = 0;
+                entry.error = Some("Redirect missing Location header".to_string());
+                emit(entry);
+                return;
+            };
+            let next_url = match current_url.join(loc.trim()) {
+                Ok(u) => u,
+                Err(_) => {
+                    entry.state = DownloadState::Interrupted;
+                    entry.can_resume = false;
+                    entry.speed_bytes_per_sec = 0;
+                    entry.error = Some("Invalid redirect URL".to_string());
+                    emit(entry);
+                    return;
+                }
+            };
+            match validate_resumed_download_url(
+                next_url.as_str(),
+                block_local_network,
+                current_url.scheme().eq_ignore_ascii_case("https"),
+            ) {
+                Ok(validated) => {
+                    current_url = validated;
+                    redirects += 1;
+                    continue;
+                }
+                Err(msg) => {
+                    entry.state = DownloadState::Interrupted;
+                    entry.can_resume = false;
+                    entry.speed_bytes_per_sec = 0;
+                    entry.error = Some(msg.to_string());
+                    emit(entry);
+                    return;
+                }
+            }
+        }
         if status == 416 && !retried_without_range {
             if entry.total_bytes > 0
                 && offset == entry.total_bytes as u64
@@ -3978,7 +4122,9 @@ fn run_resumed_http_download_with_sink<F: FnMut(DownloadEntry)>(
             let parsed_range = winhttp_query_header_string(req.raw, WINHTTP_QUERY_CONTENT_RANGE)
                 .and_then(|s| parse_content_range(&s));
             match parsed_range {
-                Some((start, total)) if start == offset => {
+                Some((start, total))
+                    if start == offset && (entry.total_bytes <= 0 || total == Some(entry.total_bytes)) =>
+                {
                     break (req, status, true, content_len, total);
                 }
                 _ if !retried_without_range => {
@@ -4234,6 +4380,7 @@ pub fn start_resumed_http_download(
     window_id: WindowId,
     proxy: EventLoopProxy<UserEvent>,
     proxy_server: Option<String>,
+    block_local_network: bool,
 ) -> bool {
     if !is_http_or_https(&entry.url) || entry.path.is_empty() {
         return false;
@@ -4264,7 +4411,15 @@ pub fn start_resumed_http_download(
         .name("tpt-dl-resume".into())
         .spawn(move || {
             let _guard = NativeDownloadGuard(id);
-            run_resumed_http_download(entry, window_id, proxy, proxy_server, control, active_req);
+            run_resumed_http_download(
+                entry,
+                window_id,
+                proxy,
+                proxy_server,
+                block_local_network,
+                control,
+                active_req,
+            );
         });
     if spawned.is_err() {
         if let Ok(mut map) = native_download_ops().lock() {
@@ -6427,16 +6582,29 @@ mod tests {
         let off = native_profile_overrides_for_mode(FingerprintProtection::Off, 7);
         assert!(!off.uniform_media);
         assert!(!off.disable_cache);
+        assert_eq!(off.hardware_concurrency, None);
 
-        let scramble = native_profile_overrides_for_mode(FingerprintProtection::Scramble, 7);
-        assert!(!scramble.uniform_media);
-        assert!(!scramble.disable_cache);
+        let scramble_odd = native_profile_overrides_for_mode(FingerprintProtection::Scramble, 7);
+        assert!(!scramble_odd.uniform_media);
+        assert!(!scramble_odd.disable_cache);
+        assert_eq!(scramble_odd.hardware_concurrency, Some(8));
+        let scramble_even = native_profile_overrides_for_mode(FingerprintProtection::Scramble, 8);
+        assert_eq!(scramble_even.hardware_concurrency, Some(4));
 
         let resist = native_profile_overrides_for_mode(FingerprintProtection::Resist, 7);
         assert!(resist.uniform_media);
         assert!(resist.disable_cache);
         assert_eq!(resist.timezone_id, Some("UTC"));
         assert_eq!(resist.locale, Some("en-US"));
+        assert_eq!(resist.hardware_concurrency, Some(4));
+        assert_eq!(
+            build_hardware_concurrency_override_params(4),
+            r#"{"hardwareConcurrency":4}"#
+        );
+        assert_eq!(
+            build_hardware_concurrency_override_params(0),
+            r#"{"hardwareConcurrency":0}"#
+        );
 
         let media: serde_json::Value = serde_json::from_str(&build_emulated_media_params()).unwrap();
         assert_eq!(media["features"].as_array().unwrap().len(), 3);
@@ -6730,6 +6898,7 @@ mod tests {
         run_resumed_http_download_with_sink(
             make_entry(1, u1, &t1, 11),
             None,
+            false,
             Arc::new(AtomicU8::new(DL_CTRL_RUNNING)),
             Arc::new(CancellableWinHttpReq::new()),
             |e| updates1.push(e),
@@ -6749,6 +6918,7 @@ mod tests {
         run_resumed_http_download_with_sink(
             make_entry(2, u2, &t2, 999),
             None,
+            false,
             Arc::new(AtomicU8::new(DL_CTRL_RUNNING)),
             Arc::new(CancellableWinHttpReq::new()),
             |e| updates2.push(e),
@@ -6770,6 +6940,7 @@ mod tests {
         run_resumed_http_download_with_sink(
             make_entry(3, u3, &t3, 6),
             None,
+            false,
             Arc::new(AtomicU8::new(DL_CTRL_RUNNING)),
             Arc::new(CancellableWinHttpReq::new()),
             |e| updates3.push(e),
@@ -6787,6 +6958,7 @@ mod tests {
         run_resumed_http_download_with_sink(
             make_entry(4, u4, &t4, 10),
             None,
+            false,
             Arc::new(AtomicU8::new(DL_CTRL_RUNNING)),
             Arc::new(CancellableWinHttpReq::new()),
             |e| updates4.push(e),
@@ -6820,6 +6992,7 @@ mod tests {
         run_resumed_http_download_with_sink(
             make_entry(5, format!("http://127.0.0.1:{port5}/c.bin"), &t5, 100_000),
             None,
+            false,
             ctrl5,
             Arc::new(CancellableWinHttpReq::new()),
             |e| updates5.push(e),
@@ -6854,6 +7027,7 @@ mod tests {
         run_resumed_http_download_with_sink(
             make_entry(6, format!("http://127.0.0.1:{port6}/m.bin"), &t6, 4),
             None,
+            false,
             Arc::new(AtomicU8::new(DL_CTRL_RUNNING)),
             Arc::new(CancellableWinHttpReq::new()),
             |e| updates6.push(e),
@@ -6870,6 +7044,7 @@ mod tests {
         run_resumed_http_download_with_sink(
             make_entry(7, u7, &t7, 1),
             None,
+            false,
             Arc::new(AtomicU8::new(DL_CTRL_CANCEL)),
             Arc::new(CancellableWinHttpReq::new()),
             |e| updates7.push(e),
@@ -6903,6 +7078,7 @@ mod tests {
         run_resumed_http_download_with_sink(
             make_entry(8, format!("http://127.0.0.1:{port8}/s.bin"), &t8, 100_000),
             None,
+            false,
             ctrl8,
             req8,
             |e| updates8.push(e),
@@ -6911,6 +7087,120 @@ mod tests {
         let _ = h8.join();
         assert_eq!(updates8.last().unwrap().state, DownloadState::Paused);
         assert!(elapsed8 < Duration::from_secs(3), "expected prompt pause abort, took {elapsed8:?}");
+
+        // 9) Non-http scheme fails immediately (Interrupted, can_resume == false)
+        let t9 = dir.join("ftp.bin");
+        let mut updates9 = Vec::new();
+        run_resumed_http_download_with_sink(
+            make_entry(9, "ftp://127.0.0.1/file.bin".to_string(), &t9, 10),
+            None,
+            false,
+            Arc::new(AtomicU8::new(DL_CTRL_RUNNING)),
+            Arc::new(CancellableWinHttpReq::new()),
+            |e| updates9.push(e),
+        );
+        assert_eq!(updates9.last().unwrap().state, DownloadState::Interrupted);
+        assert!(!updates9.last().unwrap().can_resume);
+
+        // 10) 302 redirect to link-local metadata IP is blocked
+        let t10 = dir.join("ssrf.bin");
+        let (u10, h10) = serve_once(
+            b"HTTP/1.1 302 Found\r\nLocation: http://169.254.169.254/latest/meta-data\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
+        );
+        let mut updates10 = Vec::new();
+        run_resumed_http_download_with_sink(
+            make_entry(10, u10, &t10, 10),
+            None,
+            false,
+            Arc::new(AtomicU8::new(DL_CTRL_RUNNING)),
+            Arc::new(CancellableWinHttpReq::new()),
+            |e| updates10.push(e),
+        );
+        let _ = h10.join().unwrap();
+        assert_eq!(updates10.last().unwrap().state, DownloadState::Interrupted);
+        assert!(!updates10.last().unwrap().can_resume);
+
+        // 11) block_local_network=true blocks loopback download URL
+        let t11 = dir.join("localblk.bin");
+        let mut updates11 = Vec::new();
+        run_resumed_http_download_with_sink(
+            make_entry(11, format!("http://127.0.0.1:{port8}/file.bin"), &t11, 10),
+            None,
+            true,
+            Arc::new(AtomicU8::new(DL_CTRL_RUNNING)),
+            Arc::new(CancellableWinHttpReq::new()),
+            |e| updates11.push(e),
+        );
+        assert_eq!(updates11.last().unwrap().state, DownloadState::Interrupted);
+        assert!(!updates11.last().unwrap().can_resume);
+
+        // 12) Valid 302 redirect succeeds & mismatched 206 total restarts cleanly from byte 0
+        let t12 = dir.join("redir.bin");
+        let listener12 = TcpListener::bind("127.0.0.1:0").expect("bind redir");
+        let port12 = listener12.local_addr().unwrap().port();
+        let h12 = std::thread::spawn(move || {
+            let (mut s1, _) = listener12.accept().expect("accept r1");
+            let mut b1 = [0u8; 1024];
+            let _ = s1.read(&mut b1);
+            let _ = s1.write_all(
+                b"HTTP/1.1 302 Found\r\nLocation: /final.bin\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            );
+            let _ = s1.flush();
+            drop(s1);
+            let (mut s2, _) = listener12.accept().expect("accept r2");
+            let mut b2 = [0u8; 1024];
+            let _ = s2.read(&mut b2);
+            let _ = s2.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nredir",
+            );
+            let _ = s2.flush();
+        });
+        let mut updates12 = Vec::new();
+        run_resumed_http_download_with_sink(
+            make_entry(12, format!("http://127.0.0.1:{port12}/start.bin"), &t12, 5),
+            None,
+            false,
+            Arc::new(AtomicU8::new(DL_CTRL_RUNNING)),
+            Arc::new(CancellableWinHttpReq::new()),
+            |e| updates12.push(e),
+        );
+        let _ = h12.join();
+        assert_eq!(std::fs::read(&t12).unwrap(), b"redir");
+        assert_eq!(updates12.last().unwrap().state, DownloadState::Completed);
+
+        let t13 = dir.join("totalmismatch.bin");
+        std::fs::write(download_part_path(&t13), b"hello ").unwrap();
+        let listener13 = TcpListener::bind("127.0.0.1:0").expect("bind mismatch total");
+        let port13 = listener13.local_addr().unwrap().port();
+        let h13 = std::thread::spawn(move || {
+            let (mut s1, _) = listener13.accept().expect("accept tm1");
+            let mut b1 = [0u8; 1024];
+            let _ = s1.read(&mut b1);
+            let _ = s1.write_all(
+                b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 6-10/99\r\nContent-Length: 5\r\nConnection: close\r\n\r\nstale",
+            );
+            let _ = s1.flush();
+            drop(s1);
+            let (mut s2, _) = listener13.accept().expect("accept tm2");
+            let mut b2 = [0u8; 1024];
+            let _ = s2.read(&mut b2);
+            let _ = s2.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nfresh",
+            );
+            let _ = s2.flush();
+        });
+        let mut updates13 = Vec::new();
+        run_resumed_http_download_with_sink(
+            make_entry(13, format!("http://127.0.0.1:{port13}/tm.bin"), &t13, 11),
+            None,
+            false,
+            Arc::new(AtomicU8::new(DL_CTRL_RUNNING)),
+            Arc::new(CancellableWinHttpReq::new()),
+            |e| updates13.push(e),
+        );
+        let _ = h13.join();
+        assert_eq!(std::fs::read(&t13).unwrap(), b"fresh");
+        assert_eq!(updates13.last().unwrap().state, DownloadState::Completed);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

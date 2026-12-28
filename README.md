@@ -69,6 +69,8 @@ All shortcuts can be customized in **Settings → Keyboard Shortcuts**.
 - MinGW-w64 binutils and compiler tools in `PATH`: **`gcc`**, **`ar`**, and **`windres`** (used by [build.rs](build.rs) to compile the embedded `WebView2Loader` shim, PE `DependentLoadFlags` load-config hardening, and `src/ui/app.rc` icon resource). On Windows, these are bundled with MSYS2 (`mingw-w64-x86_64-gcc` / `mingw-w64-x86_64-binutils`) or GitHub Actions `windows-latest`.
 
 ```powershell
+# Pin the Windows GNU target explicitly so rust-toolchain.toml does not select MSVC.
+$env:RUSTUP_TOOLCHAIN = "1.100.0-x86_64-pc-windows-gnu"
 cargo test --locked --quiet
 cargo clippy --locked --all-targets -- -D warnings
 cargo build --locked --release

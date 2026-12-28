@@ -168,7 +168,7 @@ impl Drop for WinHttpHandle {
     }
 }
 
-pub(super) fn to_wide_null(s: &str) -> Vec<u16> {
+pub fn to_wide_null(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
 }
 

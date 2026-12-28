@@ -27,12 +27,12 @@ jobs:
 
   windows-checks:
     runs-on: windows-latest
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.0-x86_64-pc-windows-gnu
     steps:
       - uses: actions/checkout@v4
       - name: Install pinned Rust GNU toolchain
-        run: |
-          rustup toolchain install 1.100.0-x86_64-pc-windows-gnu --component clippy
-          rustup default 1.100.0-x86_64-pc-windows-gnu
+        run: rustup toolchain install 1.100.0-x86_64-pc-windows-gnu --component clippy
       - uses: Swatinem/rust-cache@v2
       - name: Run unit tests
         run: cargo test --locked --quiet
@@ -67,3 +67,5 @@ jobs:
             tests.e2e_vpn.test_tier1_features.TestTier1F3SettingsSection `
             tests.e2e_vpn.test_tier1_features.TestTier1F4OutOfBoxConnectivity.test_f4_03_ui_displays_direct_doh_or_fallback_reachable_status `
             tests.e2e_vpn.test_tier2_boundaries.TestTier2F1ToolbarBoundaries -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tests/e2e_vpn/run_e2e.py --tier=4 --binary target/release/tpt-browser.exe --offline -v

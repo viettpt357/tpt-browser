@@ -782,16 +782,16 @@ const FP_PROTECTION_BODY: &str = r#"
 
     // Complexity gates keep solid-fill / constant readback tests untouched
     function hasComplexPixels(data, len) {
-        if (!data || len < 1024) return false;
+        if (!data || len < 256) return false;
         const pixels = (len / 4) | 0;
-        if (pixels < 256) return false;
+        if (pixels < 64) return false;
         const colors = new Set();
-        const step = Math.max(1, Math.floor(pixels / 64));
+        const step = Math.max(1, Math.floor(pixels / 96));
         for (let p = 0; p < pixels; p += step) {
             const idx = p * 4;
             const packed = ((data[idx] << 24) | (data[idx + 1] << 16) | (data[idx + 2] << 8) | data[idx + 3]) >>> 0;
             colors.add(packed);
-            if (colors.size >= 8) return true;
+            if (colors.size >= 4) return true;
         }
         return false;
     }
@@ -813,16 +813,23 @@ const FP_PROTECTION_BODY: &str = r#"
     function farblePixels(data, len) {
         const pixels = (len / 4) | 0;
         if (pixels <= 0) return;
+        const maxProbe = Math.min(pixels, 256);
+        const stride = Math.max(1, Math.floor(pixels / maxProbe));
         let touched = 0;
         for (let i = 0; i < NOISE_POINTS.length && touched < 8; i++) {
             const p = NOISE_POINTS[i];
-            const px = Math.floor(p.u * pixels) % pixels;
-            const idx = px * 4;
-            if (idx + 3 < len && data[idx + 3] > 0) {
-                const c = idx + p.ch;
-                const v = data[c];
-                data[c] = v === 255 ? 254 : (v === 0 ? 1 : v + p.delta);
-                touched++;
+            let px = Math.floor(p.u * pixels) % pixels;
+            // Scan forward deterministically if landing on transparent background (common on text canvases)
+            for (let step = 0; step < maxProbe; step++) {
+                const idx = px * 4;
+                if (idx + 3 < len && data[idx + 3] > 0) {
+                    const c = idx + p.ch;
+                    const v = data[c];
+                    data[c] = v === 255 ? 254 : (v === 0 ? 1 : v + p.delta);
+                    touched++;
+                    break;
+                }
+                px = (px + stride) % pixels;
             }
         }
     }
@@ -921,7 +928,7 @@ const FP_PROTECTION_BODY: &str = r#"
                 }
                 const w = canvas.width;
                 const h = canvas.height;
-                if (w < 16 || h < 16 || w * h > 262144) return null;
+                if (w < 8 || h < 8 || w * h > 262144) return null;
                 const c2d = canvas.getContext('2d');
                 let clone = null;
                 let cloneCtx = null;
@@ -966,7 +973,7 @@ const FP_PROTECTION_BODY: &str = r#"
             wrapMethod(win.OffscreenCanvas.prototype, 'convertToBlob', (orig) => function convertToBlob() {
                 let target = this;
                 try {
-                    if (this instanceof win.OffscreenCanvas && this.width >= 16 && this.height >= 16 && this.width * this.height <= 262144) {
+                    if (this instanceof win.OffscreenCanvas && this.width >= 8 && this.height >= 8 && this.width * this.height <= 262144) {
                         const w = this.width;
                         const h = this.height;
                         const ctx = this.getContext('2d');
@@ -1004,11 +1011,48 @@ const FP_PROTECTION_BODY: &str = r#"
             wrapMethod(c2dProto, 'getImageData', (orig) => function getImageData() {
                 const img = orig.apply(this, arguments);
                 try {
-                    if (img && img.width >= 16 && img.height >= 16 && hasComplexPixels(img.data, img.data.length)) {
+                    if (img && img.width >= 8 && img.height >= 8 && hasComplexPixels(img.data, img.data.length)) {
                         farblePixels(img.data, img.data.length);
                     }
                 } catch (_) {}
                 return img;
+            });
+        }
+        if (c2dProto && typeof c2dProto.measureText === 'function') {
+            const tmNoise = (NOISE_POINTS[0].delta * (0.0001 + NOISE_POINTS[0].u * 0.0004));
+            const tmJitterMap = typeof WeakMap === 'function' ? new WeakMap() : null;
+            if (tmJitterMap && win.TextMetrics && win.TextMetrics.prototype) {
+                for (const prop of ['width', 'actualBoundingBoxRight']) {
+                    try {
+                        const desc = Object.getOwnPropertyDescriptor(win.TextMetrics.prototype, prop);
+                        const origGet = desc && desc.get;
+                        if (typeof origGet !== 'function') continue;
+                        const wrappedGet = Object.getOwnPropertyDescriptor({
+                            get [prop]() {
+                                const val = origGet.call(this);
+                                const jitter = tmJitterMap.get(this);
+                                return (typeof val === 'number' && jitter !== undefined) ? val + jitter : val;
+                            }
+                        }, prop).get;
+                        setMeta(wrappedGet, origGet.name, 0);
+                        nativeToStringMap.set(wrappedGet, origToString.call(origGet));
+                        Object.defineProperty(win.TextMetrics.prototype, prop, {
+                            get: wrappedGet,
+                            enumerable: desc.enumerable,
+                            configurable: desc.configurable,
+                        });
+                    } catch (_) {}
+                }
+            }
+            wrapMethod(c2dProto, 'measureText', (orig) => function measureText(text) {
+                const m = orig.apply(this, arguments);
+                try {
+                    if (tmJitterMap && m && typeof text === 'string' && text.length > 0 && typeof m.width === 'number' && m.width > 0) {
+                        const jitter = tmNoise * (1 + ((fnv1a(text) & 7) * 0.05));
+                        tmJitterMap.set(m, jitter);
+                    }
+                } catch (_) {}
+                return m;
             });
         }
 
@@ -1043,27 +1087,43 @@ const FP_PROTECTION_BODY: &str = r#"
         }
 
         if (win.GPUAdapter && win.GPUAdapter.prototype) {
-            const maskAdapterInfo = (raw) => {
-                if (!raw || typeof raw !== 'object') return raw;
-                try {
-                    const out = Object.create(Object.getPrototypeOf(raw));
-                    for (const [k, v] of [
-                        ['vendor', gpuPreset.wgVendor],
-                        ['architecture', gpuPreset.wgArch],
-                        ['device', ''],
-                        ['description', gpuPreset.wgDesc],
-                        ['subgroupMinSize', raw.subgroupMinSize],
-                        ['subgroupMaxSize', raw.subgroupMaxSize],
-                        ['isFallbackAdapter', Boolean(raw.isFallbackAdapter)],
-                    ]) {
-                        if (v !== undefined) {
-                            Object.defineProperty(out, k, { value: v, enumerable: true, configurable: true });
-                        }
-                    }
-                    return out;
-                } catch (_) {
-                    return raw;
+            const maskedAdapterInfos = typeof WeakSet === 'function' ? new WeakSet() : null;
+            if (maskedAdapterInfos && win.GPUAdapterInfo && win.GPUAdapterInfo.prototype) {
+                const wgOverrides = {
+                    vendor: gpuPreset.wgVendor,
+                    architecture: gpuPreset.wgArch,
+                    device: '',
+                    description: gpuPreset.wgDesc,
+                };
+                for (const prop of ['vendor', 'architecture', 'device', 'description']) {
+                    try {
+                        const desc = Object.getOwnPropertyDescriptor(win.GPUAdapterInfo.prototype, prop);
+                        const origGet = desc && desc.get;
+                        if (typeof origGet !== 'function') continue;
+                        const maskedVal = wgOverrides[prop];
+                        const wrappedGet = Object.getOwnPropertyDescriptor({
+                            get [prop]() {
+                                const val = origGet.call(this);
+                                return maskedAdapterInfos.has(this) ? maskedVal : val;
+                            }
+                        }, prop).get;
+                        setMeta(wrappedGet, origGet.name, 0);
+                        nativeToStringMap.set(wrappedGet, origToString.call(origGet));
+                        Object.defineProperty(win.GPUAdapterInfo.prototype, prop, {
+                            get: wrappedGet,
+                            enumerable: desc.enumerable,
+                            configurable: desc.configurable,
+                        });
+                    } catch (_) {}
                 }
+            }
+            const maskAdapterInfo = (raw) => {
+                if (maskedAdapterInfos && raw && typeof raw === 'object') {
+                    try {
+                        maskedAdapterInfos.add(raw);
+                    } catch (_) {}
+                }
+                return raw;
             };
             try {
                 const desc = Object.getOwnPropertyDescriptor(win.GPUAdapter.prototype, 'info');
@@ -1137,6 +1197,83 @@ const FP_PROTECTION_BODY: &str = r#"
                         }
                     }
                 } catch (_) {}
+            });
+            wrapMethod(win.AnalyserNode.prototype, 'getFloatTimeDomainData', (orig) => function getFloatTimeDomainData(arr) {
+                orig.apply(this, arguments);
+                try {
+                    if (arr && hasComplexAudio(arr)) {
+                        for (let i = 0; i < 8 && i < NOISE_POINTS.length; i++) {
+                            const idx = Math.floor(NOISE_POINTS[i].v * arr.length);
+                            if (idx >= 0 && idx < arr.length) {
+                                arr[idx] += NOISE_POINTS[i].delta * 1e-5;
+                            }
+                        }
+                    }
+                } catch (_) {}
+            });
+            for (const byteMethod of ['getByteFrequencyData', 'getByteTimeDomainData']) {
+                wrapMethod(win.AnalyserNode.prototype, byteMethod, (orig) => function(arr) {
+                    orig.apply(this, arguments);
+                    try {
+                        if (arr && arr.length >= 32) {
+                            const distinct = new Set();
+                            const step = Math.max(1, Math.floor(arr.length / 64));
+                            for (let i = 0; i < arr.length; i += step) {
+                                distinct.add(arr[i]);
+                                if (distinct.size >= 8) break;
+                            }
+                            if (distinct.size >= 8) {
+                                for (let i = 0; i < 4 && i < NOISE_POINTS.length; i++) {
+                                    const idx = Math.floor(NOISE_POINTS[i].u * arr.length);
+                                    if (idx >= 0 && idx < arr.length) {
+                                        const v = arr[idx];
+                                        arr[idx] = v === 255 ? 254 : (v === 0 ? 1 : v + NOISE_POINTS[i].delta);
+                                    }
+                                }
+                            }
+                        }
+                    } catch (_) {}
+                });
+            }
+        }
+
+        if (win.MediaDevices && win.MediaDevices.prototype) {
+            wrapMethod(win.MediaDevices.prototype, 'enumerateDevices', (orig) => function enumerateDevices() {
+                const p = orig.apply(this, arguments);
+                if (!p || typeof p.then !== 'function') return p;
+                return p.then((list) => {
+                    try {
+                        if (!Array.isArray(list) || list.length === 0) return list;
+                        // Only deduplicate pre-permission anonymous entries; once mic/camera is granted (non-empty label), pass through untouched.
+                        const hasGranted = list.some((d) => d && typeof d.label === 'string' && d.label.length > 0);
+                        if (hasGranted) return list;
+                        const seenKinds = new Set();
+                        const out = [];
+                        for (const d of list) {
+                            const k = d && d.kind;
+                            if (k && !seenKinds.has(k)) {
+                                seenKinds.add(k);
+                                out.push(d);
+                            }
+                        }
+                        return out;
+                    } catch (_) {
+                        return list;
+                    }
+                });
+            });
+        }
+
+        if (win.SpeechSynthesis && win.SpeechSynthesis.prototype) {
+            wrapMethod(win.SpeechSynthesis.prototype, 'getVoices', (orig) => function getVoices() {
+                const list = orig.apply(this, arguments);
+                try {
+                    if (!Array.isArray(list) || list.length === 0) return list;
+                    const en = list.filter((v) => v && typeof v.lang === 'string' && /^en[-_]US$/i.test(v.lang));
+                    return en.length > 0 ? en.slice(0, 2) : [];
+                } catch (_) {
+                    return list;
+                }
             });
         }
 
@@ -1424,10 +1561,58 @@ const makePixels = () => {{
   }}
   return data;
 }};
+const tmWidths = new WeakMap();
+const tmRights = new WeakMap();
+function TextMetrics() {{}}
+Object.defineProperty(TextMetrics.prototype, 'width', {{ get() {{ return tmWidths.get(this); }}, enumerable: true, configurable: true }});
+Object.defineProperty(TextMetrics.prototype, 'actualBoundingBoxRight', {{ get() {{ return tmRights.get(this); }}, enumerable: true, configurable: true }});
+const origTmWidthStr = Function.prototype.toString.call(Object.getOwnPropertyDescriptor(TextMetrics.prototype, 'width').get);
+const gpuInfoData = new WeakMap();
+function GPUAdapterInfo() {{}}
+for (const prop of ['vendor', 'architecture', 'device', 'description']) {{
+  Object.defineProperty(GPUAdapterInfo.prototype, prop, {{ get() {{ return gpuInfoData.get(this)[prop]; }}, enumerable: true, configurable: true }});
+}}
+function GPUAdapter() {{}}
+Object.defineProperty(GPUAdapter.prototype, 'info', {{
+  get() {{
+    const info = Object.create(GPUAdapterInfo.prototype);
+    gpuInfoData.set(info, {{ vendor: 'nvidia', architecture: 'ada', device: '0x2684', description: 'NVIDIA GeForce RTX 4090' }});
+    return info;
+  }},
+  enumerable: true,
+  configurable: true,
+}});
+GPUAdapter.prototype.requestAdapterInfo = function() {{ return Promise.resolve(this.info); }};
 function CanvasRenderingContext2D(canvas) {{ this._canvas = canvas; }}
 CanvasRenderingContext2D.prototype.drawImage = function(src) {{ this._canvas._pixels = new Uint8ClampedArray(src._pixels); }};
 CanvasRenderingContext2D.prototype.getImageData = function() {{ return {{ width: this._canvas.width, height: this._canvas.height, data: new Uint8ClampedArray(this._canvas._pixels) }}; }};
 CanvasRenderingContext2D.prototype.putImageData = function(img) {{ this._canvas._pixels = new Uint8ClampedArray(img.data); }};
+CanvasRenderingContext2D.prototype.measureText = function(t) {{
+  const m = Object.create(TextMetrics.prototype);
+  tmWidths.set(m, t.length * 8);
+  tmRights.set(m, t.length * 8);
+  return m;
+}};
+function MediaDevices() {{}}
+MediaDevices.prototype.enumerateDevices = function() {{
+  return Promise.resolve([
+    {{ kind: 'audioinput', label: '', deviceId: 'a1' }},
+    {{ kind: 'audioinput', label: '', deviceId: 'a2' }},
+    {{ kind: 'videoinput', label: '', deviceId: 'v1' }},
+    {{ kind: 'audiooutput', label: '', deviceId: 'o1' }},
+    {{ kind: 'audiooutput', label: '', deviceId: 'o2' }},
+  ]);
+}};
+function SpeechSynthesis() {{}}
+SpeechSynthesis.prototype.getVoices = function() {{
+  return [
+    {{ name: 'Microsoft An', lang: 'vi-VN' }},
+    {{ name: 'Microsoft David', lang: 'en-US' }},
+    {{ name: 'Microsoft Zira', lang: 'en-US' }},
+    {{ name: 'Microsoft Mark', lang: 'en-US' }},
+    {{ name: 'Microsoft Haruka', lang: 'ja-JP' }},
+  ];
+}};
 function HTMLCanvasElement() {{ this.width = 32; this.height = 32; this._isWebGL = false; this._pixels = makePixels(); }}
 HTMLCanvasElement.prototype.getContext = function(t) {{ if (t === '2d' && !this._isWebGL) return new CanvasRenderingContext2D(this); return null; }};
 HTMLCanvasElement.prototype.toDataURL = function() {{ return Array.from(this._pixels).join(','); }};
@@ -1461,7 +1646,12 @@ const windowObj = {{
   Uint8Array,
   HTMLCanvasElement,
   CanvasRenderingContext2D,
+  TextMetrics,
+  GPUAdapter,
+  GPUAdapterInfo,
   OffscreenCanvas,
+  MediaDevices,
+  SpeechSynthesis,
   WebSocket: class MockWS {{ constructor(u) {{ this.url = u; }} }},
 }};
 windowObj.window = windowObj;
@@ -1486,6 +1676,44 @@ glOff._isWebGL = true;
 glOff.convertToBlob().then((res) => {{
   assert.notStrictEqual(res, rawPixels, 'WebGL OffscreenCanvas convertToBlob must be farbled');
 }});
+
+// 2b) Sparse transparent text canvas (only 5% opaque pixels) is still farbled
+const sparseCanvas = new HTMLCanvasElement();
+sparseCanvas._pixels = new Uint8ClampedArray(32 * 32 * 4);
+for (let p = 0; p < 32; p++) {{
+  const i = p * 4;
+  sparseCanvas._pixels[i] = (p * 17) & 255;
+  sparseCanvas._pixels[i + 1] = (p * 31) & 255;
+  sparseCanvas._pixels[i + 2] = (p * 47) & 255;
+  sparseCanvas._pixels[i + 3] = 255;
+}}
+const rawSparse = Array.from(sparseCanvas._pixels).join(',');
+assert.notStrictEqual(sparseCanvas.toDataURL(), rawSparse, 'Sparse transparent canvas must be farbled');
+
+// 2c) measureText adds deterministic sub-pixel jitter on native TextMetrics with 0 own properties
+const tm = sparseCanvas.getContext('2d').measureText('mmmmmmmmmmlli');
+assert.strictEqual(Object.getOwnPropertyNames(tm).length, 0, 'TextMetrics must have 0 own properties');
+assert.notStrictEqual(tm.width, 13 * 8, 'measureText width must be jittered');
+assert.ok(Math.abs(tm.width - 13 * 8) < 0.01, 'measureText jitter must be sub-pixel');
+const tmWidthGet = Object.getOwnPropertyDescriptor(TextMetrics.prototype, 'width').get;
+assert.strictEqual(tmWidthGet.call(tm), tm.width, 'TextMetrics.prototype.width getter must work without Illegal invocation');
+assert.strictEqual(Function.prototype.toString.call(tmWidthGet), origTmWidthStr, 'wrapped getter must mask toString to original getter');
+
+// 2c2) GPUAdapter.info masks via GPUAdapterInfo prototype getters with 0 own properties
+const gpuInfo = new GPUAdapter().info;
+assert.strictEqual(Object.getOwnPropertyNames(gpuInfo).length, 0, 'GPUAdapterInfo must have 0 own properties');
+assert.strictEqual(gpuInfo.vendor, 'intel', 'GPUAdapterInfo.vendor must be masked');
+assert.strictEqual(gpuInfo.description, 'Intel(R) UHD Graphics', 'GPUAdapterInfo.description must be masked');
+const gpuDescGet = Object.getOwnPropertyDescriptor(GPUAdapterInfo.prototype, 'description').get;
+assert.strictEqual(gpuDescGet.call(gpuInfo), 'Intel(R) UHD Graphics', 'GPUAdapterInfo.prototype.description getter must work');
+
+// 2d) MediaDevices.enumerateDevices deduplicates pre-permission devices & SpeechSynthesis.getVoices filters OS packs
+new MediaDevices().enumerateDevices().then((devs) => {{
+  assert.strictEqual(devs.length, 3, 'pre-permission enumerateDevices must deduplicate by kind');
+}});
+const voices = new SpeechSynthesis().getVoices();
+assert.strictEqual(voices.length, 2, 'getVoices must cap to 2 en-US voices');
+assert.ok(voices.every((v) => v.lang === 'en-US'), 'getVoices must not leak non-en-US OS voice packs');
 
 // 3) Untrusted submit does not fire credential_submitted
 docListeners.submit.forEach((fn) => fn({{ isTrusted: false, target: formObj }}));
