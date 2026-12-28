@@ -80,6 +80,5 @@ The standalone executable is written to `target/release/tpt-browser.exe`.
 
 ## Third-Party Notices & License
 
-- **Filter Lists:** TPT Shield uses community-maintained filter lists (EasyList, EasyPrivacy, Peter Lowe's List, uBlock filters).
-- **Open-Source Crates:** `tao`, `wry`, `webview2-com`, `adblock` (`adblock-rust`), `windows`, `serde`, `url`, `qrcodegen`.
+- **Third-Party Licenses & Redistributables:** See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for full notices, including `adblock` (`MPL-2.0`), Microsoft Edge `WebView2Loader.dll`, Rust crates, and runtime filter lists.
 - **License:** MIT — see [LICENSE](LICENSE).
