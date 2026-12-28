@@ -1435,18 +1435,19 @@ assert.strictEqual(doc.title, DICTS['vi-VN']['Settings — TPT']);
 assert.strictEqual(observerActive, 1, 'observer must attach in vi-VN');
 
 win.__veloApplyLang('vi-VN');
-assert.ok(takeRecordsCalls >= 1, 'subsequent walk must call takeRecords');
+assert.strictEqual(takeRecordsCalls, 0, 'same-lang reapply with active observer must short-circuit');
+
+win.__veloApplyLang('ja-JP');
+assert.ok(takeRecordsCalls >= 1, 'language switch walk with active observer must call takeRecords');
+assert.strictEqual(titleNode.nodeValue, DICTS['ja-JP']['Appearance']);
+assert.strictEqual(inputEl.attrs.placeholder, DICTS['ja-JP']['Search settings']);
+assert.strictEqual(doc.title, DICTS['ja-JP']['Settings — TPT']);
 
 win.__veloApplyLang('en-US');
 assert.strictEqual(titleNode.nodeValue, 'Appearance', 'must restore English text');
 assert.strictEqual(inputEl.attrs.placeholder, 'Search settings', 'must restore English placeholder');
 assert.strictEqual(doc.title, 'Settings — TPT', 'must restore English title');
 assert.strictEqual(disconnectCalls, 1, 'observer must disconnect in en-US');
-
-win.__veloApplyLang('ja-JP');
-assert.strictEqual(titleNode.nodeValue, DICTS['ja-JP']['Appearance']);
-assert.strictEqual(inputEl.attrs.placeholder, DICTS['ja-JP']['Search settings']);
-assert.strictEqual(doc.title, DICTS['ja-JP']['Settings — TPT']);
 
 // Simulate dynamic JS updating nodeValue in ja-JP, then switching back to en-US
 titleNode.nodeValue = 'Downloads';
