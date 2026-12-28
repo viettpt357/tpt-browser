@@ -6064,6 +6064,14 @@ mod tests {
         assert!(!is_fast_path_media_chunk_url(
             "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
         ));
+        // Local/private/obfuscated .ts and .m4s URLs must NEVER take the fast path.
+        assert!(!is_fast_path_media_chunk_url("http://127.0.0.1:8080/seg.ts"));
+        assert!(!is_fast_path_media_chunk_url("http://localhost:3000/seg.m4s"));
+        assert!(!is_fast_path_media_chunk_url("http://192.168.1.1/seg.m4s"));
+        assert!(!is_fast_path_media_chunk_url("http://127.1/seg.ts"));
+        assert!(!is_fast_path_media_chunk_url("http://2130706433/seg.ts"));
+        assert!(!is_fast_path_media_chunk_url("http://[::1]:8080/seg.m4s"));
+        assert!(!is_fast_path_media_chunk_url("http://googlevideo.com@127.0.0.1/seg.ts"));
         assert!(!is_fast_path_media_chunk_url(
             "https://evilgooglevideo.com/videoplayback?itag=248"
         ));

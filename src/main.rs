@@ -1034,11 +1034,14 @@ impl BrowserController {
         let vpn_scope_id = vpn_ctx.scope_id;
         let vpn_proxy = vpn_ctx.vpn_proxy.clone();
         if let Some(ref vpn_srv) = vpn_proxy {
-            let block_local = state
+            let (block_local, allowed_hosts) = state
                 .read()
-                .map(|s| s.block_local_network)
-                .unwrap_or(true);
+                .map(|s| (s.block_local_network, s.allowed_local_network_hosts.clone()))
+                .unwrap_or_else(|_| (true, HashSet::new()));
             vpn_srv.set_block_local_network(block_local);
+            if !is_incognito {
+                vpn_srv.set_allowed_local_network_hosts(allowed_hosts);
+            }
         }
         let vpn_bind_error = vpn_ctx.vpn_bind_error.clone();
         let vpn_sync = vpn_ctx.sync.clone();
@@ -4377,6 +4380,21 @@ impl BrowserController {
     }
 
     fn sync_all_webviews_local_network(&self) {
+        if let Some(ref vpn_srv) = self.vpn_proxy {
+            let (block_local, normal_allowed) = self
+                .state
+                .read()
+                .map(|s| (s.block_local_network, s.allowed_local_network_hosts.clone()))
+                .unwrap_or_else(|_| (true, HashSet::new()));
+            vpn_srv.set_block_local_network(block_local);
+            if let Some(ref incog_lock) = self.incognito_allowed_local_network_hosts {
+                if let Ok(allowed) = incog_lock.read() {
+                    vpn_srv.set_allowed_local_network_hosts(allowed.clone());
+                }
+            } else {
+                vpn_srv.set_allowed_local_network_hosts(normal_allowed);
+            }
+        }
         for (&tab_id, tw) in &self.content_webviews {
             if let Some(tab) = self.tabs.get_tab(tab_id).filter(|t| is_http_or_https(&t.url)) {
                 set_webview_block_local_ws(
