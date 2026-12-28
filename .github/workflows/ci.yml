@@ -13,6 +13,9 @@ permissions:
 jobs:
   security-audit:
     runs-on: ubuntu-latest
+    env:
+      # Override Windows-specific rust-toolchain.toml channel on Linux runner.
+      RUSTUP_TOOLCHAIN: stable
     steps:
       - uses: actions/checkout@v4
       - name: Run cargo audit
@@ -58,7 +61,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m unittest `
             tests.e2e_vpn.test_tier1_features.TestTier1F1ToolbarButton `
-            tests.e2e_vpn.test_tier1_features.TestTier1F2PopupMenu `
-            tests.e2e_vpn.test_tier1_features.TestTier1F3SettingsPanel `
+            tests.e2e_vpn.test_tier1_features.TestTier1F2VpnMenuPopup `
+            tests.e2e_vpn.test_tier1_features.TestTier1F3SettingsSection `
             tests.e2e_vpn.test_tier1_features.TestTier1F4OutOfBoxConnectivity.test_f4_03_ui_displays_direct_doh_or_fallback_reachable_status `
             tests.e2e_vpn.test_tier2_boundaries.TestTier2F1ToolbarBoundaries -v
