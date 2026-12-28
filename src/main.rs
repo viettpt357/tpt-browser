@@ -115,7 +115,7 @@ use win32::{
     bring_window_to_front, cancel_window_move, clamp_popup_size_to_work_area,
     clamp_rect_to_work_area, client_size_px, close_hwnd, cursor_screen_pos,
     ensure_parent_clip_children, find_devtools_hwnd,
-    get_clipboard_sequence_number, hide_window_direct, install_event_loop_msg_hook,
+    get_clipboard_sequence_number, harden_dll_search_path, hide_window_direct, install_event_loop_msg_hook,
     set_window_bounds_px, set_window_enabled,
     install_window_subclass, is_cursor_in_screen_rect, is_default_browser, is_escape_key_down,
     is_hwnd_tree_focused, is_left_mouse_button_down, is_non_default_desktop, is_process_alive,
@@ -10022,6 +10022,7 @@ fn spawn_update_check(proxy: EventLoopProxy<UserEvent>) {
 }
 
 fn main() {
+    let _ = harden_dll_search_path();
     set_process_app_user_model_id();
     if !is_non_default_desktop() {
         let _ = register_default_browser_capabilities();

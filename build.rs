@@ -355,8 +355,18 @@ static HMODULE try_extract_and_load(const wchar_t *env_name) {
     if (!file_matches_embedded(dll_path)) {
         return NULL;
     }
-    return LoadLibraryW(dll_path);
+    return LoadLibraryExW(dll_path, NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
 }
+
+#if defined(_WIN64)
+/* Instruct the Windows PE loader to resolve all static DLL imports strictly from System32
+   before DllMain/main() runs, defeating DLL planting beside tpt-browser.exe. */
+__attribute__((used))
+const IMAGE_LOAD_CONFIG_DIRECTORY64 _load_config_used = {
+    .Size = sizeof(IMAGE_LOAD_CONFIG_DIRECTORY64),
+    .DependentLoadFlags = LOAD_LIBRARY_SEARCH_SYSTEM32
+};
+#endif
 
 static BOOL CALLBACK init_webview2_loader(PINIT_ONCE once, PVOID param, PVOID *ctx) {
     (void)once;

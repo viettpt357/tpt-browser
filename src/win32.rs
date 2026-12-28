@@ -1070,6 +1070,18 @@ pub fn set_window_enabled(hwnd: isize, enabled: bool) {
     }
 }
 
+pub fn harden_dll_search_path() -> bool {
+    use windows::Win32::System::LibraryLoader::{
+        SetDefaultDllDirectories, SetDllDirectoryW, LOAD_LIBRARY_SEARCH_SYSTEM32,
+    };
+    use windows_core::w;
+
+    // Remove the current working directory from the legacy search path and restrict
+    // runtime LoadLibrary calls to System32.
+    let _ = unsafe { SetDllDirectoryW(w!("")) };
+    unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) }.is_ok()
+}
+
 pub fn set_process_app_user_model_id() {
     #[cfg(target_os = "windows")]
     {
