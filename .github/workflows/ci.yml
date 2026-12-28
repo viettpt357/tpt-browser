@@ -13,11 +13,10 @@ permissions:
 jobs:
   security-audit:
     runs-on: ubuntu-latest
-    env:
-      # Override Windows-specific rust-toolchain.toml channel on Linux runner.
-      RUSTUP_TOOLCHAIN: stable
     steps:
       - uses: actions/checkout@v4
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install 1.100.0 --profile minimal
       - name: Run cargo audit
         uses: rustsec/audit-check@v2
         with:
@@ -27,10 +26,10 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Install Rust GNU toolchain
+      - name: Install pinned Rust GNU toolchain
         run: |
-          rustup toolchain install stable-x86_64-pc-windows-gnu --component clippy
-          rustup default stable-x86_64-pc-windows-gnu
+          rustup toolchain install 1.100.0-x86_64-pc-windows-gnu --component clippy
+          rustup default 1.100.0-x86_64-pc-windows-gnu
       - uses: Swatinem/rust-cache@v2
       - name: Run unit tests
         run: cargo test --locked --quiet
