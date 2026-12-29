@@ -105,27 +105,7 @@ impl DohProvider {
 
 fn is_private_or_local_ip(ip: IpAddr) -> bool {
     let norm = normalize_ip_addr(ip);
-    if is_link_local_metadata_ip(norm) {
-        return true;
-    }
-    match norm {
-        IpAddr::V4(v4) => {
-            v4.is_private()
-                || v4.is_loopback()
-                || v4.is_link_local()
-                || v4.is_unspecified()
-                || v4.is_multicast()
-                || v4.is_broadcast()
-        }
-        IpAddr::V6(v6) => {
-            let seg0 = v6.segments()[0];
-            v6.is_loopback()
-                || v6.is_unspecified()
-                || v6.is_multicast()
-                || (seg0 & 0xfe00) == 0xfc00
-                || (seg0 & 0xffc0) == 0xfe80
-        }
-    }
+    is_link_local_metadata_ip(norm) || crate::helpers::is_non_public_ip(norm)
 }
 
 pub fn is_valid_doh_url(u: &str) -> bool {
@@ -203,6 +183,12 @@ pub fn is_link_local_metadata_host(host: &str) -> bool {
         .trim_start_matches('[')
         .trim_end_matches(']')
         .trim_end_matches('.');
+    if trimmed.eq_ignore_ascii_case("metadata.google.internal")
+        || trimmed.eq_ignore_ascii_case("metadata")
+        || trimmed.eq_ignore_ascii_case("instance-data")
+    {
+        return true;
+    }
     let without_zone = trimmed.split('%').next().unwrap_or(trimmed);
     without_zone
         .parse::<IpAddr>()
@@ -893,6 +879,7 @@ pub struct DiscoveryCandidate {
 }
 
 const NO_LATENCY: u64 = u64::MAX;
+const PUB_UNREACHABLE_COOLDOWN: Duration = Duration::from_secs(20);
 const IDLE_RELAY_TIMEOUT: Duration = Duration::from_secs(300);
 
 struct CachedDnsEntry {
@@ -1527,6 +1514,9 @@ impl<S: TunnelStream> SchannelStream<S> {
                 } else {
                     self.enc_in.clear();
                 }
+                if initial {
+                    let _ = self.inner.set_io_timeouts(Some(timeout));
+                }
                 return Ok(());
             } else if hr == SEC_I_CONTINUE_NEEDED {
                 let prev_len = self.enc_in.len();
@@ -1869,6 +1859,7 @@ struct VpnRuntime {
     active_conns: std::sync::atomic::AtomicUsize,
     last_error: Mutex<Option<String>>,
     server_metrics: RwLock<BTreeMap<String, VpnServerMetrics>>,
+    pub_unreachable_until: RwLock<HashMap<String, Instant>>,
     route_telemetry: RwLock<RouteTelemetry>,
     detected_protocols: RwLock<HashMap<(String, String, u16), VpnProtocol>>,
     netshield_checker: RwLock<Option<NetShieldChecker>>,
@@ -1971,6 +1962,7 @@ impl VpnRuntime {
             active_conns: std::sync::atomic::AtomicUsize::new(0),
             last_error: Mutex::new(None),
             server_metrics: RwLock::new(initial_metrics),
+            pub_unreachable_until: RwLock::new(HashMap::new()),
             route_telemetry: RwLock::new(RouteTelemetry::default()),
             detected_protocols: RwLock::new(HashMap::new()),
             netshield_checker: RwLock::new(None),
@@ -1989,6 +1981,83 @@ impl VpnRuntime {
             #[cfg(not(test))]
             last_auto_region_sync: Mutex::new(None),
         })
+    }
+
+    fn mark_pub_unreachable(&self, server_id: &str) {
+        if let Ok(mut mguard) = self.server_metrics.write() {
+            if let Some(m) = mguard.get_mut(server_id) {
+                m.reachable = false;
+                m.loss_pct = 100;
+            }
+        }
+        if let Ok(mut cd) = self.pub_unreachable_until.write() {
+            cd.insert(server_id.to_string(), Instant::now() + PUB_UNREACHABLE_COOLDOWN);
+        }
+    }
+
+    fn mark_pub_reachable(&self, server_id: &str) {
+        if let Ok(mut mguard) = self.server_metrics.write() {
+            if let Some(m) = mguard.get_mut(server_id) {
+                m.reachable = true;
+                m.loss_pct = 0;
+            }
+        }
+        if let Ok(mut cd) = self.pub_unreachable_until.write() {
+            cd.remove(server_id);
+        }
+    }
+
+    fn sync_pub_cooldown_for_metric(&self, server_id: &str, metric: &VpnServerMetrics) {
+        if !server_id.starts_with("pub-") {
+            return;
+        }
+        if let Ok(mut cd) = self.pub_unreachable_until.write() {
+            if !metric.reachable && metric.loss_pct >= 100 {
+                cd.insert(server_id.to_string(), Instant::now() + PUB_UNREACHABLE_COOLDOWN);
+            } else if metric.reachable {
+                cd.remove(server_id);
+            }
+        }
+    }
+
+    fn sync_pub_cooldowns_from_map(
+        &self,
+        metrics: &BTreeMap<String, VpnServerMetrics>,
+        prune_missing: bool,
+    ) {
+        let Ok(mut cd) = self.pub_unreachable_until.write() else {
+            return;
+        };
+        let now = Instant::now();
+        if prune_missing {
+            cd.retain(|id, until| metrics.contains_key(id) && now < *until);
+        }
+        for (id, m) in metrics {
+            if !id.starts_with("pub-") {
+                continue;
+            }
+            if !m.reachable && m.loss_pct >= 100 {
+                cd.entry(id.clone()).or_insert(now + PUB_UNREACHABLE_COOLDOWN);
+            } else if m.reachable {
+                cd.remove(id);
+            }
+        }
+    }
+
+    fn is_pub_unreachable_in_cooldown(
+        &self,
+        server_id: &str,
+        metrics: &VpnServerMetrics,
+        now: Instant,
+    ) -> bool {
+        if metrics.reachable || metrics.loss_pct < 100 {
+            return false;
+        }
+        self.pub_unreachable_until
+            .read()
+            .ok()
+            .and_then(|cd| cd.get(server_id).copied())
+            .is_some_and(|until| now < until)
     }
 
     fn config_arc(&self) -> Arc<VpnConfig> {
@@ -2633,22 +2702,50 @@ impl VpnProxyServer {
         let enabled = cfg.enabled;
         let next_active_id = cfg.active_server_id.clone();
         let updated_metrics = merge_metrics_with_config(&self.runtime, &cfg);
-        let (active_changed, route_changed) = if let Ok(mut guard_arc) = self.runtime.config.write() {
-            let changed = guard_arc.active_server_id != next_active_id;
-            let route = guard_arc.enabled != cfg.enabled
-                || changed
-                || guard_arc.multihop_enabled != cfg.multihop_enabled
-                || guard_arc.entry_server_id != cfg.entry_server_id
-                || guard_arc.protocol_override != cfg.protocol_override
-                || guard_arc.port_override != cfg.port_override
-                || (!guard_arc.kill_switch && cfg.kill_switch);
-            *guard_arc = Arc::new(cfg);
-            self.runtime.config_epoch.fetch_add(1, Ordering::Release);
-            (changed, route)
-        } else {
-            self.runtime.config_epoch.fetch_add(1, Ordering::Release);
-            (true, true)
-        };
+        let (active_changed, route_changed, kill_switch_on) =
+            if let Ok(mut guard_arc) = self.runtime.config.write() {
+                let changed = guard_arc.active_server_id != next_active_id;
+                let server_endpoint_changed = |id: &str| {
+                    let old_s = guard_arc.servers.iter().find(|s| s.id == id);
+                    let new_s = cfg.servers.iter().find(|s| s.id == id);
+                    match (old_s, new_s) {
+                        (Some(a), Some(b)) => {
+                            a.host != b.host
+                                || a.port != b.port
+                                || a.protocol != b.protocol
+                                || a.username != b.username
+                                || a.password != b.password
+                        }
+                        (None, None) => false,
+                        _ => true,
+                    }
+                };
+                let active_endpoint_changed = !changed && server_endpoint_changed(&next_active_id);
+                let entry_endpoint_changed = cfg.multihop_enabled
+                    && guard_arc.entry_server_id == cfg.entry_server_id
+                    && cfg
+                        .entry_server_id
+                        .as_deref()
+                        .is_some_and(server_endpoint_changed);
+                let route = guard_arc.enabled != cfg.enabled
+                    || changed
+                    || active_endpoint_changed
+                    || entry_endpoint_changed
+                    || guard_arc.multihop_enabled != cfg.multihop_enabled
+                    || guard_arc.entry_server_id != cfg.entry_server_id
+                    || guard_arc.protocol_override != cfg.protocol_override
+                    || guard_arc.port_override != cfg.port_override
+                    || guard_arc.bypass_domains != cfg.bypass_domains
+                    || guard_arc.netshield != cfg.netshield
+                    || (!guard_arc.kill_switch && cfg.kill_switch);
+                let ks = cfg.kill_switch;
+                *guard_arc = Arc::new(cfg);
+                self.runtime.config_epoch.fetch_add(1, Ordering::Release);
+                (changed, route, ks)
+            } else {
+                self.runtime.config_epoch.fetch_add(1, Ordering::Release);
+                (true, true, false)
+            };
         if route_changed {
             self.runtime.tunnel_epoch.fetch_add(1, Ordering::Release);
         }
@@ -2659,7 +2756,11 @@ impl VpnProxyServer {
         if !enabled {
             self.runtime.ever_connected.store(false, Ordering::Release);
         }
+        if kill_switch_on {
+            self.runtime.fallback_active.store(false, Ordering::Relaxed);
+        }
         self.runtime.clear_detected_protocols();
+        self.runtime.sync_pub_cooldowns_from_map(&updated_metrics, true);
         if let Ok(mut m_guard) = self.runtime.server_metrics.write() {
             *m_guard = updated_metrics;
         }
@@ -2739,6 +2840,7 @@ impl VpnProxyServer {
                             server.name, server.host, port
                         )));
                     }
+                    rt.sync_pub_cooldown_for_metric(&server.id, &metric);
                     guard.insert(server.id.clone(), metric);
                 }
                 if rt.config_epoch.load(Ordering::Acquire) != probe_epoch {
@@ -2935,6 +3037,7 @@ impl VpnProxyServer {
             }
             if let Ok(mut guard) = self.runtime.server_metrics.write() {
                 for (id, m) in fresh {
+                    self.runtime.sync_pub_cooldown_for_metric(&id, &m);
                     guard.insert(id, m);
                 }
             }
@@ -4556,6 +4659,7 @@ fn probe_all_servers_internal_with_budget(
         if runtime.config_epoch.load(Ordering::Acquire) != probe_epoch {
             return;
         }
+        runtime.sync_pub_cooldowns_from_map(&next_metrics, true);
         *guard = next_metrics;
     }
 }
@@ -5391,6 +5495,7 @@ fn connect_http_forwarding_with_failover(
             .ok()
             .map(|g| g.clone())
             .unwrap_or_default();
+        let now = Instant::now();
         let mut backups: Vec<(&VpnServer, bool, u64)> = cfg
             .servers
             .iter()
@@ -5403,7 +5508,7 @@ fn connect_http_forwarding_with_failover(
                 }
                 !metrics_snap
                     .get(&s.id)
-                    .is_some_and(|m| !m.reachable && m.loss_pct >= 100)
+                    .is_some_and(|m| runtime.is_pub_unreachable_in_cooldown(&s.id, m, now))
             })
             .map(|s| {
                 let m = metrics_snap.get(&s.id);
@@ -5456,12 +5561,8 @@ fn connect_http_forwarding_with_failover(
                 .map(HttpForwardUpstream::Tunnel)
             };
             if let Ok(ok_val) = res {
-                if let Ok(mut mguard) = runtime.server_metrics.write() {
-                    if let Some(m) = mguard.get_mut(&server.id) {
-                        m.reachable = false;
-                        m.loss_pct = 100;
-                    }
-                }
+                runtime.mark_pub_unreachable(&server.id);
+                runtime.mark_pub_reachable(&backup.id);
                 if let Ok(mut wcfg_arc) = runtime.config.write() {
                     if wcfg_arc.active_server_id == server.id {
                         let wcfg = Arc::make_mut(&mut wcfg_arc);
@@ -5480,11 +5581,8 @@ fn connect_http_forwarding_with_failover(
                 }
                 runtime.notify_state_change(true);
                 return Ok(ok_val);
-            } else if let Ok(mut mguard) = runtime.server_metrics.write() {
-                if let Some(m) = mguard.get_mut(&backup.id) {
-                    m.reachable = false;
-                    m.loss_pct = 100;
-                }
+            } else {
+                runtime.mark_pub_unreachable(&backup.id);
             }
         }
 
@@ -5492,11 +5590,7 @@ fn connect_http_forwarding_with_failover(
             || !is_transient_proxy_error(&first_err)
             || runtime.consecutive_failures.load(Ordering::Acquire) >= 2;
         if should_demote {
-            if let Ok(mut mguard) = runtime.server_metrics.write() {
-                if let Some(m) = mguard.get_mut(&server.id) {
-                    m.reachable = false;
-                }
-            }
+            runtime.mark_pub_unreachable(&server.id);
         }
     }
 
@@ -5918,6 +6012,9 @@ fn handle_client(mut client: TcpStream, runtime: &Arc<VpnRuntime>) {
         };
 
         if is_upgrade {
+            if runtime.tunnel_epoch.load(Ordering::Acquire) != start_tunnel_epoch {
+                return;
+            }
             let mut upstream = upstream;
             let _ = upstream.set_io_timeouts(Some(Duration::from_secs(30)));
             let write_ok = upstream.write_all(out_head.as_bytes()).is_ok()
@@ -5993,26 +6090,30 @@ fn handle_client(mut client: TcpStream, runtime: &Arc<VpnRuntime>) {
             runtime
                 .rx_bytes
                 .fetch_add(client_resp_head.len() as u64, Ordering::Relaxed);
+            let epoch_guard = Some((&runtime.tunnel_epoch, start_tunnel_epoch));
             let _ = match resp_framing {
                 RespBodyFraming::None => Ok(()),
-                RespBodyFraming::ContentLength(len) => relay_exact_bytes(
+                RespBodyFraming::ContentLength(len) => relay_exact_bytes_inner(
                     &mut upstream,
                     &mut upstream_buf,
                     &mut client,
                     len,
                     &runtime.rx_bytes,
+                    epoch_guard,
                 ),
-                RespBodyFraming::Chunked => relay_chunked_body(
+                RespBodyFraming::Chunked => relay_chunked_body_inner(
                     &mut upstream,
                     &mut upstream_buf,
                     &mut client,
                     &runtime.rx_bytes,
+                    epoch_guard,
                 ),
-                RespBodyFraming::CloseDelimited => relay_until_eof(
+                RespBodyFraming::CloseDelimited => relay_until_eof_inner(
                     &mut upstream,
                     &mut upstream_buf,
                     &mut client,
                     &runtime.rx_bytes,
+                    epoch_guard,
                 ),
             };
             let _ = client.flush();
@@ -6028,6 +6129,7 @@ fn handle_client(mut client: TcpStream, runtime: &Arc<VpnRuntime>) {
             method,
             wants_close,
             runtime,
+            start_tunnel_epoch,
         );
         match outcome {
             HttpExchangeOutcome::KeepAlive { status_code } => {
@@ -6086,7 +6188,16 @@ fn forward_http_exchange(
     method: &str,
     wants_close: bool,
     runtime: &Arc<VpnRuntime>,
+    start_tunnel_epoch: u64,
 ) -> HttpExchangeOutcome {
+    if runtime.tunnel_epoch.load(Ordering::Acquire) != start_tunnel_epoch {
+        return HttpExchangeOutcome::Close {
+            got_resp_head: false,
+            client_or_req_err: true,
+            status_code: None,
+        };
+    }
+    let epoch_guard = Some((&runtime.tunnel_epoch, start_tunnel_epoch));
     let _ = upstream.set_io_timeouts(Some(Duration::from_secs(30)));
     if upstream.write_all(out_head.as_bytes()).is_err() {
         return HttpExchangeOutcome::Close {
@@ -6154,14 +6265,26 @@ fn forward_http_exchange(
             HttpBodyFraming::None => Ok(()),
             HttpBodyFraming::ContentLength(len) => {
                 let _ = client.set_read_timeout(Some(Duration::from_secs(30)));
-                let res =
-                    relay_exact_bytes(client, client_buf, &mut upstream, len, &runtime.tx_bytes);
+                let res = relay_exact_bytes_inner(
+                    client,
+                    client_buf,
+                    &mut upstream,
+                    len,
+                    &runtime.tx_bytes,
+                    epoch_guard,
+                );
                 let _ = client.set_read_timeout(None);
                 res
             }
             HttpBodyFraming::Chunked => {
                 let _ = client.set_read_timeout(Some(Duration::from_secs(30)));
-                let res = relay_chunked_body(client, client_buf, &mut upstream, &runtime.tx_bytes);
+                let res = relay_chunked_body_inner(
+                    client,
+                    client_buf,
+                    &mut upstream,
+                    &runtime.tx_bytes,
+                    epoch_guard,
+                );
                 let _ = client.set_read_timeout(None);
                 res
             }
@@ -6237,6 +6360,13 @@ fn forward_http_exchange(
         && !skip_req_body
         && status != 101
         && !matches!(resp_framing, RespBodyFraming::CloseDelimited);
+    if runtime.tunnel_epoch.load(Ordering::Acquire) != start_tunnel_epoch {
+        return HttpExchangeOutcome::Close {
+            got_resp_head: true,
+            client_or_req_err: true,
+            status_code: Some(status),
+        };
+    }
     let client_resp_head = build_client_http_response_head(&resp_head_str, keep_client_alive);
     if client.write_all(client_resp_head.as_bytes()).is_err() {
         return HttpExchangeOutcome::Close {
@@ -6251,15 +6381,28 @@ fn forward_http_exchange(
 
     let resp_body_res = match resp_framing {
         RespBodyFraming::None => Ok(()),
-        RespBodyFraming::ContentLength(len) => {
-            relay_exact_bytes(&mut upstream, &mut upstream_buf, client, len, &runtime.rx_bytes)
-        }
-        RespBodyFraming::Chunked => {
-            relay_chunked_body(&mut upstream, &mut upstream_buf, client, &runtime.rx_bytes)
-        }
-        RespBodyFraming::CloseDelimited => {
-            relay_until_eof(&mut upstream, &mut upstream_buf, client, &runtime.rx_bytes)
-        }
+        RespBodyFraming::ContentLength(len) => relay_exact_bytes_inner(
+            &mut upstream,
+            &mut upstream_buf,
+            client,
+            len,
+            &runtime.rx_bytes,
+            epoch_guard,
+        ),
+        RespBodyFraming::Chunked => relay_chunked_body_inner(
+            &mut upstream,
+            &mut upstream_buf,
+            client,
+            &runtime.rx_bytes,
+            epoch_guard,
+        ),
+        RespBodyFraming::CloseDelimited => relay_until_eof_inner(
+            &mut upstream,
+            &mut upstream_buf,
+            client,
+            &runtime.rx_bytes,
+            epoch_guard,
+        ),
     };
     let _ = client.flush();
     drop(upstream);
@@ -6532,13 +6675,27 @@ fn read_line_buffered<R: Read>(src: &mut R, buf: &mut Vec<u8>, max_len: usize) -
     }
 }
 
-fn relay_exact_bytes<R: Read, W: Write>(
+fn check_tunnel_epoch_guard(epoch_guard: Option<(&AtomicU64, u64)>) -> IoResult<()> {
+    if let Some((ep, expected)) = epoch_guard {
+        if ep.load(Ordering::Acquire) != expected {
+            return Err(Error::new(
+                ErrorKind::Interrupted,
+                "Aborted HTTP relay after VPN route change",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn relay_exact_bytes_inner<R: Read, W: Write>(
     src: &mut R,
     src_buf: &mut Vec<u8>,
     dst: &mut W,
     mut remaining: usize,
     counter: &AtomicU64,
+    epoch_guard: Option<(&AtomicU64, u64)>,
 ) -> IoResult<()> {
+    check_tunnel_epoch_guard(epoch_guard)?;
     if !src_buf.is_empty() && remaining > 0 {
         let take = remaining.min(src_buf.len());
         dst.write_all(&src_buf[..take])?;
@@ -6548,8 +6705,10 @@ fn relay_exact_bytes<R: Read, W: Write>(
     }
     let mut tmp = [0u8; 16384];
     while remaining > 0 {
+        check_tunnel_epoch_guard(epoch_guard)?;
         let to_read = remaining.min(tmp.len());
         let n = src.read(&mut tmp[..to_read])?;
+        check_tunnel_epoch_guard(epoch_guard)?;
         if n == 0 {
             return Err(Error::new(
                 ErrorKind::UnexpectedEof,
@@ -6563,14 +6722,27 @@ fn relay_exact_bytes<R: Read, W: Write>(
     Ok(())
 }
 
+#[cfg(test)]
 fn relay_chunked_body<R: Read, W: Write>(
     src: &mut R,
     src_buf: &mut Vec<u8>,
     dst: &mut W,
     counter: &AtomicU64,
 ) -> IoResult<()> {
+    relay_chunked_body_inner(src, src_buf, dst, counter, None)
+}
+
+fn relay_chunked_body_inner<R: Read, W: Write>(
+    src: &mut R,
+    src_buf: &mut Vec<u8>,
+    dst: &mut W,
+    counter: &AtomicU64,
+    epoch_guard: Option<(&AtomicU64, u64)>,
+) -> IoResult<()> {
     loop {
+        check_tunnel_epoch_guard(epoch_guard)?;
         let line = read_line_buffered(src, src_buf, 8192)?;
+        check_tunnel_epoch_guard(epoch_guard)?;
         let line_str = std::str::from_utf8(&line)
             .map_err(|_| Error::new(ErrorKind::InvalidData, "Invalid chunk header"))?;
         let chunk_line = line_str
@@ -6587,7 +6759,7 @@ fn relay_chunked_body<R: Read, W: Write>(
                 "Invalid control byte in chunk header",
             ));
         }
-        // RFC 9112 Â§7.1.1: BWS is permitted only before ';', not bare trailing whitespace before CRLF.
+        // RFC 9112 §7.1.1: BWS is permitted only before ';', not bare trailing whitespace before CRLF.
         let hex_part = match chunk_line.split_once(';') {
             Some((size, _)) => size.trim_end_matches([' ', '\t']),
             None => chunk_line,
@@ -6602,6 +6774,7 @@ fn relay_chunked_body<R: Read, W: Write>(
         if chunk_size == 0 {
             let mut trailer_bytes = 0usize;
             loop {
+                check_tunnel_epoch_guard(epoch_guard)?;
                 let trailer = read_line_buffered(src, src_buf, 8192)?;
                 trailer_bytes = trailer_bytes.saturating_add(trailer.len());
                 if trailer_bytes > 65_536 {
@@ -6627,8 +6800,9 @@ fn relay_chunked_body<R: Read, W: Write>(
                 counter.fetch_add(trailer.len() as u64, Ordering::Relaxed);
             }
         }
-        relay_exact_bytes(src, src_buf, dst, chunk_size, counter)?;
+        relay_exact_bytes_inner(src, src_buf, dst, chunk_size, counter, epoch_guard)?;
         while src_buf.len() < 2 {
+            check_tunnel_epoch_guard(epoch_guard)?;
             let mut tmp = [0u8; 64];
             let n = src.read(&mut tmp)?;
             if n == 0 {
@@ -6648,12 +6822,14 @@ fn relay_chunked_body<R: Read, W: Write>(
     }
 }
 
-fn relay_until_eof<R: Read, W: Write>(
+fn relay_until_eof_inner<R: Read, W: Write>(
     src: &mut R,
     src_buf: &mut Vec<u8>,
     dst: &mut W,
     counter: &AtomicU64,
+    epoch_guard: Option<(&AtomicU64, u64)>,
 ) -> IoResult<()> {
+    check_tunnel_epoch_guard(epoch_guard)?;
     if !src_buf.is_empty() {
         dst.write_all(src_buf)?;
         counter.fetch_add(src_buf.len() as u64, Ordering::Relaxed);
@@ -6661,7 +6837,9 @@ fn relay_until_eof<R: Read, W: Write>(
     }
     let mut tmp = [0u8; 16384];
     loop {
+        check_tunnel_epoch_guard(epoch_guard)?;
         let n = src.read(&mut tmp)?;
+        check_tunnel_epoch_guard(epoch_guard)?;
         if n == 0 {
             return Ok(());
         }
@@ -7171,11 +7349,14 @@ fn connect_via_vpn_with_epoch(
     } else {
         BTreeMap::new()
     };
+    let now = Instant::now();
     let primary_already_unreachable = is_pub_exit
         && cfg.auto_optimize_route
-        && metrics_snap
-            .get(&exit.id)
-            .is_some_and(|m| !m.reachable && m.loss_pct >= 100);
+        && metrics_snap.get(&exit.id).is_some_and(|m| {
+            runtime.map_or(!m.reachable && m.loss_pct >= 100, |rt| {
+                rt.is_pub_unreachable_in_cooldown(&exit.id, m, now)
+            })
+        });
     let primary_timeout = if is_pub_exit {
         Duration::from_secs(3)
     } else {
@@ -7197,7 +7378,14 @@ fn connect_via_vpn_with_epoch(
             runtime,
         );
         match primary_res {
-            Ok(stream) => return Ok(stream),
+            Ok(stream) => {
+                if is_pub_exit {
+                    if let Some(rt) = runtime {
+                        rt.mark_pub_reachable(&exit.id);
+                    }
+                }
+                return Ok(stream);
+            }
             Err(e) if is_destination_connect_error(&e) => return Err(e),
             Err(e) => e,
         }
@@ -7220,14 +7408,21 @@ fn connect_via_vpn_with_epoch(
             Duration::from_millis(2500),
             runtime,
         ) {
-            Ok(stream) => return Ok(stream),
+            Ok(stream) => {
+                if is_pub_exit {
+                    if let Some(rt) = runtime {
+                        rt.mark_pub_reachable(&exit.id);
+                    }
+                }
+                return Ok(stream);
+            }
             Err(retry_err) => first_err = retry_err,
         }
     }
 
     // Automatic same-region failover when a public proxy node drops offline:
     // only try reachable backups strictly within the same selected region (max 2),
-    // and mark failed backups unreachable immediately so concurrent sockets skip them.
+    // and mark failed backups unreachable with a bounded cooldown so recovery is possible under Kill Switch.
     if is_pub_exit {
         let exit_cc = server_country_code(cfg, exit);
         let mut backups: Vec<(&VpnServer, bool, u64)> = cfg
@@ -7237,9 +7432,11 @@ fn connect_via_vpn_with_epoch(
                 s.id != exit.id
                     && s.id.starts_with("pub-")
                     && server_country_code(cfg, s).eq_ignore_ascii_case(exit_cc)
-                    && !metrics_snap
-                        .get(&s.id)
-                        .is_some_and(|x| !x.reachable && x.loss_pct >= 100)
+                    && !metrics_snap.get(&s.id).is_some_and(|x| {
+                        runtime.map_or(!x.reachable && x.loss_pct >= 100, |rt| {
+                            rt.is_pub_unreachable_in_cooldown(&s.id, x, now)
+                        })
+                    })
             })
             .map(|s| {
                 let m = metrics_snap.get(&s.id);
@@ -7268,16 +7465,8 @@ fn connect_via_vpn_with_epoch(
             ) {
                 Ok(stream) => {
                     if let Some(rt) = runtime {
-                        if let Ok(mut mguard) = rt.server_metrics.write() {
-                            if let Some(m) = mguard.get_mut(&exit.id) {
-                                m.reachable = false;
-                                m.loss_pct = 100;
-                            }
-                            if let Some(bm) = mguard.get_mut(&backup.id) {
-                                bm.reachable = true;
-                                bm.loss_pct = 0;
-                            }
-                        }
+                        rt.mark_pub_unreachable(&exit.id);
+                        rt.mark_pub_reachable(&backup.id);
                         if let Ok(mut wcfg_arc) = rt.config.write() {
                             if wcfg_arc.active_server_id == exit.id {
                                 let wcfg = Arc::make_mut(&mut wcfg_arc);
@@ -7301,12 +7490,7 @@ fn connect_via_vpn_with_epoch(
                 }
                 Err(_) => {
                     if let Some(rt) = runtime {
-                        if let Ok(mut mguard) = rt.server_metrics.write() {
-                            if let Some(m) = mguard.get_mut(&backup.id) {
-                                m.reachable = false;
-                                m.loss_pct = 100;
-                            }
-                        }
+                        rt.mark_pub_unreachable(&backup.id);
                     }
                 }
             }
@@ -7317,12 +7501,7 @@ fn connect_via_vpn_with_epoch(
                 || !is_transient_proxy_error(&first_err)
                 || rt.consecutive_failures.load(Ordering::Acquire) >= 2;
             if should_demote {
-                if let Ok(mut mguard) = rt.server_metrics.write() {
-                    if let Some(m) = mguard.get_mut(&exit.id) {
-                        m.reachable = false;
-                        m.loss_pct = 100;
-                    }
-                }
+                rt.mark_pub_unreachable(&exit.id);
             }
         }
     }
@@ -13611,6 +13790,8 @@ with opener.open(req, timeout=15) as r:
                 );
             }
         }
+        rt.mark_pub_unreachable("pub-primary");
+        rt.mark_pub_unreachable("pub-unreach-backup");
         let doh = DohResolver::default();
         let mut stream = connect_via_vpn(&cfg, "127.0.0.1", echo_port, &doh, Some(&rt))
             .expect("should fail over to pub-good-backup");
@@ -14261,5 +14442,195 @@ with opener.open(req, timeout=15) as r:
             0,
             "bypassed .local hostname under Custom DoH must use system DNS instead of remote DoH"
         );
+    }
+
+    #[test]
+    fn test_metadata_hostnames_and_nat64_slash48_and_cgnat_doh_rejected() {
+        assert!(is_link_local_metadata_host("metadata.google.internal"));
+        assert!(is_link_local_metadata_host("METADATA.GOOGLE.INTERNAL."));
+        assert!(is_link_local_metadata_host("metadata"));
+        assert!(is_link_local_metadata_host("instance-data"));
+        assert!(!is_valid_doh_url("https://100.64.0.1/dns-query"));
+        assert!(!is_valid_doh_url("https://[64:ff9b:1::7f00:1]/dns-query"));
+        // NAT64 /48 local-use encoding for 10.0.1.5: segs[3]=0x0a00, segs[4]=0x0001, segs[5]=0x0500
+        let nat64_48: IpAddr = "64:ff9b:1:a00:1:500::".parse().unwrap();
+        assert!(crate::helpers::is_non_public_ip(nat64_48));
+        // NAT64 /48 local-use encoding for public 1.1.1.1: segs[3]=0x0101, segs[4]=0x0001, segs[5]=0x0100
+        let nat64_48_pub: IpAddr = "64:ff9b:1:101:1:100::".parse().unwrap();
+        assert!(!crate::helpers::is_non_public_ip(nat64_48_pub));
+    }
+
+    #[test]
+    fn test_pub_kill_switch_recovers_after_unreachable_cooldown_expires() {
+        let echo_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let echo_port = echo_listener.local_addr().unwrap().port();
+        let echo_thread = std::thread::spawn(move || {
+            if let Ok((mut s, _)) = echo_listener.accept() {
+                let mut b = [0u8; 2];
+                if s.read_exact(&mut b).is_ok() {
+                    let _ = s.write_all(&b);
+                }
+            }
+        });
+
+        let proxy_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let proxy_port = proxy_listener.local_addr().unwrap().port();
+        let proxy_thread = std::thread::spawn(move || {
+            let (mut c, _) = proxy_listener.accept().unwrap();
+            let mut req = [0u8; 512];
+            let _ = c.read(&mut req);
+            let _ = c.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n");
+            let mut dst = TcpStream::connect(("127.0.0.1", echo_port)).unwrap();
+            let mut b = [0u8; 2];
+            if c.read_exact(&mut b).is_ok() {
+                let _ = dst.write_all(&b);
+                let mut rep = [0u8; 2];
+                if dst.read_exact(&mut rep).is_ok() {
+                    let _ = c.write_all(&rep);
+                }
+            }
+        });
+
+        let cfg = VpnConfig {
+            enabled: true,
+            kill_switch: true,
+            auto_optimize_route: true,
+            active_server_id: "pub-recover".to_string(),
+            servers: vec![VpnServer {
+                id: "pub-recover".to_string(),
+                name: "Pub Recover".to_string(),
+                country: "SG".to_string(),
+                protocol: VpnProtocol::Http,
+                host: "127.0.0.1".to_string(),
+                port: proxy_port,
+                username: None,
+                password: None,
+                builtin: false,
+            }],
+            ..VpnConfig::default()
+        };
+        let rt = VpnRuntime::new(cfg.clone());
+        rt.mark_pub_unreachable("pub-recover");
+        let doh = DohResolver::default();
+
+        // While inside cooldown, primary is short-circuited without dialing proxy_listener.
+        let err = connect_via_vpn(&cfg, "127.0.0.1", echo_port, &doh, Some(&rt))
+            .err()
+            .expect("should short-circuit during unreachable cooldown");
+        assert!(err.contains("unreachable"), "unexpected err: {err}");
+
+        // Expire cooldown and verify recovery dial succeeds and clears loss_pct.
+        rt.pub_unreachable_until
+            .write()
+            .unwrap()
+            .insert("pub-recover".to_string(), Instant::now() - Duration::from_secs(1));
+        let mut s = connect_via_vpn(&cfg, "127.0.0.1", echo_port, &doh, Some(&rt))
+            .expect("must recover after cooldown expires");
+        s.write_all(b"hi").unwrap();
+        let mut out = [0u8; 2];
+        s.read_exact(&mut out).unwrap();
+        assert_eq!(&out, b"hi");
+        let m = rt.server_metrics.read().unwrap();
+        let rec = m.get("pub-recover").unwrap();
+        assert!(rec.reachable);
+        assert_eq!(rec.loss_pct, 0);
+        let _ = proxy_thread.join();
+        let _ = echo_thread.join();
+    }
+
+    #[test]
+    fn test_plain_http_exchange_aborts_when_tunnel_epoch_changes() {
+        let up_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let up_port = up_listener.local_addr().unwrap().port();
+        let up_received = Arc::new(AtomicUsize::new(0));
+        let up_received_srv = Arc::clone(&up_received);
+        let up_thread = std::thread::spawn(move || {
+            if let Ok((mut s, _)) = up_listener.accept() {
+                let _ = s.set_read_timeout(Some(Duration::from_millis(250)));
+                let mut b = [0u8; 64];
+                if let Ok(n) = s.read(&mut b) {
+                    up_received_srv.store(n, Ordering::SeqCst);
+                }
+            }
+        });
+
+        let c_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let c_port = c_listener.local_addr().unwrap().port();
+        let _client_peer = TcpStream::connect(("127.0.0.1", c_port)).unwrap();
+        let (mut server_client, _) = c_listener.accept().unwrap();
+        let upstream = TcpStream::connect(("127.0.0.1", up_port)).unwrap();
+
+        let rt = Arc::new(VpnRuntime::new(VpnConfig::default()));
+        let start_epoch = rt.tunnel_epoch.load(Ordering::Acquire);
+        rt.tunnel_epoch.fetch_add(1, Ordering::Release);
+
+        let mut cbuf = Vec::new();
+        let outcome = forward_http_exchange(
+            &mut server_client,
+            &mut cbuf,
+            Box::new(upstream),
+            "GET /secret HTTP/1.1\r\nHost: example.com\r\nCookie: sid=1\r\n\r\n",
+            HttpBodyFraming::None,
+            "GET",
+            true,
+            &rt,
+            start_epoch,
+        );
+        assert!(matches!(outcome, HttpExchangeOutcome::Close { got_resp_head: false, .. }));
+        let _ = up_thread.join();
+        assert_eq!(
+            up_received.load(Ordering::SeqCst),
+            0,
+            "plain HTTP request must not be sent after tunnel_epoch changed"
+        );
+    }
+
+    #[test]
+    fn test_update_config_bumps_tunnel_epoch_for_bypass_netshield_and_endpoint_edits() {
+        let mut cfg = VpnConfig {
+            enabled: true,
+            kill_switch: false,
+            active_server_id: "custom-1".to_string(),
+            bypass_domains: vec!["corp.example".to_string()],
+            netshield: NetShieldMode::Off,
+            servers: vec![VpnServer {
+                id: "custom-1".to_string(),
+                name: "Custom".to_string(),
+                country: "US".to_string(),
+                protocol: VpnProtocol::Socks5,
+                host: "127.0.0.1".to_string(),
+                port: 1080,
+                username: None,
+                password: None,
+                builtin: false,
+            }],
+            ..VpnConfig::default()
+        };
+        let proxy = VpnProxyServer::start_unauth_for_test(cfg.clone()).unwrap();
+        proxy.runtime.fallback_active.store(true, Ordering::Relaxed);
+
+        let ep0 = proxy.runtime.tunnel_epoch.load(Ordering::Acquire);
+        cfg.bypass_domains.clear();
+        proxy.update_config(cfg.clone());
+        let ep1 = proxy.runtime.tunnel_epoch.load(Ordering::Acquire);
+        assert!(ep1 > ep0, "shrinking bypass_domains must bump tunnel_epoch");
+
+        cfg.netshield = NetShieldMode::AdsTrackersMalware;
+        proxy.update_config(cfg.clone());
+        let ep2 = proxy.runtime.tunnel_epoch.load(Ordering::Acquire);
+        assert!(ep2 > ep1, "changing netshield must bump tunnel_epoch");
+
+        cfg.servers[0].port = 1081;
+        proxy.update_config(cfg.clone());
+        let ep3 = proxy.runtime.tunnel_epoch.load(Ordering::Acquire);
+        assert!(ep3 > ep2, "editing active server port in-place must bump tunnel_epoch");
+
+        cfg.kill_switch = true;
+        proxy.update_config(cfg);
+        assert!(
+            !proxy.runtime.fallback_active.load(Ordering::Relaxed),
+            "enabling kill_switch must clear stale fallback_active"
+        );
+        proxy.shutdown();
     }
 }

@@ -209,9 +209,9 @@ pub fn parse_public_region_proxies(
         let region_lbl = country_display_name(&cc);
         let name = if !city.is_empty() {
             if region_lbl.is_empty() {
-                format!("{cc} â€” {city}")
+                format!("{cc} — {city}")
             } else {
-                format!("{region_lbl} â€” {city}")
+                format!("{region_lbl} — {city}")
             }
         } else if !region_lbl.is_empty() {
             format!("{region_lbl} ({cc})")

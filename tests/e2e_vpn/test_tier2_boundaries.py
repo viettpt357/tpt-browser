@@ -121,6 +121,19 @@ class TestTier2F1ToolbarBoundaries(_BaseUiTier2):
         self.assertLessEqual(vpn_box["width"], 240.0)
         self.assertLessEqual(menu_box["right"], 800.0)
 
+    def test_f1_b6_vpn_addon_inactive_hides_toolbar_button(self) -> None:
+        self.ui.open_surface("chrome.html", width=1024, height=200)
+        self.ui.push_chrome_state(make_ui_state(
+            vpn_addon_installed=False,
+            vpn_addon_enabled=False,
+            vpn_addon_active=False,
+            vpn=make_vpn_snapshot(enabled=False),
+        ))
+        hidden = self.ui.eval_main(
+            "() => getComputedStyle(document.getElementById('btn-vpn')).display === 'none'"
+        )
+        self.assertTrue(hidden, "#btn-vpn must be hidden when vpn_addon_active is false")
+
 
 class TestTier2F2VpnMenuBoundaries(_BaseUiTier2):
     """F2 boundaries: empty server list, disconnected error, Escape key, focus retention, XSS escaping."""
@@ -305,6 +318,48 @@ class TestTier2F3SettingsBoundaries(_BaseUiTier2):
         builtin_srv = make_vpn_server("proton-local", "Proton Local", "CH", "CH", "Zurich", "socks5", "127.0.0.1", 1080, builtin=True)
         self.ui.push_settings_state(make_ui_state(vpn=make_vpn_snapshot(active_server_id="proton-local", servers=[builtin_srv]), settings_section="vpn", settings_section_seq=1))
         self.assertEqual(self.ui.page.locator("#vpn-servers-list button", has_text="Remove").count(), 0)
+
+    def test_f3_b6_vpn_addon_inactive_and_restart_required_states(self) -> None:
+        self.ui.open_surface("settings.html")
+        self.ui.push_settings_state(make_ui_state(
+            vpn_addon_installed=False,
+            vpn_addon_enabled=False,
+            vpn_addon_active=False,
+            vpn_addon_restart_required=False,
+            vpn_addon_status={"state": "idle"},
+            settings_section="vpn",
+            settings_section_seq=1,
+        ))
+        uninstalled = self.ui.eval_main(
+            """() => ({
+                badge: document.getElementById('vpn-addon-badge')?.textContent?.trim(),
+                installShown: getComputedStyle(document.getElementById('btn-vpn-addon-install')).display !== 'none',
+                controlsHidden: getComputedStyle(document.getElementById('vpn-controls-wrap')).display === 'none',
+            })"""
+        )
+        self.assertEqual(uninstalled["badge"], "Not installed")
+        self.assertTrue(uninstalled["installShown"])
+        self.assertTrue(uninstalled["controlsHidden"])
+
+        self.ui.push_settings_state(make_ui_state(
+            vpn_addon_installed=True,
+            vpn_addon_enabled=True,
+            vpn_addon_active=False,
+            vpn_addon_restart_required=True,
+            vpn_addon_status={"state": "installed"},
+            settings_section="vpn",
+            settings_section_seq=1,
+        ))
+        restart_state = self.ui.eval_main(
+            """() => ({
+                badge: document.getElementById('vpn-addon-badge')?.textContent?.trim(),
+                restartShown: getComputedStyle(document.getElementById('btn-vpn-addon-restart')).display !== 'none',
+                controlsHidden: getComputedStyle(document.getElementById('vpn-controls-wrap')).display === 'none',
+            })"""
+        )
+        self.assertEqual(restart_state["badge"], "Installed")
+        self.assertTrue(restart_state["restartShown"])
+        self.assertTrue(restart_state["controlsHidden"])
 
 
 class TestTier2F4ConnectivityBoundaries(unittest.TestCase):
@@ -522,7 +577,7 @@ class TestTier2F6KillSwitchBoundaries(unittest.TestCase):
                 "bypass_domains": [],
                 "servers": [make_vpn_server("s1", "FailClose", "CH", "CH", "Zurich", "socks5", socks.host, socks.port)],
             }
-            with BrowserSandbox(vpn_config=vpn_cfg) as sb:
+            with BrowserSandbox(vpn_config=vpn_cfg, state_overrides={"vpn_addon_enabled": True}) as sb:
                 sb.launch(f"http://127.0.0.2:{origin.port}/probe")
                 ok = sb.wait_for(lambda: any(r.path == "/probe" for r in origin.snapshot_requests()), timeout=10.0)
                 self.assertTrue(ok)
@@ -537,7 +592,7 @@ class TestTier2F6KillSwitchBoundaries(unittest.TestCase):
                 "bypass_domains": [],
                 "servers": [make_vpn_server("dead", "Dead", "CH", "CH", "Zurich", "socks5", "127.0.0.1", _get_unused_port())],
             }
-            with BrowserSandbox(vpn_config=vpn_cfg) as sb:
+            with BrowserSandbox(vpn_config=vpn_cfg, state_overrides={"vpn_addon_enabled": True}) as sb:
                 sb.launch(f"http://127.0.0.2:{origin.port}/probe")
                 ok = sb.wait_for(lambda: any(r.path == "/probe" for r in origin.snapshot_requests()), timeout=10.0)
                 self.assertTrue(ok)
@@ -630,7 +685,7 @@ class TestTier2F7SplitTunnelingBoundaries(unittest.TestCase):
                 "auto_optimize_route": False,
                 "servers": [make_vpn_server("dead", "Dead", "CH", "CH", "Zurich", "socks5", "127.0.0.1", _get_unused_port())],
             }
-            with BrowserSandbox(vpn_config=vpn_cfg) as sb:
+            with BrowserSandbox(vpn_config=vpn_cfg, state_overrides={"vpn_addon_enabled": True}) as sb:
                 sb.launch(f"http://127.0.0.2:{origin.port}/probe")
                 ok = sb.wait_for(lambda: any(r.path == "/probe" for r in origin.snapshot_requests()), timeout=10.0)
                 self.assertTrue(ok)
@@ -680,7 +735,7 @@ class TestTier2F8DnsWebRtcBoundaries(unittest.TestCase):
                 "bypass_domains": [],
                 "servers": [make_vpn_server("s1", "S1", "CH", "CH", "Zurich", "socks5", socks.host, socks.port)],
             }
-            with BrowserSandbox(vpn_config=vpn_cfg) as sb:
+            with BrowserSandbox(vpn_config=vpn_cfg, state_overrides={"vpn_addon_enabled": True}) as sb:
                 sb.launch(f"http://127.0.0.2:{origin.port}/probe")
                 ok = sb.wait_for(lambda: any(r.path == "/probe" for r in origin.snapshot_requests()), timeout=10.0)
                 self.assertTrue(ok)
@@ -688,7 +743,10 @@ class TestTier2F8DnsWebRtcBoundaries(unittest.TestCase):
 
     def test_f8_b4_webrtc_leak_guard_active_even_when_vpn_disabled(self) -> None:
         with MockOriginServer() as origin:
-            with BrowserSandbox(vpn_config={"enabled": False, "bypass_domains": [], "servers": []}) as sb:
+            with BrowserSandbox(
+                vpn_config={"enabled": False, "bypass_domains": [], "servers": []},
+                state_overrides={"vpn_addon_enabled": True},
+            ) as sb:
                 sb.launch(f"http://127.0.0.1:{origin.port}/webrtc-check")
                 ok = sb.wait_for(lambda: any(r.path == "/echo" and r.method == "POST" for r in origin.snapshot_requests()), timeout=12.0)
                 self.assertTrue(ok)

@@ -378,6 +378,8 @@ pub struct UiSyncPayload {
     pub idle_hibernate_minutes: u32,
     #[serde(default)]
     pub idle_hibernate_mode: crate::storage::IdleHibernateMode,
+    #[serde(default = "default_idle_custom_secs")]
+    pub idle_hibernate_custom_seconds: u32,
     #[serde(default = "default_true_bool")]
     pub strip_tracking_params: bool,
     #[serde(default)]
@@ -474,6 +476,10 @@ fn default_zoom_pct() -> u16 {
 
 fn default_idle_mins() -> u32 {
     15
+}
+
+fn default_idle_custom_secs() -> u32 {
+    300
 }
 
 pub fn generate_qr_svg_path(text: &str) -> Option<(i32, String)> {
@@ -936,6 +942,7 @@ fn build_sync_payload_inner(
         default_zoom_percent: state.default_zoom_percent.clamp(50, 200),
         idle_hibernate_minutes: state.idle_hibernate_minutes.min(1440),
         idle_hibernate_mode: state.idle_hibernate_mode,
+        idle_hibernate_custom_seconds: state.idle_hibernate_custom_seconds.clamp(10, 86400),
         strip_tracking_params: state.strip_tracking_params,
         filter_lists_loaded: false,
         filter_lists_updating: false,

@@ -215,7 +215,7 @@ pub fn is_non_public_ip(ip: std::net::IpAddr) -> bool {
                     let v4 = std::net::Ipv4Addr::new(
                         (segs[3] >> 8) as u8,
                         segs[3] as u8,
-                        (segs[4] >> 8) as u8,
+                        segs[4] as u8,
                         (segs[5] >> 8) as u8,
                     );
                     if is_non_public_ipv4(v4) {

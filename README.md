@@ -8,7 +8,7 @@ A lightweight, fast, privacy-focused desktop web browser for Windows written in 
 
 - **Zero-RAM Tab Hibernation & Tab Management:** Auto-hibernates idle background tabs, supports manual sleep (`Alt+S`), Tab Groups, Vertical Tabs, Split View (2 live panes side-by-side), Tab Search (`Ctrl+Shift+A`), and a live Task Manager (`Shift+Esc`).
 - **TPT Shield & Privacy Hardening:** Built-in ad/tracker/malware blocker (`adblock-rust` + cosmetic filtering), URL tracking-parameter stripping, HTTPS-Only Mode, Cross-Site Referrer Trimming + `Sec-GPC: 1`, Local Network Port-Scan Blocking, Strict Pop-up Blocker, and deterministic Canvas/Audio/WebGL anti-fingerprinting.
-- **Built-in Proxy / VPN & DoH:** Local SOCKS5/HTTP/HTTPS proxy router with Kill Switch, NetShield filtering, Encrypted DNS (DoH), Split Tunneling, and VPN-synced timezone override. (Only HTTPS proxies encrypt the hop to the proxy itself; SOCKS5 and HTTP proxy hops are unencrypted, though HTTPS websites remain end-to-end TLS-encrypted inside the tunnel.)
+- **Optional Built-in Proxy / VPN & DoH Add-on (`tpt-vpn.exe`):** Local SOCKS5/HTTP/HTTPS proxy sidecar with Kill Switch, NetShield filtering, Encrypted DNS (DoH), Split Tunneling, and VPN-synced timezone override. When not installed/enabled, the browser connects directly with native HTTP/3 and WebRTC. (Only HTTPS proxies encrypt the hop to the proxy itself; SOCKS5 and HTTP proxy hops are unencrypted, though HTTPS websites remain end-to-end TLS-encrypted inside the tunnel.)
 - **Built-in Password Manager & Autofill:** Local credential vault encrypted with Windows DPAPI (`CryptProtectData`), plus CSV import/export.
 - **Everyday Browser Tools:** Bookmark Manager (`Ctrl+Shift+O` / `velo://bookmarks`), History & Site Data (`Ctrl+H`), Download Manager (`Ctrl+J`), Per-Tab Volume Boost (`0%–200%`), Reader Mode (`Alt+R`), Per-Site Force Dark Mode, Per-Site Zoom Memory, and Chrome Extension support.
 - **InPrivate Incognito Windows (`Ctrl+Shift+N` / `--incognito`):** Ephemeral WebView2 InPrivate profile that does not write to your normal profile's history, bookmarks, or cookies. Temporary WebView2 profile files are still created under `%TEMP%` while the window is open and deleted when it closes (with stale directories cleaned up on next launch).
@@ -32,11 +32,11 @@ A lightweight, fast, privacy-focused desktop web browser for Windows written in 
 - **Windows 10:** Requires the [Microsoft Edge WebView2 Evergreen Runtime](https://developer.microsoft.com/en-us/microsoft-edge/webview2/) if not already present.
 
 ### Running & Windows SmartScreen
-`tpt-browser.exe` is a standalone portable binary (`WebView2Loader.dll` is embedded—no extra DLLs required). Because release binaries are currently **unsigned**, Windows Defender SmartScreen may show *"Windows protected your PC"* on first launch (click **More info → Run anyway**).
+`tpt-browser.exe` is a standalone portable binary (`WebView2Loader.dll` is embedded—no extra DLLs required). The optional VPN engine ships as a separate sidecar binary (`tpt-vpn.exe`) installed under `%LOCALAPPDATA%\TptBrowser\addons\` or placed beside `tpt-browser.exe`. Because release binaries are currently **unsigned**, Windows Defender SmartScreen may show *"Windows protected your PC"* on first launch (click **More info → Run anyway**).
 
-You can verify the binary's integrity against the published `tpt-browser.exe.sha256` checksum in PowerShell:
+You can verify both binaries' integrity against the published `tpt-browser.exe.sha256` and `tpt-vpn.exe.sha256` checksums in PowerShell:
 ```powershell
-Get-FileHash .\tpt-browser.exe -Algorithm SHA256
+Get-FileHash .\tpt-browser.exe, .\tpt-vpn.exe -Algorithm SHA256
 ```
 
 ---
@@ -71,12 +71,12 @@ All shortcuts can be customized in **Settings → Keyboard Shortcuts**.
 ```powershell
 # Pin the Windows GNU target explicitly so rust-toolchain.toml does not select MSVC.
 $env:RUSTUP_TOOLCHAIN = "1.100.0-x86_64-pc-windows-gnu"
-cargo test --locked --quiet
-cargo clippy --locked --all-targets -- -D warnings
-cargo build --locked --release
+cargo test --workspace --locked --quiet
+cargo clippy --workspace --locked --all-targets -- -D warnings
+cargo build --workspace --locked --release
 ```
 
-The standalone executable is written to `target/release/tpt-browser.exe`.
+The standalone executables are written to `target/release/tpt-browser.exe` and `target/release/tpt-vpn.exe`.
 
 ---
 

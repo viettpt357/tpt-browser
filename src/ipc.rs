@@ -467,6 +467,8 @@ pub enum IpcCommand {
         minutes: u32,
         #[serde(default)]
         mode: Option<crate::storage::IdleHibernateMode>,
+        #[serde(default)]
+        custom_seconds: Option<u32>,
     },
     SetStripTrackingParams {
         enabled: bool,

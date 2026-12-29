@@ -858,6 +858,10 @@ fn build_swap_script_with_delay(pid: u32, relaunch: bool, retry_ms: u32) -> Stri
          $backup = $env:TPT_UPDATE_BACKUP\n\
          $self = $env:TPT_UPDATE_SELF\n\
          try {{ Wait-Process -Id {pid} -Timeout 30 -ErrorAction SilentlyContinue }} catch {{}}\n\
+         if (Get-Process -Id {pid} -ErrorAction SilentlyContinue) {{\n\
+           Remove-Item -LiteralPath $self -Force -ErrorAction SilentlyContinue\n\
+           exit 1\n\
+         }}\n\
          $swapped = $false\n\
          for ($i = 0; $i -lt 20; $i++) {{\n\
            try {{\n\
@@ -877,6 +881,8 @@ fn build_swap_script_with_delay(pid: u32, relaunch: bool, retry_ms: u32) -> Stri
          }}\n\
          Remove-Item -LiteralPath $self -Force -ErrorAction SilentlyContinue\n\
          if ($swapped) {{\n\
+           Remove-Item -LiteralPath ($staged + '.sha256') -Force -ErrorAction SilentlyContinue\n\
+           Remove-Item -LiteralPath ($staged + '.sig') -Force -ErrorAction SilentlyContinue\n\
          {relaunch_block}}}\n",
     )
 }
@@ -1018,20 +1024,140 @@ pub fn is_vpn_addon_installed() -> bool {
     resolve_vpn_addon_exe_path().is_some()
 }
 
+fn sidecar_path_with_suffix(base: &Path, suffix: &str) -> PathBuf {
+    let mut os = base.as_os_str().to_os_string();
+    os.push(suffix);
+    PathBuf::from(os)
+}
+
+fn read_bounded_file(path: &Path, max_bytes: usize, label: &str) -> Result<Vec<u8>, String> {
+    let f = std::fs::File::open(path).map_err(|_| format!("Missing {label}"))?;
+    let mut buf = Vec::new();
+    f.take((max_bytes as u64).saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("Failed to read {label}: {e}"))?;
+    if buf.len() > max_bytes {
+        return Err(format!("{label} exceeds maximum allowed size"));
+    }
+    Ok(buf)
+}
+
+fn open_verified_exe_readonly(exe_path: &Path) -> Result<std::fs::File, String> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ: u32 = 0x0000_0001;
+        // Deny write/delete sharing while we hold this handle across hash + Command::spawn (prevents TOCTOU swap).
+        opts.share_mode(FILE_SHARE_READ);
+    }
+    let file = opts
+        .open(exe_path)
+        .map_err(|e| format!("Failed to open VPN binary: {e}"))?;
+    let meta = file
+        .metadata()
+        .map_err(|e| format!("Failed to stat VPN binary: {e}"))?;
+    if !meta.is_file() || meta.len() > MAX_UPDATE_BYTES {
+        return Err("VPN binary has invalid type or exceeds maximum allowed size".to_string());
+    }
+    Ok(file)
+}
+
+/// Verifies `tpt-vpn.exe` integrity (and ECDSA P-256 signature when configured) and returns an
+/// open `FILE_SHARE_READ`-locked `File` guard that callers must hold across `Command::spawn()`.
+pub fn verify_vpn_addon_binary_with_key(
+    exe_path: &Path,
+    pubkey_hex: &str,
+) -> Result<std::fs::File, String> {
+    if !exe_path.is_file() {
+        return Err(format!("VPN add-on binary not found: {}", exe_path.display()));
+    }
+    let mut file = open_verified_exe_readonly(exe_path)?;
+    let sha_path = sidecar_path_with_suffix(exe_path, ".sha256");
+    let sig_path = sidecar_path_with_suffix(exe_path, ".sig");
+    if pubkey_hex.trim().is_empty() {
+        // shortcut: unsigned local/CI builds leave RELEASE_SIGNING_PUBLIC_KEY_HEX empty;
+        // once the release ECDSA P-256 public key is embedded, launch-time verification always fails closed.
+        if sha_path.is_file() {
+            let sha_bytes = read_bounded_file(&sha_path, MAX_SHA256_BYTES, "VPN checksum (.sha256)")?;
+            let sha_text = std::str::from_utf8(&sha_bytes)
+                .map_err(|_| "Invalid UTF-8 in VPN checksum (.sha256)".to_string())?;
+            let expected_hex = parse_sha256_file(sha_text)
+                .ok_or_else(|| "Invalid VPN SHA-256 sidecar file".to_string())?;
+            let actual_hex =
+                sha256_reader(&mut file).map_err(|e| format!("Failed to hash VPN binary: {e}"))?;
+            if actual_hex != expected_hex {
+                return Err("Installed VPN binary failed SHA-256 verification".to_string());
+            }
+        }
+        return Ok(file);
+    }
+    let sha_bytes = read_bounded_file(
+        &sha_path,
+        MAX_SHA256_BYTES,
+        "VPN add-on checksum (.sha256); refusing to launch",
+    )?;
+    let sha_text = std::str::from_utf8(&sha_bytes)
+        .map_err(|_| "Invalid VPN add-on checksum (.sha256)".to_string())?;
+    let expected_hex = parse_sha256_file(sha_text)
+        .ok_or_else(|| "Invalid VPN add-on checksum (.sha256)".to_string())?;
+    let sig_bytes = read_bounded_file(
+        &sig_path,
+        MAX_SIG_BYTES,
+        "VPN add-on signature (.sig); refusing to launch",
+    )?;
+    let actual_hex =
+        sha256_reader(&mut file).map_err(|e| format!("Failed to hash VPN binary: {e}"))?;
+    if actual_hex != expected_hex {
+        return Err("VPN add-on binary failed SHA-256 verification".to_string());
+    }
+    verify_update_signature_with_key(pubkey_hex, &actual_hex, &sig_bytes)?;
+    Ok(file)
+}
+
+pub fn verify_vpn_addon_binary(exe_path: &Path) -> Result<std::fs::File, String> {
+    verify_vpn_addon_binary_with_key(exe_path, RELEASE_SIGNING_PUBLIC_KEY_HEX)
+}
+
 pub fn uninstall_vpn_addon() -> Result<(), String> {
+    let dir = vpn_addons_dir();
     let installed = installed_vpn_addon_path();
-    if installed.is_file() {
+    let removed_installed = if installed.is_file() {
         std::fs::remove_file(&installed)
             .map_err(|e| format!("Failed to remove VPN add-on: {e}"))?;
+        true
+    } else {
+        false
+    };
+    let _ = std::fs::remove_file(sidecar_path_with_suffix(&installed, ".sha256"));
+    let _ = std::fs::remove_file(sidecar_path_with_suffix(&installed, ".sig"));
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        let prefix = format!("{VPN_ADDON_EXE_NAME}.");
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let s = name.to_string_lossy();
+            if s.starts_with(&prefix) && s.ends_with(".part") {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
     }
-    let part = vpn_addons_dir().join(format!("{VPN_ADDON_EXE_NAME}.part"));
-    let _ = std::fs::remove_file(part);
+    if !removed_installed && resolve_vpn_addon_exe_path().is_some() {
+        return Err(
+            "VPN add-on (tpt-vpn.exe) is located beside tpt-browser.exe; delete it manually next to the browser binary to uninstall."
+                .to_string(),
+        );
+    }
     Ok(())
 }
 
 pub fn download_and_install_vpn_addon(
     on_progress: impl Fn(VpnAddonInstallStatus),
 ) -> Result<PathBuf, String> {
+    parse_ecdsa_p256_pubkey_hex(RELEASE_SIGNING_PUBLIC_KEY_HEX).ok_or_else(|| {
+        "VPN add-on signing public key is not configured in this build; refusing unsigned download."
+            .to_string()
+    })?;
     on_progress(VpnAddonInstallStatus::Checking);
     let body = fetch_bounded_bytes(GITHUB_RELEASES_LATEST_URL, 2 * 1024 * 1024, true)?;
     let release: GithubRelease =
@@ -1053,37 +1179,43 @@ pub fn download_and_install_vpn_addon(
                 release.tag_name
             )
         })?;
+    let sig_asset = release
+        .assets
+        .iter()
+        .find(|a| a.name.eq_ignore_ascii_case(VPN_ADDON_SIG_NAME))
+        .ok_or_else(|| {
+            format!(
+                "Release {} does not include {VPN_ADDON_SIG_NAME}",
+                release.tag_name
+            )
+        })?;
     if !is_trusted_release_url(&exe_asset.browser_download_url)
         || !is_trusted_release_url(&sha_asset.browser_download_url)
+        || !is_trusted_release_url(&sig_asset.browser_download_url)
     {
         return Err("Untrusted release download URL".to_string());
     }
 
-    let require_sig = !RELEASE_SIGNING_PUBLIC_KEY_HEX.trim().is_empty();
-    let sig_asset = if require_sig {
-        let asset = release
-            .assets
-            .iter()
-            .find(|a| a.name.eq_ignore_ascii_case(VPN_ADDON_SIG_NAME))
-            .ok_or_else(|| {
-                format!(
-                    "Release {} does not include {VPN_ADDON_SIG_NAME}",
-                    release.tag_name
-                )
-            })?;
-        if !is_trusted_release_url(&asset.browser_download_url) {
-            return Err("Untrusted release signature URL".to_string());
-        }
-        Some(asset)
-    } else {
-        None
-    };
-
     on_progress(VpnAddonInstallStatus::Downloading);
     let dir = vpn_addons_dir();
     std::fs::create_dir_all(&dir).map_err(|e| format!("Failed to create addons dir: {e}"))?;
-    let part_path = dir.join(format!("{VPN_ADDON_EXE_NAME}.part"));
+    static VPN_PART_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = VPN_PART_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let part_path = dir.join(format!(
+        "{VPN_ADDON_EXE_NAME}.{}.{seq}.part",
+        std::process::id()
+    ));
     let dest_path = installed_vpn_addon_path();
+    let dest_sha_path = sidecar_path_with_suffix(&dest_path, ".sha256");
+    let dest_sig_path = sidecar_path_with_suffix(&dest_path, ".sig");
+
+    struct PartCleanupGuard(PathBuf);
+    impl Drop for PartCleanupGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+    let _part_cleanup = PartCleanupGuard(part_path.clone());
 
     let sha_bytes = fetch_bounded_bytes(&sha_asset.browser_download_url, MAX_SHA256_BYTES, false)?;
     let sha_text = std::str::from_utf8(&sha_bytes)
@@ -1091,11 +1223,7 @@ pub fn download_and_install_vpn_addon(
     let expected_hex =
         parse_sha256_file(sha_text).ok_or_else(|| "Invalid VPN SHA-256 file".to_string())?;
 
-    let sig_bytes = if let Some(sa) = sig_asset {
-        Some(fetch_bounded_bytes(&sa.browser_download_url, MAX_SIG_BYTES, false)?)
-    } else {
-        None
-    };
+    let sig_bytes = fetch_bounded_bytes(&sig_asset.browser_download_url, MAX_SIG_BYTES, false)?;
 
     fetch_url_to_file(&exe_asset.browser_download_url, &part_path, MAX_UPDATE_BYTES)?;
     let file = std::fs::File::open(&part_path)
@@ -1103,22 +1231,22 @@ pub fn download_and_install_vpn_addon(
     let actual_hex = sha256_reader(file)
         .map_err(|e| format!("Failed to hash downloaded VPN binary: {e}"))?;
     if actual_hex != expected_hex {
-        let _ = std::fs::remove_file(&part_path);
         return Err("Downloaded VPN binary failed SHA-256 verification".to_string());
     }
-    if let Some(sig) = sig_bytes {
-        if let Err(err) =
-            verify_update_signature_with_key(RELEASE_SIGNING_PUBLIC_KEY_HEX, &actual_hex, &sig)
-        {
-            let _ = std::fs::remove_file(&part_path);
-            return Err(err);
-        }
-    }
+    verify_update_signature_with_key(RELEASE_SIGNING_PUBLIC_KEY_HEX, &actual_hex, &sig_bytes)?;
     if dest_path.exists() {
         let _ = std::fs::remove_file(&dest_path);
     }
     std::fs::rename(&part_path, &dest_path)
         .map_err(|e| format!("Failed to install VPN binary: {e}"))?;
+    if let Err(e) = std::fs::write(&dest_sha_path, format!("{actual_hex}  {VPN_ADDON_EXE_NAME}\n"))
+        .and_then(|()| std::fs::write(&dest_sig_path, &sig_bytes))
+    {
+        let _ = std::fs::remove_file(&dest_path);
+        let _ = std::fs::remove_file(&dest_sha_path);
+        let _ = std::fs::remove_file(&dest_sig_path);
+        return Err(format!("Failed to persist VPN signature metadata: {e}"));
+    }
     on_progress(VpnAddonInstallStatus::Installed);
     Ok(dest_path)
 }
@@ -1185,6 +1313,9 @@ mod tests {
         assert!(script.starts_with('\u{FEFF}'));
         assert!(script.contains("$target = $env:TPT_UPDATE_TARGET"));
         assert!(script.contains("$staged = $env:TPT_UPDATE_STAGED"));
+        assert!(script.contains("Get-Process -Id 4242"));
+        assert!(script.contains("($staged + '.sha256')"));
+        assert!(script.contains("($staged + '.sig')"));
         assert!(script.contains("Start-Process -FilePath $target"));
         let no_relaunch = build_swap_script(4242, false);
         assert!(!no_relaunch.contains("Start-Process"));
@@ -1233,17 +1364,23 @@ mod tests {
             assert!(status.success(), "swap script exited with {status}");
         };
 
-        // 1) Successful swap replaces target, moves old binary to backup, deletes self
+        // 1) Successful swap replaces target, moves old binary to backup, deletes staged sidecars & self
         let target = dir.join("app.exe");
         let staged = dir.join("app.staged.exe");
+        let staged_sha = dir.join("app.staged.exe.sha256");
+        let staged_sig = dir.join("app.staged.exe.sig");
         let backup = dir.join("app.exe.old");
         let script_ok = dir.join("apply_ok.ps1");
         std::fs::write(&target, b"OLD_BIN").unwrap();
         std::fs::write(&staged, b"NEW_BIN").unwrap();
+        std::fs::write(&staged_sha, b"deadbeef").unwrap();
+        std::fs::write(&staged_sig, b"sig").unwrap();
         run_script(&target, &staged, &backup, &script_ok);
         assert_eq!(std::fs::read(&target).unwrap(), b"NEW_BIN");
         assert_eq!(std::fs::read(&backup).unwrap(), b"OLD_BIN");
         assert!(!staged.exists());
+        assert!(!staged_sha.exists());
+        assert!(!staged_sig.exists());
         assert!(!script_ok.exists());
 
         // 2) Missing staged file rolls back so original target stays intact
@@ -1457,5 +1594,49 @@ mod tests {
         assert!(before.iter().any(|a| a == "-D"));
         assert!(before.iter().any(|a| a == "0-0"));
         assert!(before.iter().any(|a| a == "Accept: application/vnd.github+json"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn test_vpn_addon_download_fails_closed_and_launch_verify_checks_sig() {
+        if RELEASE_SIGNING_PUBLIC_KEY_HEX.trim().is_empty() {
+            let err = download_and_install_vpn_addon(|_| {})
+                .expect_err("download_and_install_vpn_addon must fail closed without a signing key");
+            assert!(err.contains("signing public key"), "unexpected err: {err}");
+        }
+
+        let dir = std::env::temp_dir().join(format!("tpt_vpn_verify_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("tpt-vpn.exe");
+        let sha_path = sidecar_path_with_suffix(&exe, ".sha256");
+        let sig_path = sidecar_path_with_suffix(&exe, ".sig");
+
+        let payload = b"vpn-sidecar-binary-bytes";
+        let hex = sha256_hex(payload);
+        let mut digest = [0u8; 32];
+        digest.copy_from_slice(&decode_hex_bytes(&hex).unwrap());
+        let (pub_hex, der_sig, _) = ephemeral_test_p256_sign(&digest);
+
+        std::fs::write(&exe, payload).unwrap();
+        // Missing sidecars fail closed when a public key is configured
+        assert!(verify_vpn_addon_binary_with_key(&exe, &pub_hex).is_err());
+
+        std::fs::write(&sha_path, format!("{hex}  tpt-vpn.exe\n")).unwrap();
+        assert!(verify_vpn_addon_binary_with_key(&exe, &pub_hex).is_err());
+
+        std::fs::write(&sig_path, &der_sig).unwrap();
+        assert!(verify_vpn_addon_binary_with_key(&exe, &pub_hex).is_ok());
+
+        // Tampering with binary fails verification
+        std::fs::write(&exe, b"tampered-vpn-sidecar").unwrap();
+        assert!(verify_vpn_addon_binary_with_key(&exe, &pub_hex).is_err());
+
+        // Wrong key fails verification
+        std::fs::write(&exe, payload).unwrap();
+        let (other_pub, _, _) = ephemeral_test_p256_sign(&digest);
+        assert!(verify_vpn_addon_binary_with_key(&exe, &other_pub).is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

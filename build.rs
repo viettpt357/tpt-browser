@@ -47,6 +47,11 @@ fn find_webview2_loader_dlls(build_dir: &Path, arch: &str) -> Vec<PathBuf> {
             }
         }
     }
+    found.sort_by(|a, b| {
+        let ma = fs::metadata(a).and_then(|m| m.modified()).ok();
+        let mb = fs::metadata(b).and_then(|m| m.modified()).ok();
+        mb.cmp(&ma).then_with(|| a.cmp(b))
+    });
     found
 }
 
@@ -566,10 +571,9 @@ fn main() {
     };
 
     let arch = webview2_arch_dir();
-    let dll_source = find_webview2_loader_dlls(&build_dir, arch)
-        .into_iter()
-        .next()
-        .or_else(|| find_webview2_loader_in_cargo_registry(arch));
+    // Prefer exact Cargo.lock version from Cargo registry before falling back to target/build/ scan.
+    let dll_source = find_webview2_loader_in_cargo_registry(arch)
+        .or_else(|| find_webview2_loader_dlls(&build_dir, arch).into_iter().next());
 
     if let Some(dll_src) = dll_source.as_deref() {
         println!("cargo:rerun-if-changed={}", dll_src.display());

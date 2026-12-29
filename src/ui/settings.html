@@ -959,6 +959,94 @@
   .setting-row:hover {
     background: rgba(148, 163, 184, 0.04);
   }
+  .radio-group {
+    padding: 4px 18px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .radio-option {
+    display: flex;
+    align-items: flex-start;
+    gap: 14px;
+    cursor: pointer;
+    user-select: none;
+  }
+  .radio-option.disabled {
+    opacity: 0.45;
+    pointer-events: none;
+  }
+  .radio-option input[type="radio"] {
+    appearance: none;
+    -webkit-appearance: none;
+    width: 18px;
+    height: 18px;
+    margin: 2px 0 0;
+    border-radius: 50%;
+    border: 2px solid var(--muted);
+    background: transparent;
+    flex-shrink: 0;
+    position: relative;
+    cursor: pointer;
+    transition: border-color 120ms ease;
+  }
+  .radio-option input[type="radio"]:hover {
+    border-color: var(--text);
+  }
+  .radio-option input[type="radio"]:checked {
+    border-color: var(--accent);
+  }
+  .radio-option input[type="radio"]:checked::after {
+    content: "";
+    position: absolute;
+    inset: 3px;
+    border-radius: 50%;
+    background: var(--accent);
+  }
+  .radio-option input[type="radio"]:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+  .radio-body {
+    flex: 1;
+    min-width: 0;
+  }
+  .radio-title {
+    font-size: 13.5px;
+    font-weight: 500;
+    color: var(--text);
+    line-height: 1.35;
+  }
+  .radio-desc {
+    font-size: 12.5px;
+    color: var(--muted);
+    line-height: 1.45;
+    margin-top: 2px;
+  }
+  .custom-time-row {
+    display: none;
+    align-items: center;
+    gap: 8px;
+    margin-top: 8px;
+    flex-wrap: wrap;
+  }
+  .custom-time-row.open {
+    display: flex;
+  }
+  .custom-time-input {
+    width: 82px;
+    height: 30px;
+    padding: 0 10px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--card-alt);
+    color: var(--text);
+    font-size: 13px;
+    outline: none;
+  }
+  .custom-time-input:focus {
+    border-color: var(--accent);
+  }
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after {
       animation-duration: 0.01ms !important;
@@ -984,6 +1072,15 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a9 9 0 1 0 0 18 2 2 0 0 0 2-2v-.5a1.5 1.5 0 0 1 1.5-1.5H18a3 3 0 0 0 3-3 9 9 0 0 0-9-9Z"/><circle cx="7.5" cy="11.5" r="1"/><circle cx="10.5" cy="7.5" r="1"/><circle cx="15.5" cy="8.5" r="1"/></svg>
           <span>Appearance</span>
         </a>
+        <a class="nav-item" href="#performance-section">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 14 4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/></svg>
+          <span>Performance</span>
+        </a>
+        <a class="nav-item" href="#search-section">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span>Search engine</span>
+        </a>
+        <div class="nav-divider" aria-hidden="true"></div>
         <a class="nav-item" href="#shields-section">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 5 6v6c0 4.5 3 8.2 7 9 4-.8 7-4.5 7-9V6l-7-3Z"/></svg>
           <span>Shields</span>
@@ -996,18 +1093,14 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>
           <span>Built-in VPN</span>
         </a>
-        <a class="nav-item" href="#search-section">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-          <span>Search engine</span>
-        </a>
-        <a class="nav-item" href="#extensions-section">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 5a2 2 0 1 1 4 0v2h2a1 1 0 0 1 1 1v4h-2a2 2 0 1 0 0 4h2v3a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1v-3h2a2 2 0 1 0 0-4H5V8a1 1 0 0 1 1-1h8V5Z"/></svg>
-          <span>Extensions</span>
-        </a>
-        <div class="nav-divider" aria-hidden="true"></div>
         <a class="nav-item" href="#passwords-section">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7.5" cy="15.5" r="4.5"/><path d="m11 12 8-8"/><path d="m16 7 3 3"/></svg>
           <span>Autofill and passwords</span>
+        </a>
+        <div class="nav-divider" aria-hidden="true"></div>
+        <a class="nav-item" href="#extensions-section">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 5a2 2 0 1 1 4 0v2h2a1 1 0 0 1 1 1v4h-2a2 2 0 1 0 0 4h2v3a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1v-3h2a2 2 0 1 0 0-4H5V8a1 1 0 0 1 1-1h8V5Z"/></svg>
+          <span>Extensions</span>
         </a>
         <a class="nav-item" href="#languages-section">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 8 6 6"/><path d="m4 14 6-6 2-3"/><path d="M2 5h12"/><path d="M7 2h1"/><path d="m22 22-5-10-5 10"/><path d="M14 18h6"/></svg>
@@ -1309,6 +1402,85 @@
             </div>
           </section>
 
+          <section class="section-group" id="performance-section">
+            <h2 class="section-label">Memory</h2>
+            <div class="card">
+              <div class="setting-row" style="border-bottom:none;">
+                <div class="setting-info">
+                  <div class="setting-name">Memory Saver</div>
+                  <div class="setting-desc">TPT frees up memory from inactive tabs. This gives active tabs and other apps more computer resources and keeps TPT fast. Your inactive tabs automatically become active again when you go back to them.</div>
+                </div>
+                <div class="setting-actions">
+                  <button class="btn btn-subtle" id="btn-sleep-background" type="button">Hibernate now</button>
+                  <label class="switch">
+                    <input type="checkbox" role="switch" id="memory-saver-toggle" aria-label="Memory Saver" />
+                    <span class="switch-track"></span>
+                  </label>
+                </div>
+              </div>
+              <div class="radio-group" id="memory-saver-modes" role="radiogroup" aria-label="Memory Saver level">
+                <label class="radio-option">
+                  <input type="radio" name="memory-saver-mode" value="moderate" />
+                  <div class="radio-body">
+                    <div class="radio-title">Moderate</div>
+                    <div class="radio-desc">Get moderate memory savings. Your tabs become inactive after a longer period of time.</div>
+                  </div>
+                </label>
+                <label class="radio-option">
+                  <input type="radio" name="memory-saver-mode" value="balanced" />
+                  <div class="radio-body">
+                    <div class="radio-title">Balanced (recommended)</div>
+                    <div class="radio-desc">Get balanced memory savings. Your tabs become inactive after an optimal period of time.</div>
+                  </div>
+                </label>
+                <label class="radio-option">
+                  <input type="radio" name="memory-saver-mode" value="maximum" />
+                  <div class="radio-body">
+                    <div class="radio-title">Maximum</div>
+                    <div class="radio-desc">Get maximum memory savings. Your tabs become inactive after a shorter period of time.</div>
+                  </div>
+                </label>
+                <label class="radio-option">
+                  <input type="radio" name="memory-saver-mode" value="custom" />
+                  <div class="radio-body">
+                    <div class="radio-title">Custom</div>
+                    <div class="radio-desc">Set your own inactivity time before tabs are put to sleep.</div>
+                    <div class="custom-time-row" id="memory-saver-custom-row">
+                      <input class="custom-time-input" id="memory-saver-custom-val" type="number" min="1" max="1440" value="5" aria-label="Custom closing time" />
+                      <select class="policy-select compact" id="memory-saver-custom-unit" aria-label="Custom closing time unit">
+                        <option value="seconds">Seconds</option>
+                        <option value="minutes">Minutes</option>
+                      </select>
+                    </div>
+                  </div>
+                </label>
+              </div>
+            </div>
+          </section>
+
+          <section class="section-group" id="search-section">
+            <h2 class="section-label">Search engine</h2>
+            <div class="card">
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-name">Default search engine</div>
+                  <div class="setting-desc">Used by the address bar, omnibox suggestions, and New Tab search box.</div>
+                </div>
+                <div class="setting-actions">
+                  <span id="search-engine-icon-preview" style="display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;" aria-hidden="true"></span>
+                  <select class="policy-select" id="search-engine-select" aria-label="Default search engine">
+                    <option value="google">Google</option>
+                    <option value="duck_duck_go">DuckDuckGo</option>
+                    <option value="brave">Brave Search</option>
+                    <option value="startpage">Startpage</option>
+                    <option value="kagi">Kagi</option>
+                    <option value="bing">Bing</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+          </section>
+
           <section class="section-group" id="shields-section">
             <h2 class="section-label">Shields</h2>
             <div class="card">
@@ -1510,6 +1682,7 @@
                 </div>
                 <div class="setting-actions" style="flex-wrap:wrap;gap:6px;justify-content:flex-end;">
                   <button class="btn" id="btn-vpn-addon-install" type="button">Download &amp; Install VPN</button>
+                  <button class="btn btn-subtle" id="btn-vpn-addon-disable-vpn" type="button" style="display:none;">Turn off VPN / Kill Switch</button>
                   <button class="btn" id="btn-vpn-addon-restart" type="button" style="display:none;">Restart to apply</button>
                   <button class="btn btn-subtle" id="btn-vpn-addon-uninstall" type="button" style="display:none;">Uninstall</button>
                   <label class="switch" id="vpn-addon-enable-wrap" style="display:none;">
@@ -1691,48 +1864,6 @@
             </div>
           </section>
 
-          <section class="section-group" id="search-section">
-            <h2 class="section-label">Search engine</h2>
-            <div class="card">
-              <div class="setting-row">
-                <div class="setting-info">
-                  <div class="setting-name">Default search engine</div>
-                  <div class="setting-desc">Used by the address bar, omnibox suggestions, and New Tab search box.</div>
-                </div>
-                <div class="setting-actions">
-                  <span id="search-engine-icon-preview" style="display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;" aria-hidden="true"></span>
-                  <select class="policy-select" id="search-engine-select" aria-label="Default search engine">
-                    <option value="google">Google</option>
-                    <option value="duck_duck_go">DuckDuckGo</option>
-                    <option value="brave">Brave Search</option>
-                    <option value="startpage">Startpage</option>
-                    <option value="kagi">Kagi</option>
-                    <option value="bing">Bing</option>
-                  </select>
-                </div>
-              </div>
-            </div>
-          </section>
-
-          <section class="section-group" id="extensions-section">
-            <h2 class="section-label">Extensions</h2>
-            <div class="card">
-              <div class="setting-row">
-                <div class="setting-info">
-                  <div class="setting-name">Install extension</div>
-                  <div class="setting-desc">Load an unpacked extension directory with manifest.json or a .crx / .zip package.</div>
-                </div>
-                <div class="setting-actions">
-                  <button class="btn" id="btn-ext-unpacked" type="button">Load Unpacked</button>
-                  <button class="btn" id="btn-ext-packed" type="button">Install .crx / .zip</button>
-                  <button class="btn btn-subtle" id="btn-ext-refresh" type="button">Refresh</button>
-                </div>
-              </div>
-              <div class="ext-status" id="extensions-status"></div>
-              <div class="ext-list" id="extensions-list"></div>
-            </div>
-          </section>
-
           <section class="section-group" id="passwords-section">
             <h2 class="section-label">Autofill and passwords</h2>
             <div class="card">
@@ -1761,6 +1892,25 @@
               </div>
               <div class="ext-status" id="pw-transfer-status"></div>
               <div id="pw-list"></div>
+            </div>
+          </section>
+
+          <section class="section-group" id="extensions-section">
+            <h2 class="section-label">Extensions</h2>
+            <div class="card">
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-name">Install extension</div>
+                  <div class="setting-desc">Load an unpacked extension directory with manifest.json or a .crx / .zip package.</div>
+                </div>
+                <div class="setting-actions">
+                  <button class="btn" id="btn-ext-unpacked" type="button">Load Unpacked</button>
+                  <button class="btn" id="btn-ext-packed" type="button">Install .crx / .zip</button>
+                  <button class="btn btn-subtle" id="btn-ext-refresh" type="button">Refresh</button>
+                </div>
+              </div>
+              <div class="ext-status" id="extensions-status"></div>
+              <div class="ext-list" id="extensions-list"></div>
             </div>
           </section>
 
@@ -1816,28 +1966,7 @@
           </section>
 
           <section class="section-group" id="system-section">
-            <h2 class="section-label">System</h2>
-            <div class="card">
-              <div class="setting-row">
-                <div class="setting-info">
-                  <div class="setting-name">Auto-hibernate idle tabs</div>
-                  <div class="setting-desc">Put inactive background tabs to sleep after a period of inactivity to save RAM.</div>
-                </div>
-                <div class="setting-actions">
-                  <select class="policy-select" id="idle-hibernate-select" aria-label="Auto-hibernate idle tabs timeout">
-                    <option value="auto">Auto (Free RAM &amp; OS)</option>
-                    <option value="0">Never</option>
-                    <option value="30s">After 30 seconds</option>
-                    <option value="5">After 5 minutes</option>
-                    <option value="15">After 15 minutes</option>
-                    <option value="30">After 30 minutes</option>
-                    <option value="60">After 60 minutes</option>
-                  </select>
-                  <button class="btn btn-subtle" id="btn-sleep-background" type="button">Hibernate now</button>
-                </div>
-              </div>
-            </div>
-            <h2 class="section-label" style="margin-top:22px;">Keyboard Shortcuts</h2>
+            <h2 class="section-label">Keyboard Shortcuts</h2>
             <div class="card">
               <div class="setting-row">
                 <div class="setting-info">
@@ -2042,16 +2171,42 @@
     const pct = Number(e.target.value);
     if (Number.isFinite(pct)) postIpc({ kind: 'set_default_zoom_percent', percent: pct });
   });
-  document.getElementById('idle-hibernate-select').addEventListener('change', (e) => {
-    const val = String(e.target.value || '');
-    if (val === 'auto') {
-      postIpc({ kind: 'set_idle_hibernate_minutes', minutes: 0, mode: 'auto' });
-    } else if (val === '30s') {
-      postIpc({ kind: 'set_idle_hibernate_minutes', minutes: 0, mode: 'seconds30' });
+  let lastActiveMemoryMode = 'balanced';
+  function readCustomMemorySeconds() {
+    const valEl = document.getElementById('memory-saver-custom-val');
+    const unitEl = document.getElementById('memory-saver-custom-unit');
+    const raw = Math.max(1, Math.round(Number(valEl ? valEl.value : 5) || 1));
+    const unit = unitEl ? unitEl.value : 'minutes';
+    const secs = unit === 'seconds' ? raw : raw * 60;
+    return Math.min(86400, Math.max(10, secs));
+  }
+  function sendMemorySaverMode(mode) {
+    if (mode !== 'off') lastActiveMemoryMode = mode;
+    if (mode === 'custom') {
+      const secs = readCustomMemorySeconds();
+      postIpc({ kind: 'set_idle_hibernate_minutes', minutes: Math.max(1, Math.round(secs / 60)), mode: 'custom', custom_seconds: secs });
     } else {
-      const mins = Number(val);
-      if (Number.isFinite(mins)) postIpc({ kind: 'set_idle_hibernate_minutes', minutes: mins, mode: 'minutes' });
+      postIpc({ kind: 'set_idle_hibernate_minutes', minutes: 0, mode });
     }
+  }
+  document.getElementById('memory-saver-toggle').addEventListener('change', (e) => {
+    const on = Boolean(e.target.checked);
+    sendMemorySaverMode(on ? (lastActiveMemoryMode || 'balanced') : 'off');
+  });
+  document.querySelectorAll('input[name="memory-saver-mode"]').forEach((radio) => {
+    radio.addEventListener('change', (e) => {
+      if (e.target.checked) sendMemorySaverMode(String(e.target.value || 'balanced'));
+    });
+  });
+  document.getElementById('memory-saver-custom-val').addEventListener('change', () => {
+    const customRadio = document.querySelector('input[name="memory-saver-mode"][value="custom"]');
+    if (customRadio) customRadio.checked = true;
+    sendMemorySaverMode('custom');
+  });
+  document.getElementById('memory-saver-custom-unit').addEventListener('change', () => {
+    const customRadio = document.querySelector('input[name="memory-saver-mode"][value="custom"]');
+    if (customRadio) customRadio.checked = true;
+    sendMemorySaverMode('custom');
   });
   document.getElementById('btn-sleep-background').addEventListener('click', () => {
     postIpc({ kind: 'sleep_background' });
@@ -2342,6 +2497,9 @@
   });
   document.getElementById('btn-vpn-addon-restart').addEventListener('click', () => {
     postIpc({ kind: 'restart_browser' });
+  });
+  document.getElementById('btn-vpn-addon-disable-vpn').addEventListener('click', () => {
+    postIpc({ kind: 'toggle_vpn', enabled: false });
   });
   document.getElementById('vpn-addon-enabled-toggle').addEventListener('change', (e) => {
     postIpc({ kind: 'set_vpn_addon_enabled', enabled: Boolean(e.target.checked) });
@@ -2875,17 +3033,48 @@
       zoomSel.disabled = isIncog;
     }
 
-    const hibSel = document.getElementById('idle-hibernate-select');
-    if (hibSel) {
-      if (state.idle_hibernate_mode === 'auto') {
-        hibSel.value = 'auto';
-      } else if (state.idle_hibernate_mode === 'seconds30') {
-        hibSel.value = '30s';
-      } else if (typeof state.idle_hibernate_minutes === 'number') {
-        hibSel.value = String(state.idle_hibernate_minutes);
-      }
-      hibSel.disabled = isIncog;
+    const rawMemMode = state.idle_hibernate_mode || 'balanced';
+    const memEnabled = rawMemMode !== 'off';
+    if (memEnabled) lastActiveMemoryMode = rawMemMode;
+    const memToggle = document.getElementById('memory-saver-toggle');
+    if (memToggle) {
+      memToggle.checked = memEnabled;
+      memToggle.disabled = isIncog;
     }
+    const memModesEl = document.getElementById('memory-saver-modes');
+    if (memModesEl) {
+      memModesEl.style.display = memEnabled ? '' : 'none';
+    }
+    document.querySelectorAll('input[name="memory-saver-mode"]').forEach((r) => {
+      r.checked = memEnabled && r.value === rawMemMode;
+      r.disabled = isIncog || !memEnabled;
+      const opt = r.closest('.radio-option');
+      if (opt) opt.classList.toggle('disabled', isIncog || !memEnabled);
+    });
+    const customRow = document.getElementById('memory-saver-custom-row');
+    const customVal = document.getElementById('memory-saver-custom-val');
+    const customUnit = document.getElementById('memory-saver-custom-unit');
+    if (customRow) {
+      customRow.classList.toggle('open', memEnabled && rawMemMode === 'custom');
+    }
+    const customSecs = typeof state.idle_hibernate_custom_seconds === 'number'
+      ? Math.max(10, Math.min(86400, state.idle_hibernate_custom_seconds))
+      : 300;
+    if (customVal && customUnit && document.activeElement !== customVal && document.activeElement !== customUnit) {
+      if (customSecs % 60 === 0 && customSecs >= 60) {
+        customUnit.value = 'minutes';
+        customVal.min = '1';
+        customVal.max = '1440';
+        customVal.value = String(customSecs / 60);
+      } else {
+        customUnit.value = 'seconds';
+        customVal.min = '10';
+        customVal.max = '86400';
+        customVal.value = String(customSecs);
+      }
+    }
+    if (customVal) customVal.disabled = isIncog || !memEnabled;
+    if (customUnit) customUnit.disabled = isIncog || !memEnabled;
 
     const stripToggle = document.getElementById('strip-tracking-params-toggle');
     if (stripToggle) {
@@ -3332,7 +3521,9 @@
         passwords: 'passwords-section',
         languages: 'languages-section',
         downloads: 'downloads-section',
-        tabs: 'system-section',
+        performance: 'performance-section',
+        memory: 'performance-section',
+        tabs: 'performance-section',
         shortcuts: 'system-section',
         system: 'system-section',
         reset: 'reset-section',
@@ -3456,12 +3647,14 @@
 
     const addonInstalled = Boolean(state.vpn_addon_installed);
     const addonEnabled = Boolean(state.vpn_addon_enabled);
-    const addonActive = state.vpn_addon_active !== false;
+    const addonActive = Boolean(state.vpn_addon_active);
+    const vpn = state.vpn || {};
     const addonRestart = Boolean(state.vpn_addon_restart_required);
     const addonStatus = state.vpn_addon_status || { state: 'idle' };
     const addonBadge = document.getElementById('vpn-addon-badge');
     const addonDesc = document.getElementById('vpn-addon-desc');
     const addonInstallBtn = document.getElementById('btn-vpn-addon-install');
+    const addonDisableVpnBtn = document.getElementById('btn-vpn-addon-disable-vpn');
     const addonUninstallBtn = document.getElementById('btn-vpn-addon-uninstall');
     const addonRestartBtn = document.getElementById('btn-vpn-addon-restart');
     const addonEnableWrap = document.getElementById('vpn-addon-enable-wrap');
@@ -3470,8 +3663,8 @@
 
     const addonBusy = addonStatus.state === 'checking' || addonStatus.state === 'downloading';
     if (addonBadge) {
-      addonBadge.classList.toggle('connected', addonInstalled && addonActive);
-      addonBadge.classList.toggle('error', addonStatus.state === 'error');
+      addonBadge.classList.toggle('ok', addonInstalled && addonActive);
+      addonBadge.classList.toggle('error', addonStatus.state === 'error' || (!addonActive && Boolean(vpn.last_error)));
       if (addonStatus.state === 'checking') {
         addonBadge.textContent = 'Checking...';
       } else if (addonStatus.state === 'downloading') {
@@ -3487,6 +3680,8 @@
     if (addonDesc) {
       if (addonStatus.state === 'error' && addonStatus.message) {
         addonDesc.textContent = addonStatus.message;
+      } else if (!addonActive && vpn.enabled && vpn.last_error) {
+        addonDesc.textContent = vpn.last_error;
       } else if (addonRestart) {
         addonDesc.textContent = 'Restart the browser to apply your Built-in VPN add-on change.';
       } else {
@@ -3496,6 +3691,10 @@
     if (addonInstallBtn) {
       addonInstallBtn.style.display = addonInstalled ? 'none' : '';
       addonInstallBtn.disabled = isIncog || addonBusy;
+    }
+    if (addonDisableVpnBtn) {
+      addonDisableVpnBtn.style.display = (!addonActive && Boolean(vpn.enabled)) ? '' : 'none';
+      addonDisableVpnBtn.disabled = isIncog || addonBusy;
     }
     if (addonUninstallBtn) {
       addonUninstallBtn.style.display = addonInstalled ? '' : 'none';
@@ -3515,7 +3714,6 @@
       vpnControlsWrap.style.display = addonActive ? '' : 'none';
     }
 
-    const vpn = state.vpn || {};
     const vpnToggle = document.getElementById('vpn-enabled-toggle');
     const ksToggle = document.getElementById('vpn-kill-switch-toggle');
     const nsSel = document.getElementById('vpn-netshield-select');

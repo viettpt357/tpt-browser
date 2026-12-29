@@ -791,13 +791,22 @@ fn default_idle_hibernate_minutes() -> u32 {
     15
 }
 
+fn default_idle_hibernate_custom_seconds() -> u32 {
+    300
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum IdleHibernateMode {
+    Off,
+    Moderate,
     #[default]
-    Minutes,
-    Seconds30,
-    Auto,
+    #[serde(alias = "auto")]
+    Balanced,
+    #[serde(alias = "seconds30")]
+    Maximum,
+    #[serde(alias = "minutes")]
+    Custom,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -1103,6 +1112,8 @@ pub struct BrowserState {
     pub idle_hibernate_minutes: u32,
     #[serde(default)]
     pub idle_hibernate_mode: IdleHibernateMode,
+    #[serde(default = "default_idle_hibernate_custom_seconds")]
+    pub idle_hibernate_custom_seconds: u32,
     #[serde(default = "default_true")]
     pub strip_tracking_params: bool,
     #[serde(default)]
@@ -1195,7 +1206,8 @@ impl Default for BrowserState {
             tab_hover_preview_enabled: true,
             default_zoom_percent: 100,
             idle_hibernate_minutes: 15,
-            idle_hibernate_mode: IdleHibernateMode::Minutes,
+            idle_hibernate_mode: IdleHibernateMode::Balanced,
+            idle_hibernate_custom_seconds: 300,
             strip_tracking_params: true,
             fingerprint_protection: FingerprintProtection::Scramble,
             theme: BrowserTheme::Default,
@@ -1314,6 +1326,7 @@ impl BrowserState {
         self.default_zoom_percent = defaults.default_zoom_percent;
         self.idle_hibernate_minutes = defaults.idle_hibernate_minutes;
         self.idle_hibernate_mode = defaults.idle_hibernate_mode;
+        self.idle_hibernate_custom_seconds = defaults.idle_hibernate_custom_seconds;
         self.vertical_tabs = defaults.vertical_tabs;
         self.vertical_tabs_collapsed = defaults.vertical_tabs_collapsed;
         self.split_ratio = defaults.split_ratio;
@@ -1326,6 +1339,7 @@ impl BrowserState {
         self.smartscreen_protection = defaults.smartscreen_protection;
         self.vpn_sync_timezone = defaults.vpn_sync_timezone;
         self.vpn_addon_enabled = defaults.vpn_addon_enabled;
+        self.vpn.enabled = false;
         self.send_dnt = defaults.send_dnt;
         self.yt_nonstop_enabled = defaults.yt_nonstop_enabled;
         self.clear_cookies_on_exit = defaults.clear_cookies_on_exit;
@@ -2140,6 +2154,7 @@ impl BrowserState {
             .and_then(sanitize_hex_color);
         loaded.default_zoom_percent = loaded.default_zoom_percent.clamp(50, 200);
         loaded.idle_hibernate_minutes = loaded.idle_hibernate_minutes.min(1440);
+        loaded.idle_hibernate_custom_seconds = loaded.idle_hibernate_custom_seconds.clamp(10, 86400);
         loaded.split_ratio = if loaded.split_ratio.is_finite() {
             loaded.split_ratio.clamp(0.2, 0.8)
         } else {

@@ -47,10 +47,24 @@ class TestTier4Scenarios(unittest.TestCase):
                 "servers": [],
             }
             with BrowserSandbox(vpn_config=vpn_cfg, state_overrides={"block_local_network": False}) as sb:
+                self.assertIsNotNone(sb.vpn_addon_path, "Scenario 1 requires tpt-vpn.exe staged in addons/")
                 sb.launch(f"http://127.0.0.2:{origin.port}/probe?scenario=1")
                 ok = sb.wait_for(lambda: any(r.path == "/probe" for r in origin.snapshot_requests()), timeout=12.0)
                 self.assertTrue(ok, "Scenario 1 failed: browser blackholed traffic with no external daemon")
                 self.assertIsNone(sb.proc.poll(), "Browser exited unexpectedly during first-run Direct DoH browsing")
+                # Confirm tpt-vpn.exe sidecar actually spawned and is running alongside tpt-browser.exe
+                import subprocess as _sp
+                tl = _sp.run(
+                    ["tasklist", "/FI", "IMAGENAME eq tpt-vpn.exe", "/NH"],
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                )
+                self.assertIn(
+                    "tpt-vpn.exe",
+                    tl.stdout.lower(),
+                    f"Scenario 1 bypassed tpt-vpn.exe sidecar completely (tasklist: {tl.stdout!r})",
+                )
                 # Confirm local proxy actually handled the request (Host header present and request came from loopback)
                 probe_reqs = [r for r in origin.snapshot_requests() if r.path == "/probe"]
                 self.assertTrue(

@@ -1332,6 +1332,11 @@ def make_ui_state(**overrides: Any) -> dict[str, Any]:
         "settings_section_seq": 0,
         "extensions": [],
         "shortcuts": [],
+        "vpn_addon_installed": True,
+        "vpn_addon_enabled": True,
+        "vpn_addon_active": True,
+        "vpn_addon_restart_required": False,
+        "vpn_addon_status": {"state": "idle"},
         "vpn": vpn,
     }
     state.update(overrides)
@@ -1544,6 +1549,31 @@ def resolve_tpt_binary(explicit_path: str | None = None) -> Path:
     raise FileNotFoundError(f"Could not find tpt-browser.exe in: {[str(c) for c in candidates]}")
 
 
+def resolve_tpt_vpn_binary(browser_binary: Path) -> Path | None:
+    candidates = [
+        browser_binary.parent / "tpt-vpn.exe",
+        REPO_ROOT / "target" / "release" / "tpt-vpn.exe",
+        REPO_ROOT / "tpt-vpn.exe",
+    ]
+    for cand in candidates:
+        if cand.is_file():
+            resolved = cand.resolve()
+            vpn_src = REPO_ROOT / "crates" / "tpt-vpn" / "src"
+            if vpn_src.is_dir():
+                bin_mtime = resolved.stat().st_mtime
+                newest_src = max(
+                    (f.stat().st_mtime for f in vpn_src.rglob("*.rs")),
+                    default=0.0,
+                )
+                if newest_src > bin_mtime:
+                    print(
+                        f"WARNING: {resolved} is older than crates/tpt-vpn/src/*.rs; rebuild with --workspace --release.",
+                        file=sys.stderr,
+                    )
+            return resolved
+    return None
+
+
 def _get_temp_root() -> str | None:
     custom = os.environ.get("TPT_E2E_TMPDIR")
     if custom:
@@ -1562,6 +1592,7 @@ class BrowserSandbox:
         binary_path: str | None = None,
         seed_state: bool = True,
         state_overrides: dict[str, Any] | None = None,
+        install_vpn_addon: bool = True,
     ) -> None:
         self.binary = resolve_tpt_binary(binary_path)
         self.root_dir = Path(tempfile.mkdtemp(prefix="tpt_e2e_", dir=_get_temp_root()))
@@ -1571,14 +1602,33 @@ class BrowserSandbox:
         self.app_dir.mkdir(parents=True, exist_ok=True)
         self.tmp_dir.mkdir(parents=True, exist_ok=True)
         self.state_path = self.app_dir / "state.json"
+        self.vpn_addon_path: Path | None = None
         self.proc: subprocess.Popen[bytes] | None = None
 
-        # Copy WebView2Loader.dll beside binary into app_dir if needed
-        dll_src = self.binary.parent / "WebView2Loader.dll"
-        if not dll_src.is_file():
-            dll_src = REPO_ROOT / "WebView2Loader.dll"
-        if dll_src.is_file():
-            shutil.copy2(dll_src, self.app_dir / "WebView2Loader.dll")
+        # Stage tpt-vpn.exe into the real user install path (%LOCALAPPDATA%\TptBrowser\addons\tpt-vpn.exe)
+        vpn_needs_sidecar = bool(
+            (vpn_config and vpn_config.get("enabled"))
+            or (state_overrides and state_overrides.get("vpn_addon_enabled"))
+        )
+        if install_vpn_addon:
+            vpn_src = resolve_tpt_vpn_binary(self.binary)
+            if vpn_src is not None:
+                addons_dir = self.app_dir / "addons"
+                addons_dir.mkdir(parents=True, exist_ok=True)
+                staged_vpn = addons_dir / "tpt-vpn.exe"
+                shutil.copy2(vpn_src, staged_vpn)
+                for suffix in (".sha256", ".sig"):
+                    sidecar = vpn_src.with_name(f"tpt-vpn.exe{suffix}")
+                    if not sidecar.is_file():
+                        sidecar = self.binary.parent / f"tpt-vpn.exe{suffix}"
+                    if sidecar.is_file():
+                        shutil.copy2(sidecar, addons_dir / f"tpt-vpn.exe{suffix}")
+                self.vpn_addon_path = staged_vpn
+            elif vpn_needs_sidecar:
+                raise FileNotFoundError(
+                    f"tpt-vpn.exe not found next to {self.binary} or in target/release/; "
+                    "build with `cargo build --workspace --locked --release`."
+                )
 
         if raw_state_text is not None:
             self.state_path.write_text(raw_state_text, encoding="utf-8")

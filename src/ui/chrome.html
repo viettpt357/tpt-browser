@@ -2992,7 +2992,9 @@
     if (!dragState || !dragState.external) return;
     finishTabDrag(Boolean(cancelOnly));
   };
-  window.addEventListener('blur', () => finishTabDrag(true));
+  window.addEventListener('blur', () => {
+    if (dragState && !dragState.external) finishTabDrag(true);
+  });
 
   window.__veloUpdateChrome = function(state) {
     if (!state) return;

@@ -124,13 +124,15 @@ use win32::{
     set_window_bounds_px, set_window_enabled,
     install_window_subclass, is_cursor_in_screen_rect, is_default_browser, is_escape_key_down,
     is_hwnd_tree_focused, is_left_mouse_button_down, is_non_default_desktop, is_process_alive,
-    is_valid_visible_window, is_valid_window, is_window_still_focused_or_active, mark_host_window,
+    is_valid_visible_window, is_valid_window, is_window_occluded, is_window_still_focused_or_active,
+    mark_host_window,
     monitor_work_area_for_owner, monitor_work_area_for_point, open_path_in_explorer,
     pick_extension_file_dialog, pick_folder_dialog, pick_open_file_dialog, pick_save_file_dialog,
     position_docked_devtools_hwnd,
     prompt_set_default_browser, query_system_memory_power_state, register_default_browser_capabilities,
     reveal_file_in_explorer, send_window_to_bottom, set_attached_tab_drag_timer, set_clipboard_text,
-    set_hwnd_visible, set_process_app_user_model_id, set_session_end_callback, shell_open_path,
+    set_current_process_efficiency_mode, set_hwnd_visible, set_process_app_user_model_id,
+    set_session_end_callback, shell_open_path,
     show_window_no_activate, topmost_window_index, user_downloads_dir, window_client_origin_px,
     FullscreenExitOverlay, SingleInstanceGuard, SystemMemoryPowerState,
 };
@@ -415,6 +417,7 @@ pub enum UserEvent {
     WindowMoving(WindowId),
     WindowMoveFinished(WindowId),
     AttachedTabDragTick(WindowId),
+    OcclusionTick,
     CloseWindowDeferred(WindowId),
     SessionEnding,
 }
@@ -438,11 +441,13 @@ const IDLE_POPUP_RECLAIM_SECS: u64 = 45;
 fn resolve_idle_hibernate_threshold(
     mode: IdleHibernateMode,
     minutes: u32,
+    custom_seconds: u32,
     sys: Option<SystemMemoryPowerState>,
 ) -> Option<Duration> {
     match mode {
-        IdleHibernateMode::Seconds30 => Some(Duration::from_secs(30)),
-        IdleHibernateMode::Auto => {
+        IdleHibernateMode::Off => None,
+        IdleHibernateMode::Moderate => Some(Duration::from_secs(30 * 60)),
+        IdleHibernateMode::Balanced => {
             let Some(s) = sys else {
                 return Some(Duration::from_secs(5 * 60));
             };
@@ -456,9 +461,14 @@ fn resolve_idle_hibernate_threshold(
                 Some(Duration::from_secs(15 * 60))
             }
         }
-        IdleHibernateMode::Minutes => {
-            let clamped = minutes.min(1440);
-            (clamped > 0).then(|| Duration::from_secs(u64::from(clamped) * 60))
+        IdleHibernateMode::Maximum => Some(Duration::from_secs(30)),
+        IdleHibernateMode::Custom => {
+            if custom_seconds > 0 {
+                Some(Duration::from_secs(u64::from(custom_seconds.clamp(10, 86400))))
+            } else {
+                let clamped = minutes.min(1440);
+                (clamped > 0).then(|| Duration::from_secs(u64::from(clamped) * 60))
+            }
         }
     }
 }
@@ -975,6 +985,8 @@ struct BrowserController {
     pending_tab_settle: Arc<Mutex<Option<(u64, Instant)>>>,
     tab_settle_thread_active: Arc<AtomicBool>,
     chrome_visible: Cell<Option<bool>>,
+    chrome_low_mem: Cell<bool>,
+    window_occluded: Cell<bool>,
     chrome_bounds_px: Cell<Option<(i32, i32, i32, i32)>>,
     last_focus_was_chrome: Arc<AtomicBool>,
     last_webview_recovery: Option<Instant>,
@@ -1558,6 +1570,8 @@ impl BrowserController {
             pending_tab_settle: Arc::new(Mutex::new(None)),
             tab_settle_thread_active: Arc::new(AtomicBool::new(false)),
             chrome_visible: Cell::new(None),
+            chrome_low_mem: Cell::new(false),
+            window_occluded: Cell::new(false),
             chrome_bounds_px: Cell::new(None),
             last_focus_was_chrome,
             last_webview_recovery: None,
@@ -1617,7 +1631,11 @@ impl BrowserController {
             } else {
                 self.state.read().map(|s| s.vpn.clone()).unwrap_or_default()
             };
-            tpt_browser::ui::vpn_snapshot_from_config(&cfg, self.vpn_bind_error.clone())
+            let mut snap = tpt_browser::ui::vpn_snapshot_from_config(&cfg, self.vpn_bind_error.clone());
+            if cfg.enabled && !cfg.kill_switch {
+                snap.fallback_active = true;
+            }
+            snap
         };
         add_shield_counts_to_snapshot(&mut snap, self.shield.netshield_counts());
         snap
@@ -1886,14 +1904,6 @@ impl BrowserController {
         extract_host(url).is_some_and(|host| {
             host == "youtube.com" || host.ends_with(".youtube.com") || host == "youtu.be"
         })
-    }
-
-    fn is_youtube_tab_keepalive(&self, tab_id: u64) -> bool {
-        self.is_yt_nonstop_enabled()
-            && self
-                .tabs
-                .get_tab(tab_id)
-                .is_some_and(|t| Self::is_youtube_url(&t.url))
     }
 
     fn refresh_default_browser_status(&mut self) {
@@ -2499,17 +2509,46 @@ impl BrowserController {
             || is_webview_playing_audio(&tw.webview)
     }
 
-    fn update_visibility_and_bounds(&self) {
-        if self.window.is_minimized() {
-            if let Some(dt_hwnd) = self.docked_devtools_hwnd.get() {
-                if !self.devtools_hidden_by_host.get() {
-                    set_hwnd_visible(dt_hwnd, false);
-                    self.devtools_hidden_by_host.set(true);
+    fn visible_tab_hosts(&self) -> HashSet<String> {
+        let mut hosts = HashSet::new();
+        if self.window.is_minimized() || self.window_occluded.get() {
+            return hosts;
+        }
+        let active_id = self.tabs.active_tab_id();
+        if let Some(h) = self
+            .tabs
+            .get_tab(active_id)
+            .and_then(|t| extract_host(&t.url))
+        {
+            hosts.insert(h.to_ascii_lowercase());
+        }
+        if let Some((l, r)) = self.split_tabs.get() {
+            for id in [l, r] {
+                if let Some(h) = self.tabs.get_tab(id).and_then(|t| extract_host(&t.url)) {
+                    hosts.insert(h.to_ascii_lowercase());
                 }
             }
-            if self.chrome_visible.get() != Some(false) {
-                self.chrome_visible.set(Some(false));
-                let _ = self.chrome_webview.set_visible(false);
+        }
+        hosts
+    }
+
+    fn update_visibility_and_bounds(&self) {
+        let is_min = self.window.is_minimized();
+        let is_occ = !is_min && self.window_occluded.get();
+        if is_min || is_occ {
+            if is_min {
+                if let Some(dt_hwnd) = self.docked_devtools_hwnd.get() {
+                    if !self.devtools_hidden_by_host.get() {
+                        set_hwnd_visible(dt_hwnd, false);
+                        self.devtools_hidden_by_host.set(true);
+                    }
+                }
+                if self.chrome_visible.get() != Some(false) {
+                    self.chrome_visible.set(Some(false));
+                    let _ = self.chrome_webview.set_visible(false);
+                }
+            }
+            if !self.chrome_low_mem.replace(true) {
                 set_webview_memory_level(&self.chrome_webview, true);
             }
             for (&tab_id, tw) in &self.content_webviews {
@@ -2528,13 +2567,15 @@ impl BrowserController {
         let want_chrome_visible = !self.is_fullscreen;
         if self.chrome_visible.get() != Some(want_chrome_visible) {
             self.chrome_visible.set(Some(want_chrome_visible));
-            if want_chrome_visible {
+            if want_chrome_visible && self.chrome_low_mem.replace(false) {
                 set_webview_memory_level(&self.chrome_webview, false);
             }
             let _ = self.chrome_webview.set_visible(want_chrome_visible);
-            if !want_chrome_visible {
+            if !want_chrome_visible && !self.chrome_low_mem.replace(true) {
                 set_webview_memory_level(&self.chrome_webview, true);
             }
+        } else if want_chrome_visible && self.chrome_low_mem.replace(false) {
+            set_webview_memory_level(&self.chrome_webview, false);
         }
         let (vert_tabs, vert_collapsed) = self
             .state
@@ -2663,12 +2704,18 @@ impl BrowserController {
                     }
                 }
             }
+            let vis_hosts = self.visible_tab_hosts();
             for (&tab_id, tw) in &self.content_webviews {
                 if tab_id != left_id && tab_id != right_id && tw.visible.get() != Some(false) {
                     tw.visible.set(Some(false));
                     tw.hidden_since.set(Some(Instant::now()));
                     let _ = tw.webview.set_visible(false);
-                    if !self.is_tab_playing_audio(tab_id, tw) {
+                    let shares_visible_host = self
+                        .tabs
+                        .get_tab(tab_id)
+                        .and_then(|t| extract_host(&t.url))
+                        .is_some_and(|h| vis_hosts.contains(&h.to_ascii_lowercase()));
+                    if !self.is_tab_playing_audio(tab_id, tw) && !shares_visible_host {
                         set_webview_memory_level(&tw.webview, true);
                     }
                 }
@@ -2696,12 +2743,18 @@ impl BrowserController {
                 focus_webview_if_needed(&active_tw.webview);
             }
         }
+        let vis_hosts = self.visible_tab_hosts();
         for (&tab_id, tw) in &self.content_webviews {
             if tab_id != active_id && tw.visible.get() != Some(false) {
                 tw.visible.set(Some(false));
                 tw.hidden_since.set(Some(Instant::now()));
                 let _ = tw.webview.set_visible(false);
-                if !self.is_tab_playing_audio(tab_id, tw) {
+                let shares_visible_host = self
+                    .tabs
+                    .get_tab(tab_id)
+                    .and_then(|t| extract_host(&t.url))
+                    .is_some_and(|h| vis_hosts.contains(&h.to_ascii_lowercase()));
+                if !self.is_tab_playing_audio(tab_id, tw) && !shares_visible_host {
                     set_webview_memory_level(&tw.webview, true);
                 }
             }
@@ -3287,6 +3340,7 @@ impl BrowserController {
         tab: TabInfo,
         drop_x_px: Option<i32>,
         transferred: Option<TabWebView>,
+        focus_content: bool,
     ) -> u64 {
         let was_pinned = tab.pinned;
         let existing_count = self.tabs.tabs().len();
@@ -3312,7 +3366,9 @@ impl BrowserController {
         self.persist_session_tabs();
         self.sync_ui();
         self.window.set_focus();
-        self.focus_active_content();
+        if focus_content {
+            self.focus_active_content();
+        }
         new_id
     }
 
@@ -3449,18 +3505,14 @@ impl BrowserController {
         self.content_webviews
             .iter()
             .filter_map(|(&tab_id, tw)| {
-                let loading = self.tabs.get_tab(tab_id).is_some_and(|t| t.loading);
+                let busy_meta = self.tabs.get_tab(tab_id).is_some_and(|t| t.loading || t.audible);
                 let in_split = split_pair.is_some_and(|(l, r)| l == tab_id || r == tab_id);
-                (loading
-                    || in_split
-                    || is_webview_playing_audio(&tw.webview)
-                    || self.is_youtube_tab_keepalive(tab_id))
-                .then_some(tab_id)
+                (busy_meta || in_split || is_webview_playing_audio(&tw.webview)).then_some(tab_id)
             })
             .collect()
     }
 
-    fn check_idle_hibernation(&mut self) {
+    fn check_idle_hibernation(&mut self, global_visible_hosts: &HashSet<String>) {
         let mut changed = false;
         let now = Instant::now();
         // Reclaim hidden popup WebView2 processes after idle timeout to free their renderer RAM.
@@ -3477,15 +3529,23 @@ impl BrowserController {
                 *slot = None;
             }
         }
-        let (idle_mode, idle_mins) = self
+        let (idle_mode, idle_mins, idle_custom_secs) = self
             .state
             .read()
-            .map(|st| (st.idle_hibernate_mode, st.idle_hibernate_minutes.min(1440)))
-            .unwrap_or((IdleHibernateMode::Minutes, 15));
-        let sys_state = (idle_mode == IdleHibernateMode::Auto)
+            .map(|st| {
+                (
+                    st.idle_hibernate_mode,
+                    st.idle_hibernate_minutes.min(1440),
+                    st.idle_hibernate_custom_seconds.clamp(10, 86400),
+                )
+            })
+            .unwrap_or((IdleHibernateMode::Balanced, 15, 300));
+        let sys_state = (idle_mode == IdleHibernateMode::Balanced)
             .then(query_system_memory_power_state)
             .flatten();
-        if let Some(threshold) = resolve_idle_hibernate_threshold(idle_mode, idle_mins, sys_state) {
+        if let Some(threshold) =
+            resolve_idle_hibernate_threshold(idle_mode, idle_mins, idle_custom_secs, sys_state)
+        {
             let busy_ids = self.busy_background_tab_ids();
             let idle_ids = self.tabs.collect_idle_tabs_for_hibernation_excluding(
                 now,
@@ -3517,6 +3577,12 @@ impl BrowserController {
                         .tabs
                         .get_tab(tab_id)
                         .is_some_and(|t| !t.pinned && !t.loading && !t.audible)
+                    && !self
+                        .tabs
+                        .get_tab(tab_id)
+                        .and_then(|t| extract_host(&t.url))
+                        .is_some_and(|h| global_visible_hosts.contains(&h.to_ascii_lowercase()))
+                    && !is_webview_playing_audio(&tw.webview)
                 {
                     suspend_background_webview(&tw.webview);
                 }
@@ -4120,12 +4186,8 @@ impl BrowserController {
             && auto_update_on_exit
             && matches!(current_update_status(), UpdateStatus::Ready { .. })
             && has_staged_update()
-            && !UPDATE_SWAP_SPAWNED.swap(true, Ordering::AcqRel)
         {
-            if let Err(err) = spawn_swap_on_exit(false) {
-                UPDATE_SWAP_SPAWNED.store(false, Ordering::Release);
-                eprintln!("tpt-browser: failed to spawn exit updater: {err}");
-            }
+            AUTO_UPDATE_ON_EXIT_ARMED.store(true, Ordering::Release);
         }
         self.flush_dirty_state();
         if let Err(err) = BrowserState::flush_async_saves() {
@@ -5846,6 +5908,7 @@ impl BrowserController {
                 if self.is_incognito {
                     return;
                 }
+                PENDING_VPN_ADDON_UNINSTALL.store(false, Ordering::Release);
                 if is_vpn_addon_installed() {
                     self.mutate_persistent_state(true, |st| {
                         if st.vpn_addon_enabled {
@@ -5860,12 +5923,25 @@ impl BrowserController {
                     self.sync_ui();
                     return;
                 }
+                if VPN_ADDON_INSTALLING
+                    .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                    .is_err()
+                {
+                    return;
+                }
                 let proxy = self.proxy.clone();
                 let st_arc = Arc::clone(&self.state);
                 let pid = self.profile_id.clone();
-                let _ = std::thread::Builder::new()
+                if std::thread::Builder::new()
                     .name("tpt-vpn-install".to_string())
                     .spawn(move || {
+                        struct ClearGuard;
+                        impl Drop for ClearGuard {
+                            fn drop(&mut self) {
+                                VPN_ADDON_INSTALLING.store(false, Ordering::Release);
+                            }
+                        }
+                        let _guard = ClearGuard;
                         let cb_proxy = proxy.clone();
                         match download_and_install_vpn_addon(move |status| {
                             let _ = cb_proxy.send_event(UserEvent::VpnAddonStatusChanged(status));
@@ -5885,24 +5961,43 @@ impl BrowserController {
                                 ));
                             }
                         }
-                    });
+                    })
+                    .is_err()
+                {
+                    VPN_ADDON_INSTALLING.store(false, Ordering::Release);
+                }
             }
             IpcCommand::UninstallVpnAddon => {
-                if self.is_incognito {
+                if self.is_incognito || VPN_ADDON_INSTALLING.load(Ordering::Acquire) {
                     return;
                 }
-                if let Some(ref proxy_srv) = self.vpn_proxy {
-                    let mut cfg = self
-                        .state
-                        .read()
-                        .map(|s| s.vpn.clone())
-                        .unwrap_or_default();
-                    cfg.enabled = false;
-                    proxy_srv.update_config(cfg);
+                if self.vpn_proxy.is_some() || VpnProxyServer::active_sidecar_count() > 0 {
+                    // Sidecar is active and WebView2's --proxy-server flag is bound to its port
+                    // until restart: switch to passthrough and remove the binary on exit.
+                    if let Some(ref proxy_srv) = self.vpn_proxy {
+                        let mut cfg = self
+                            .state
+                            .read()
+                            .map(|s| s.vpn.clone())
+                            .unwrap_or_default();
+                        cfg.enabled = false;
+                        proxy_srv.update_config(cfg);
+                    }
+                    PENDING_VPN_ADDON_UNINSTALL.store(true, Ordering::Release);
+                    self.mutate_persistent_state(true, |st| {
+                        st.vpn_addon_enabled = false;
+                        st.vpn.enabled = false;
+                        true
+                    });
+                    let _ = self
+                        .proxy
+                        .send_event(UserEvent::VpnAddonStatusChanged(VpnAddonInstallStatus::Idle));
+                    self.sync_ui();
+                    return;
                 }
-                self.vpn_proxy = None;
                 match uninstall_vpn_addon() {
                     Ok(()) => {
+                        PENDING_VPN_ADDON_UNINSTALL.store(false, Ordering::Release);
                         self.mutate_persistent_state(true, |st| {
                             st.vpn_addon_enabled = false;
                             st.vpn.enabled = false;
@@ -5925,6 +6020,9 @@ impl BrowserController {
                     return;
                 }
                 let next = enabled && is_vpn_addon_installed();
+                if next {
+                    PENDING_VPN_ADDON_UNINSTALL.store(false, Ordering::Release);
+                }
                 self.mutate_persistent_state(true, |st| {
                     let mut dirty = false;
                     if st.vpn_addon_enabled != next {
@@ -6651,17 +6749,37 @@ impl BrowserController {
                 });
                 self.sync_ui();
             }
-            IpcCommand::SetIdleHibernateMinutes { minutes, mode } => {
-                let next_mode = mode.unwrap_or(IdleHibernateMode::Minutes);
-                let clamped = minutes.min(1440);
+            IpcCommand::SetIdleHibernateMinutes {
+                minutes,
+                mode,
+                custom_seconds,
+            } => {
+                let next_mode = mode.unwrap_or(if minutes == 0 {
+                    IdleHibernateMode::Off
+                } else {
+                    IdleHibernateMode::Custom
+                });
+                let clamped_mins = minutes.min(1440);
+                let next_custom_secs = custom_seconds
+                    .map(|s| s.clamp(10, 86400))
+                    .or_else(|| {
+                        (next_mode == IdleHibernateMode::Custom && clamped_mins > 0)
+                            .then(|| clamped_mins.saturating_mul(60).clamp(10, 86400))
+                    });
                 self.mutate_persistent_state(true, |st| {
                     let mut dirty = false;
                     if st.idle_hibernate_mode != next_mode {
                         st.idle_hibernate_mode = next_mode;
                         dirty = true;
                     }
-                    if next_mode == IdleHibernateMode::Minutes && st.idle_hibernate_minutes != clamped {
-                        st.idle_hibernate_minutes = clamped;
+                    if let Some(secs) = next_custom_secs {
+                        if st.idle_hibernate_custom_seconds != secs {
+                            st.idle_hibernate_custom_seconds = secs;
+                            dirty = true;
+                        }
+                    }
+                    if next_mode == IdleHibernateMode::Custom && clamped_mins > 0 && st.idle_hibernate_minutes != clamped_mins {
+                        st.idle_hibernate_minutes = clamped_mins;
                         dirty = true;
                     }
                     dirty
@@ -8237,7 +8355,16 @@ impl BrowserController {
                     if audible {
                         set_webview_memory_level(&tw.webview, false);
                     } else if tw.visible.get() == Some(false) {
-                        set_webview_memory_level(&tw.webview, true);
+                        let shares_visible_host = self
+                            .tabs
+                            .get_tab(tab_id)
+                            .and_then(|t| extract_host(&t.url))
+                            .is_some_and(|h| {
+                                self.visible_tab_hosts().contains(&h.to_ascii_lowercase())
+                            });
+                        if !shares_visible_host {
+                            set_webview_memory_level(&tw.webview, true);
+                        }
                     }
                 }
                 if self.tabs.set_audio_state(tab_id, Some(audible), Some(muted)) {
@@ -9021,8 +9148,11 @@ impl BrowserController {
         chrome_payload.vpn = self.vpn_chrome_summary();
         chrome_payload.vpn_addon_installed = is_vpn_addon_installed();
         chrome_payload.vpn_addon_active = self.vpn_proxy.is_some();
-        chrome_payload.vpn_addon_restart_required =
-            chrome_payload.vpn_addon_enabled != chrome_payload.vpn_addon_active;
+        chrome_payload.vpn_addon_restart_required = ((chrome_payload.vpn_addon_enabled
+            && chrome_payload.vpn_addon_installed)
+            != chrome_payload.vpn_addon_active)
+            || PENDING_VPN_ADDON_UNINSTALL.load(Ordering::Acquire)
+            || self.vpn_bind_error.is_some();
         self.sync_all_webviews_timezone(false);
         self.reconcile_split_tabs_to_active();
         if let Some((l, r)) = self.split_tabs.get() {
@@ -9105,11 +9235,16 @@ impl BrowserController {
         base_payload.update_status = current_update_status();
         base_payload.vpn_addon_installed = is_vpn_addon_installed();
         base_payload.vpn_addon_active = self.vpn_proxy.is_some();
-        base_payload.vpn_addon_restart_required =
-            base_payload.vpn_addon_enabled != base_payload.vpn_addon_active;
+        base_payload.vpn_addon_restart_required = ((base_payload.vpn_addon_enabled
+            && base_payload.vpn_addon_installed)
+            != base_payload.vpn_addon_active)
+            || PENDING_VPN_ADDON_UNINSTALL.load(Ordering::Acquire)
+            || self.vpn_bind_error.is_some();
         base_payload.vpn_addon_status = current_vpn_addon_status();
         if has_settings_tab {
             base_payload.vpn = self.vpn_status_snapshot();
+        } else if targets.iter().any(|(_, u)| u.eq_ignore_ascii_case(NEWTAB_URL)) {
+            base_payload.vpn = self.vpn_chrome_summary();
         }
 
         for (tab_id, tab_url) in targets {
@@ -9911,7 +10046,9 @@ fn init_vpn_session_context(
     smartscreen_protection: bool,
 ) -> VpnSessionContext {
     vpn_cfg.normalize();
-    let should_start_vpn = (vpn_addon_enabled || vpn_cfg.enabled) && is_vpn_addon_installed();
+    let addon_installed = is_vpn_addon_installed();
+    let should_start_vpn = (vpn_addon_enabled || vpn_cfg.enabled) && addon_installed;
+    let missing_addon_while_enabled = vpn_cfg.enabled && !addon_installed;
     let (vpn_proxy, vpn_bind_error) = if should_start_vpn {
         match VpnProxyServer::start(vpn_cfg.clone()) {
             Ok(srv) => (Some(Arc::new(srv)), None),
@@ -9921,6 +10058,11 @@ fn init_vpn_session_context(
                 (None, Some(msg))
             }
         }
+    } else if missing_addon_while_enabled {
+        (
+            None,
+            Some("Built-in VPN add-on (tpt-vpn.exe) is not installed.".to_string()),
+        )
     } else {
         (None, None)
     };
@@ -9928,7 +10070,9 @@ fn init_vpn_session_context(
         .as_ref()
         .map(|p| format!("http://127.0.0.1:{}", p.port()))
         .or_else(|| {
-            (should_start_vpn && vpn_cfg.enabled && vpn_cfg.kill_switch)
+            ((should_start_vpn || missing_addon_while_enabled)
+                && vpn_cfg.enabled
+                && vpn_cfg.kill_switch)
                 .then(|| "http://127.0.0.1:1".to_string())
         });
     let browser_args = webview_hooks::build_browser_args_full(
@@ -10395,6 +10539,9 @@ fn create_browser_controller(
 
 static UPDATE_CHECK_RUNNING: AtomicBool = AtomicBool::new(false);
 static UPDATE_SWAP_SPAWNED: AtomicBool = AtomicBool::new(false);
+static AUTO_UPDATE_ON_EXIT_ARMED: AtomicBool = AtomicBool::new(false);
+static VPN_ADDON_INSTALLING: AtomicBool = AtomicBool::new(false);
+static PENDING_VPN_ADDON_UNINSTALL: AtomicBool = AtomicBool::new(false);
 
 fn shared_update_status() -> &'static RwLock<UpdateStatus> {
     static STATUS: std::sync::OnceLock<RwLock<UpdateStatus>> = std::sync::OnceLock::new();
@@ -10459,7 +10606,7 @@ fn main() {
         .filter(|u| is_safe_external_open_url(u, &resolve_input(u)))
         .cloned();
 
-    let _instance_guard = if start_incognito {
+    let mut instance_guard = if start_incognito {
         None
     } else {
         match SingleInstanceGuard::acquire_or_forward(initial_url.as_deref()) {
@@ -10485,7 +10632,10 @@ fn main() {
     }
     let shared_profiles = Arc::new(RwLock::new(profiles_reg));
 
-    let loaded_state = BrowserState::load_for(&active_profile_id);
+    let mut loaded_state = BrowserState::load_for(&active_profile_id);
+    if loaded_state.vpn.enabled && !loaded_state.vpn_addon_enabled && is_vpn_addon_installed() {
+        loaded_state.vpn_addon_enabled = true;
+    }
     set_shortcut_overrides(&loaded_state.shortcut_overrides);
     let max_dl_id = loaded_state.downloads.iter().map(|d| d.id).max().unwrap_or(0);
     NEXT_DOWNLOAD_ID.store(max_dl_id.saturating_add(1).max(1), Ordering::Relaxed);
@@ -10684,13 +10834,21 @@ fn main() {
     }
 
     let timer_proxy = proxy.clone();
-    std::thread::spawn(move || loop {
-        std::thread::sleep(Duration::from_secs(5));
-        if timer_proxy
-            .send_event(UserEvent::AutoHibernateTick)
-            .is_err()
-        {
-            break;
+    std::thread::spawn(move || {
+        let mut tick: u64 = 0;
+        loop {
+            std::thread::sleep(Duration::from_secs(1));
+            tick = tick.wrapping_add(1);
+            if timer_proxy.send_event(UserEvent::OcclusionTick).is_err() {
+                break;
+            }
+            if tick.is_multiple_of(5)
+                && timer_proxy
+                    .send_event(UserEvent::AutoHibernateTick)
+                    .is_err()
+            {
+                break;
+            }
         }
     });
 
@@ -10812,6 +10970,18 @@ fn main() {
             }
         }
         if controllers.is_empty() {
+            if PENDING_VPN_ADDON_UNINSTALL.swap(false, Ordering::AcqRel) {
+                let _ = uninstall_vpn_addon();
+            }
+            if AUTO_UPDATE_ON_EXIT_ARMED.swap(false, Ordering::AcqRel)
+                && has_staged_update()
+                && !UPDATE_SWAP_SPAWNED.swap(true, Ordering::AcqRel)
+            {
+                if let Err(err) = spawn_swap_on_exit(false) {
+                    UPDATE_SWAP_SPAWNED.store(false, Ordering::Release);
+                    eprintln!("tpt-browser: failed to spawn exit updater: {err}");
+                }
+            }
             clear_pending_transferred_webviews();
             *control_flow = ControlFlow::Exit;
         }
@@ -10875,6 +11045,8 @@ fn main() {
                 ..
             } => {
                 if let Some(ctrl) = controllers.get_mut(&window_id) {
+                    ctrl.window_occluded.set(false);
+                    set_current_process_efficiency_mode(false);
                     ctrl.ensure_webview_health();
                     if !ctrl.window.is_minimized() {
                         ctrl.update_visibility_and_bounds();
@@ -10938,6 +11110,7 @@ fn main() {
                     ctrl.hide_tab_hover_popup();
                     ctrl.hide_omnibox_popup();
                     ctrl.flush_dirty_state();
+                    sync_windows_occlusion_and_power(controllers, active_tab_drag.is_some());
                 }
             }
             Event::WindowEvent {
@@ -11265,11 +11438,19 @@ fn main() {
                             cx,
                             cy,
                         ) {
+                            let will_attach = is_left_mouse_button_down() && !was_pinned;
                             let new_tab_id = controllers
                                 .get_mut(&target_id)
-                                .map(|t| t.insert_merged_tab(*tab.clone(), Some(cx), transferred_wv));
+                                .map(|t| {
+                                    t.insert_merged_tab(
+                                        *tab.clone(),
+                                        Some(cx),
+                                        transferred_wv,
+                                        !will_attach,
+                                    )
+                                });
                             if let Some(tab_id) = new_tab_id {
-                                if is_left_mouse_button_down() && !was_pinned {
+                                if will_attach {
                                     begin_attached_tab_drag(
                                         controllers,
                                         &mut active_tab_drag,
@@ -11514,22 +11695,26 @@ fn main() {
                     if let Some((target_id, tab, cx, was_primary)) = merge_info {
                         active_tab_drag = None;
                         let was_pinned = tab.pinned;
+                        let will_attach = is_left_mouse_button_down() && !was_pinned;
                         let live_wv = controllers.get_mut(&src_id).and_then(|src_ctrl| {
                             src_ctrl.is_secondary_window = true;
-                            let wv = src_ctrl.content_webviews.remove(&tab.id);
-                            hide_window_direct(&src_ctrl.window);
-                            cancel_window_move(&src_ctrl.window);
-                            wv
+                            src_ctrl.content_webviews.remove(&tab.id)
                         });
-                        let _ = proxy.send_event(UserEvent::CloseWindowDeferred(src_id));
+                        // Reparent into target_ctrl BEFORE hiding/canceling/closing src_ctrl so
+                        // WebView2 transfers while the source HWND is still alive and valid.
                         let new_tab_id = controllers.get_mut(&target_id).map(|target_ctrl| {
                             if was_primary {
                                 target_ctrl.is_secondary_window = false;
                             }
-                            target_ctrl.insert_merged_tab(tab, Some(cx), live_wv)
+                            target_ctrl.insert_merged_tab(tab, Some(cx), live_wv, !will_attach)
                         });
+                        if let Some(src_ctrl) = controllers.get(&src_id) {
+                            hide_window_direct(&src_ctrl.window);
+                            cancel_window_move(&src_ctrl.window);
+                        }
+                        let _ = proxy.send_event(UserEvent::CloseWindowDeferred(src_id));
                         if let Some(tab_id) = new_tab_id {
-                            if is_left_mouse_button_down() && !was_pinned {
+                            if will_attach {
                                 begin_attached_tab_drag(
                                     controllers,
                                     &mut active_tab_drag,
@@ -11561,6 +11746,9 @@ fn main() {
                         if let Some(ctrl) = controllers.get(&win_id) {
                             set_attached_tab_drag_timer(&ctrl.window, false);
                             ctrl.end_external_tab_drag(escaped);
+                            if !escaped {
+                                ctrl.focus_active_content();
+                            }
                         }
                         return;
                     }
@@ -11653,7 +11841,7 @@ fn main() {
                             if was_primary {
                                 target_ctrl.is_secondary_window = false;
                             }
-                            target_ctrl.insert_merged_tab(tab, Some(cx), live_wv);
+                            target_ctrl.insert_merged_tab(tab, Some(cx), live_wv, true);
                         }
                         close_window(src_id, controllers, &open_controllers, &mut normal_vpn_ctxs, &mut active_tab_drag, control_flow);
                     }
@@ -11743,10 +11931,17 @@ fn main() {
                     clear_pending_transferred_webviews();
                     *control_flow = ControlFlow::Exit;
                 }
+                UserEvent::OcclusionTick => {
+                    sync_windows_occlusion_and_power(controllers, active_tab_drag.is_some());
+                }
                 UserEvent::AutoHibernateTick => {
+                    let mut global_visible_hosts = HashSet::new();
+                    for ctrl in controllers.values() {
+                        global_visible_hosts.extend(ctrl.visible_tab_hosts());
+                    }
                     for ctrl in controllers.values_mut() {
                         ctrl.ensure_webview_health();
-                        ctrl.check_idle_hibernation();
+                        ctrl.check_idle_hibernation(&global_visible_hosts);
                     }
                 }
                 UserEvent::FilterListsUpdated => {
@@ -11771,9 +11966,12 @@ fn main() {
                     }
                 }
                 UserEvent::RestartBrowser => {
-                    if let Ok(exe) = std::env::current_exe() {
-                        let _ = std::process::Command::new(exe).spawn();
-                    }
+                    let mut webview_pids: Vec<u32> = controllers
+                        .values()
+                        .filter_map(|c| webview_browser_process_id(&c.chrome_webview))
+                        .collect();
+                    webview_pids.sort_unstable();
+                    webview_pids.dedup();
                     let normal_count = controllers.values().filter(|c| !c.is_incognito).count();
                     let mut remaining_normal = normal_count;
                     let mut remaining_by_profile: HashMap<String, usize> = HashMap::new();
@@ -11811,8 +12009,29 @@ fn main() {
                             is_last_profile,
                             is_last_normal,
                         );
+                        if let Some(ref p) = ctrl.vpn_proxy {
+                            p.shutdown();
+                        }
+                    }
+                    if PENDING_VPN_ADDON_UNINSTALL.swap(false, Ordering::AcqRel) {
+                        let _ = uninstall_vpn_addon();
                     }
                     clear_pending_transferred_webviews();
+                    // Wait briefly for WebView2 browser processes to release the user data folder
+                    // so the relaunched process with new --proxy-server flags doesn't hit
+                    // ERROR_INVALID_STATE.
+                    for _ in 0..50 {
+                        if webview_pids.iter().all(|&pid| !is_process_alive(pid)) {
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
+                    // Release SingleInstanceGuard AFTER flushing state so the relaunched process
+                    // acquires the mutex cleanly instead of forwarding to this exiting instance.
+                    let _ = instance_guard.take();
+                    if let Ok(exe) = std::env::current_exe() {
+                        let _ = std::process::Command::new(exe).spawn();
+                    }
                     *control_flow = ControlFlow::Exit;
                 }
                 UserEvent::RestartToUpdate => {
@@ -11877,6 +12096,12 @@ fn main() {
                             is_last_profile,
                             is_last_normal,
                         );
+                        if let Some(ref p) = ctrl.vpn_proxy {
+                            p.shutdown();
+                        }
+                    }
+                    if PENDING_VPN_ADDON_UNINSTALL.swap(false, Ordering::AcqRel) {
+                        let _ = uninstall_vpn_addon();
                     }
                     clear_pending_transferred_webviews();
                     *control_flow = ControlFlow::Exit;
@@ -11980,6 +12205,31 @@ fn compute_merge_tab_index(
     };
     let lower = pinned_count.min(existing_tab_count);
     raw_idx.clamp(lower, existing_tab_count)
+}
+
+fn sync_windows_occlusion_and_power(
+    controllers: &HashMap<WindowId, BrowserController>,
+    drag_active: bool,
+) {
+    if drag_active {
+        set_current_process_efficiency_mode(false);
+        return;
+    }
+    for ctrl in controllers.values() {
+        let occ = if ctrl.window.is_minimized() {
+            false
+        } else {
+            is_window_occluded(&ctrl.window)
+        };
+        if ctrl.window_occluded.replace(occ) != occ {
+            ctrl.update_visibility_and_bounds();
+        }
+    }
+    let all_bg = !controllers.is_empty()
+        && controllers
+            .values()
+            .all(|c| c.window.is_minimized() || c.window_occluded.get());
+    set_current_process_efficiency_mode(all_bg);
 }
 
 fn find_merge_target_window(
@@ -12260,28 +12510,37 @@ mod tests {
         assert!(!BROWSER_ARGS.contains("BackForwardCache"));
         assert!(BROWSER_ARGS.contains("SpareRendererForSitePerProcess"));
         assert!(BROWSER_ARGS.contains("UseEcoQoSForBackgroundProcess"));
-        assert!(BROWSER_ARGS.contains("--process-per-site"));
+        assert!(!BROWSER_ARGS.contains("--process-per-site"));
         assert!(!BROWSER_ARGS.contains("--media-cache-size="));
         assert!(BROWSER_ARGS.contains("--renderer-process-limit=8"));
 
         let base = Instant::now();
         assert_eq!(
-            resolve_idle_hibernate_threshold(IdleHibernateMode::Minutes, 0, None),
+            resolve_idle_hibernate_threshold(IdleHibernateMode::Off, 15, 300, None),
             None
         );
         assert_eq!(
-            resolve_idle_hibernate_threshold(IdleHibernateMode::Seconds30, 0, None),
+            resolve_idle_hibernate_threshold(IdleHibernateMode::Moderate, 15, 300, None),
+            Some(Duration::from_secs(1800))
+        );
+        assert_eq!(
+            resolve_idle_hibernate_threshold(IdleHibernateMode::Maximum, 0, 300, None),
             Some(Duration::from_secs(30))
         );
         assert_eq!(
-            resolve_idle_hibernate_threshold(IdleHibernateMode::Minutes, 15, None),
-            Some(Duration::from_secs(900))
+            resolve_idle_hibernate_threshold(IdleHibernateMode::Custom, 0, 90, None),
+            Some(Duration::from_secs(90))
         );
-        // Auto mode tiers: critical RAM (30s), high RAM / OS throttling (2m), moderate / battery (5m), plentiful AC (15m)
+        assert_eq!(
+            resolve_idle_hibernate_threshold(IdleHibernateMode::Custom, 0, 1, None),
+            Some(Duration::from_secs(10))
+        );
+        // Balanced (recommended) mode tiers: critical RAM (30s), high RAM / OS throttling (2m), moderate / battery (5m), plentiful AC (15m)
         assert_eq!(
             resolve_idle_hibernate_threshold(
-                IdleHibernateMode::Auto,
+                IdleHibernateMode::Balanced,
                 0,
+                300,
                 Some(SystemMemoryPowerState {
                     memory_load_pct: 88,
                     avail_phys_mb: 2048,
@@ -12294,8 +12553,9 @@ mod tests {
         );
         assert_eq!(
             resolve_idle_hibernate_threshold(
-                IdleHibernateMode::Auto,
+                IdleHibernateMode::Balanced,
                 0,
+                300,
                 Some(SystemMemoryPowerState {
                     memory_load_pct: 50,
                     avail_phys_mb: 8192,
@@ -12308,8 +12568,9 @@ mod tests {
         );
         assert_eq!(
             resolve_idle_hibernate_threshold(
-                IdleHibernateMode::Auto,
+                IdleHibernateMode::Balanced,
                 0,
+                300,
                 Some(SystemMemoryPowerState {
                     memory_load_pct: 50,
                     avail_phys_mb: 8192,
@@ -12322,8 +12583,9 @@ mod tests {
         );
         assert_eq!(
             resolve_idle_hibernate_threshold(
-                IdleHibernateMode::Auto,
+                IdleHibernateMode::Balanced,
                 0,
+                300,
                 Some(SystemMemoryPowerState {
                     memory_load_pct: 45,
                     avail_phys_mb: 8192,

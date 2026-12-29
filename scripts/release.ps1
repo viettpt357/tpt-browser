@@ -1,7 +1,7 @@
 <#
 .SYNOPSIS
-    Builds a path-remapped release binary of tpt-browser.exe and generates
-    tpt-browser.exe.sha256 and tpt-browser.exe.sig using an external ECDSA P-256 private key.
+    Builds path-remapped release binaries (tpt-browser.exe and tpt-vpn.exe) and generates
+    .sha256 and .sig files for both using an external ECDSA P-256 private key.
 
 .EXAMPLE
     .\scripts\release.ps1 -SigningKeyPath "D:\keys\tpt-release-signing.key"
@@ -118,28 +118,44 @@ if (-not (Test-Path -LiteralPath $builtExe -PathType Leaf)) {
     throw "Expected release binary not found at $builtExe"
 }
 
-# Verify standalone WebView2Loader static shim and PE Load Configuration Directory (DLL-planting hardening).
-$pe = & $objdump.Source -p $builtExe
-if ($LASTEXITCODE -ne 0) {
-    throw "objdump failed inspecting $builtExe"
-}
-$imports = $pe | Select-String -Pattern "DLL Name:"
-if ($imports -match "WebView2Loader") {
-    throw "Unexpected dynamic WebView2Loader import found in release binary!"
-}
-$loadCfg = $pe | Select-String -Pattern "Entry a\s+([0-9a-fA-F]+)\s+([0-9a-fA-F]+)\s+Load Configuration Directory"
-if (-not $loadCfg -or $loadCfg.Line -match "Entry a\s+0+\s+0+") {
-    throw "Release binary is missing PE Load Configuration Directory (DependentLoadFlags hardening)!"
+$builtVpnExe = Join-Path $repoRoot "target\release\tpt-vpn.exe"
+if (-not (Test-Path -LiteralPath $builtVpnExe -PathType Leaf)) {
+    throw "Expected VPN add-on release binary not found at $builtVpnExe"
 }
 
-# Sanity-check that the local user profile path was not embedded in the binary.
-if (-not [string]::IsNullOrWhiteSpace($userProfile)) {
-    $bytes = [System.IO.File]::ReadAllBytes($builtExe)
-    $ascii = [System.Text.Encoding]::ASCII.GetString($bytes)
-    if ($ascii.IndexOf($userProfile, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
-        throw "Local user profile path ($userProfile) was found in the release binary!"
+function Assert-HardenedReleaseBinary {
+    param(
+        [string]$ExePath,
+        [bool]$ForbidWebView2Loader
+    )
+    $pe = & $objdump.Source -p $ExePath
+    if ($LASTEXITCODE -ne 0) {
+        throw "objdump failed inspecting $ExePath"
+    }
+    $imports = $pe | Select-String -Pattern "DLL Name:"
+    if (-not $imports) {
+        throw "objdump returned no DLL imports for $ExePath"
+    }
+    if ($ForbidWebView2Loader -and ($imports -match "WebView2Loader")) {
+        throw "Unexpected dynamic WebView2Loader import found in $ExePath!"
+    }
+    $loadCfg = $pe | Select-String -Pattern "Entry a\s+([0-9a-fA-F]+)\s+([0-9a-fA-F]+)\s+Load Configuration Directory"
+    if (-not $loadCfg -or $loadCfg.Line -match "Entry a\s+0+\s+0+") {
+        throw "$ExePath is missing PE Load Configuration Directory (DependentLoadFlags hardening)!"
+    }
+    if (-not [string]::IsNullOrWhiteSpace($userProfile)) {
+        $bytes = [System.IO.File]::ReadAllBytes($ExePath)
+        $ascii = [System.Text.Encoding]::ASCII.GetString($bytes)
+        if ($ascii.IndexOf($userProfile, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
+            throw "Local user profile path ($userProfile) was found in $ExePath!"
+        }
     }
 }
+
+# Verify standalone WebView2Loader static shim, PE Load Configuration Directory (DLL-planting hardening),
+# and absence of local user profile paths for both release binaries.
+Assert-HardenedReleaseBinary -ExePath $builtExe -ForbidWebView2Loader $true
+Assert-HardenedReleaseBinary -ExePath $builtVpnExe -ForbidWebView2Loader $false
 
 $outPath = if ([System.IO.Path]::IsPathRooted($OutDir)) { $OutDir } else { Join-Path $repoRoot $OutDir }
 New-Item -ItemType Directory -Path $outPath -Force | Out-Null
@@ -156,11 +172,6 @@ $hashHex = (Get-FileHash -LiteralPath $distExe -Algorithm SHA256).Hash.ToLowerIn
 & $openssl.Source dgst -sha256 -sign $resolvedKey -out $distSig $distExe
 if ($LASTEXITCODE -ne 0) {
     throw "OpenSSL signing failed (exit $LASTEXITCODE)"
-}
-
-$builtVpnExe = Join-Path $repoRoot "target\release\tpt-vpn.exe"
-if (-not (Test-Path -LiteralPath $builtVpnExe -PathType Leaf)) {
-    throw "Expected VPN add-on release binary not found at $builtVpnExe"
 }
 
 $distVpnExe = Join-Path $outPath "tpt-vpn.exe"

@@ -92,15 +92,56 @@ impl TabEventRoute {
 }
 
 pub fn reparent_webview(wv: &WebView, parent_hwnd: isize) -> bool {
+    use windows::Win32::Foundation::HWND;
     use wry::WebViewExtWindows;
+
+    let mut container_hwnd = HWND::default();
+    if unsafe { wv.controller().ParentWindow(&mut container_hwnd) }.is_err()
+        || container_hwnd.0.is_null()
+    {
+        return false;
+    }
     if wv.reparent(parent_hwnd).is_err() {
         return false;
+    }
+    // Toggle ParentWindow so WebView2's controller re-hooks its top-level GA_ROOT ancestor to
+    // `parent_hwnd` instead of retaining the soon-to-be-destroyed source window.
+    let new_root = HWND(parent_hwnd as _);
+    if unsafe { wv.controller().SetParentWindow(new_root) }.is_err()
+        || unsafe { wv.controller().SetParentWindow(container_hwnd) }.is_err()
+    {
+        return false;
+    }
+    const SWP_NOSIZE: u32 = 0x0001;
+    const SWP_NOMOVE: u32 = 0x0002;
+    const SWP_NOACTIVATE: u32 = 0x0010;
+    extern "system" {
+        fn SetWindowPos(
+            h_wnd: isize,
+            h_wnd_insert_after: isize,
+            x: i32,
+            y: i32,
+            cx: i32,
+            cy: i32,
+            u_flags: u32,
+        ) -> i32;
+    }
+    unsafe {
+        let _ = SetWindowPos(
+            container_hwnd.0 as isize,
+            0,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        );
     }
     let _ = unsafe { wv.controller().NotifyParentWindowPositionChanged() };
     true
 }
 
-pub const BROWSER_ARGS: &str = "--lang=en-US --disable-features=msWebOOUI,SpareRendererForSitePerProcess,Prerender2,OptimizationHints,Translate,AutofillServerCommunication,MediaRouter,DialMediaRouteProvider,InterestCohortFeature,PrivacySandboxSettings4,OptimizationTargetPrediction,SubresourceFilter,AttributionReportingCrossAppWeb,ConversionMeasurement,BrowsingTopics,BrowsingTopicsXHR,BrowsingTopicsDocumentAPI,InterestGroupStorage,AdInterestGroupAPI,Fledge,PrivateAggregationApi,SharedStorageAPI,PrivacySandboxAdsAPIsOverride,PrivacySandboxAdsAPIs,UiaProvider --disable-blink-features=AutomationControlled --enable-features=ThirdPartyStoragePartitioning,PartitionedCookies,SplitCacheByNetworkIsolationKey,UseEcoQoSForBackgroundProcess --process-per-site --renderer-process-limit=8 --disable-default-apps --disable-domain-reliability --disable-breakpad --disable-sync --no-pings --disk-cache-size=134217728 --enable-gpu-rasterization --enable-zero-copy";
+pub const BROWSER_ARGS: &str = "--lang=en-US --disable-features=msWebOOUI,SpareRendererForSitePerProcess,Prerender2,OptimizationHints,Translate,AutofillServerCommunication,MediaRouter,DialMediaRouteProvider,InterestCohortFeature,PrivacySandboxSettings4,OptimizationTargetPrediction,SubresourceFilter,AttributionReportingCrossAppWeb,ConversionMeasurement,BrowsingTopics,BrowsingTopicsXHR,BrowsingTopicsDocumentAPI,InterestGroupStorage,AdInterestGroupAPI,Fledge,PrivateAggregationApi,SharedStorageAPI,PrivacySandboxAdsAPIsOverride,PrivacySandboxAdsAPIs,UiaProvider --disable-blink-features=AutomationControlled --enable-features=ThirdPartyStoragePartitioning,PartitionedCookies,SplitCacheByNetworkIsolationKey,UseEcoQoSForBackgroundProcess --renderer-process-limit=8 --disable-default-apps --disable-domain-reliability --disable-breakpad --disable-sync --no-pings --disk-cache-size=134217728 --enable-gpu-rasterization --enable-zero-copy";
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct NativeProfileOverrides<'a> {
@@ -6129,7 +6170,7 @@ mod tests {
     fn test_browser_args_include_quic_and_webrtc_leak_guards() {
         assert!(!BROWSER_ARGS.contains("--disable-quic"));
         assert!(BROWSER_ARGS.contains("UseEcoQoSForBackgroundProcess"));
-        assert!(BROWSER_ARGS.contains("--process-per-site"));
+        assert!(!BROWSER_ARGS.contains("--process-per-site"));
         assert!(BROWSER_ARGS.contains("--renderer-process-limit=8"));
         assert!(!BROWSER_ARGS.contains("--media-cache-size="));
         assert!(!BROWSER_ARGS.contains("--ignore-gpu-blocklist"));

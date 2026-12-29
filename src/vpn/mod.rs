@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{BufRead, BufReader, BufWriter, Error, ErrorKind, Result as IoResult, Write};
 use std::net::{IpAddr, Ipv4Addr};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicU16, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::time::Duration;
 
@@ -1164,11 +1164,47 @@ struct PendingRpc {
     cvar: Condvar,
 }
 
+static ACTIVE_VPN_SIDECARS: AtomicUsize = AtomicUsize::new(0);
+
 struct SidecarShared {
     snapshot: RwLock<VpnStatusSnapshot>,
     chrome_summary: RwLock<VpnStatusSnapshot>,
     on_state_change: RwLock<Option<StateChangeCallback>>,
     pending: Mutex<HashMap<u64, Arc<PendingRpc>>>,
+    shutting_down: AtomicBool,
+    disconnected: AtomicBool,
+}
+
+fn handle_sidecar_disconnect(shared: &SidecarShared) {
+    if let Ok(mut map) = shared.pending.lock() {
+        shared.disconnected.store(true, Ordering::Release);
+        for (_, w) in map.drain() {
+            if let Ok(mut slot) = w.done.lock() {
+                *slot = Some(serde_json::json!({
+                    "ok": false,
+                    "error": "VPN sidecar disconnected"
+                }));
+                w.cvar.notify_all();
+            }
+        }
+    } else {
+        shared.disconnected.store(true, Ordering::Release);
+    }
+    if shared.shutting_down.load(Ordering::Acquire) {
+        return;
+    }
+    let err = Some("VPN sidecar stopped unexpectedly — restart browser".to_string());
+    if let Ok(mut s) = shared.snapshot.write() {
+        s.last_error = err.clone();
+        s.latency_ms = None;
+    }
+    if let Ok(mut cs) = shared.chrome_summary.write() {
+        cs.last_error = err;
+        cs.latency_ms = None;
+    }
+    if let Some(cb) = shared.on_state_change.read().ok().and_then(|g| g.clone()) {
+        cb();
+    }
 }
 
 enum ProxyBackend {
@@ -1213,6 +1249,10 @@ fn summary_from_snapshot(snap: &VpnStatusSnapshot) -> VpnStatusSnapshot {
 }
 
 impl VpnProxyServer {
+    pub fn active_sidecar_count() -> usize {
+        ACTIVE_VPN_SIDECARS.load(Ordering::Acquire)
+    }
+
     pub fn start_mock(mut initial: VpnConfig) -> Self {
         static NEXT_MOCK_PORT: AtomicU16 = AtomicU16::new(41000);
         initial.normalize();
@@ -1222,6 +1262,8 @@ impl VpnProxyServer {
             snapshot: RwLock::new(snap),
             on_state_change: RwLock::new(None),
             pending: Mutex::new(HashMap::new()),
+            shutting_down: AtomicBool::new(false),
+            disconnected: AtomicBool::new(false),
         });
         Self {
             port: NEXT_MOCK_PORT.fetch_add(1, Ordering::Relaxed),
@@ -1239,12 +1281,15 @@ impl VpnProxyServer {
     pub fn start(mut initial: VpnConfig) -> IoResult<Self> {
         initial.normalize();
         let exe = crate::updater::resolve_vpn_addon_exe_path().ok_or_else(|| {
-                Error::new(
-                    ErrorKind::NotFound,
-                    "Built-in VPN add-on (tpt-vpn.exe) is not installed",
-                )
-            })?;
-            let mut cmd = Command::new(&exe);
+            Error::new(
+                ErrorKind::NotFound,
+                "Built-in VPN add-on (tpt-vpn.exe) is not installed",
+            )
+        })?;
+        // Hold the FILE_SHARE_READ handle open across spawn() to prevent verify-then-exec swap TOCTOU.
+        let _verified_exe_lock = crate::updater::verify_vpn_addon_binary(&exe)
+            .map_err(|e| Error::new(ErrorKind::PermissionDenied, e))?;
+        let mut cmd = Command::new(&exe);
             cmd.stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::null());
@@ -1273,31 +1318,65 @@ impl VpnProxyServer {
             writer.flush()?;
 
             let mut reader = BufReader::new(child_stdout);
-            let mut ready_line = String::new();
-            let n = reader.read_line(&mut ready_line)?;
+            let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+            let _ = std::thread::Builder::new()
+                .name("tpt-vpn-ready-wait".to_string())
+                .spawn(move || {
+                    let mut line = String::new();
+                    let res = reader.read_line(&mut line).map(|n| (n, line, reader));
+                    let _ = ready_tx.send(res);
+                });
+            let (n, ready_line, reader) = match ready_rx.recv_timeout(Duration::from_secs(5)) {
+                Ok(Ok(tuple)) => tuple,
+                Ok(Err(e)) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(e);
+                }
+                Err(_) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(Error::new(
+                        ErrorKind::TimedOut,
+                        "tpt-vpn.exe timed out before sending ready handshake",
+                    ));
+                }
+            };
             if n == 0 {
                 let _ = child.kill();
+                let _ = child.wait();
                 return Err(Error::new(
                     ErrorKind::UnexpectedEof,
                     "tpt-vpn.exe exited before sending ready handshake",
                 ));
             }
-            let ready: serde_json::Value = serde_json::from_str(ready_line.trim())
-                .map_err(|e| Error::other(format!("Invalid tpt-vpn ready payload: {e}")))?;
+            let ready: serde_json::Value = match serde_json::from_str(ready_line.trim()) {
+                Ok(v) => v,
+                Err(e) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(Error::other(format!("Invalid tpt-vpn ready payload: {e}")));
+                }
+            };
             if ready.get("event").and_then(|v| v.as_str()) != Some("ready") {
                 let msg = ready
                     .get("message")
                     .and_then(|v| v.as_str())
                     .unwrap_or("tpt-vpn.exe failed to initialize");
                 let _ = child.kill();
+                let _ = child.wait();
                 return Err(Error::other(msg.to_string()));
             }
-            let port = ready
+            let Some(port) = ready
                 .get("port")
                 .and_then(|v| v.as_u64())
                 .and_then(|p| u16::try_from(p).ok())
                 .filter(|&p| p > 0)
-                .ok_or_else(|| Error::other("tpt-vpn.exe returned invalid port"))?;
+            else {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(Error::other("tpt-vpn.exe returned invalid port"));
+            };
             let username = ready
                 .get("username")
                 .and_then(|v| v.as_str())
@@ -1327,6 +1406,8 @@ impl VpnProxyServer {
                 chrome_summary: RwLock::new(summary),
                 on_state_change: RwLock::new(None),
                 pending: Mutex::new(HashMap::new()),
+                shutting_down: AtomicBool::new(false),
+                disconnected: AtomicBool::new(false),
             });
 
             let reader_shared = Arc::clone(&shared);
@@ -1381,20 +1462,11 @@ impl VpnProxyServer {
                             }
                         }
                     }
-                    // Unblock any waiters if sidecar exits unexpectedly.
-                    if let Ok(mut map) = reader_shared.pending.lock() {
-                        for (_, w) in map.drain() {
-                            if let Ok(mut slot) = w.done.lock() {
-                                *slot = Some(serde_json::json!({
-                                    "ok": false,
-                                    "error": "VPN sidecar disconnected"
-                                }));
-                                w.cvar.notify_all();
-                            }
-                        }
-                    }
+                    // Unblock any waiters and surface error state if sidecar exits unexpectedly.
+                    handle_sidecar_disconnect(&reader_shared);
                 });
 
+            ACTIVE_VPN_SIDECARS.fetch_add(1, Ordering::AcqRel);
             Ok(Self {
                 port,
                 username,
@@ -1415,6 +1487,9 @@ impl VpnProxyServer {
         let ProxyBackend::Sidecar { stdin, .. } = &self.backend else {
             return None;
         };
+        if self.shared.disconnected.load(Ordering::Acquire) {
+            return None;
+        }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         if let Some(obj) = payload.as_object_mut() {
             obj.insert("id".to_string(), serde_json::json!(id));
@@ -1423,7 +1498,13 @@ impl VpnProxyServer {
             done: Mutex::new(None),
             cvar: Condvar::new(),
         });
-        if let Ok(mut map) = self.shared.pending.lock() {
+        {
+            let Ok(mut map) = self.shared.pending.lock() else {
+                return None;
+            };
+            if self.shared.disconnected.load(Ordering::Acquire) {
+                return None;
+            }
             map.insert(id, Arc::clone(&waiter));
         }
         let write_ok = serde_json::to_string(&payload).ok().is_some_and(|line| {
@@ -1441,11 +1522,19 @@ impl VpnProxyServer {
         let Ok(mut guard) = waiter.done.lock() else {
             return None;
         };
-        if guard.is_none() {
-            let Ok((g, _)) = waiter.cvar.wait_timeout(guard, timeout) else {
+        let deadline = std::time::Instant::now() + timeout;
+        while guard.is_none() {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            let Ok((g, res)) = waiter.cvar.wait_timeout(guard, remaining) else {
                 return None;
             };
             guard = g;
+            if res.timed_out() {
+                break;
+            }
         }
         if guard.is_none() {
             if let Ok(mut map) = self.shared.pending.lock() {
@@ -1475,11 +1564,18 @@ impl VpnProxyServer {
     }
 
     pub fn wait_for_startup_optimize(&self) {
-        let _ = self.call_rpc(serde_json::json!({ "cmd": "snapshot" }), Duration::from_secs(6));
+        let _ = self.call_rpc(
+            serde_json::json!({ "cmd": "wait_for_startup_optimize" }),
+            Duration::from_secs(10),
+        );
     }
 
     pub fn shutdown(&self) {
+        let was_shutting_down = self.shared.shutting_down.swap(true, Ordering::AcqRel);
         if let ProxyBackend::Sidecar { stdin, child, .. } = &self.backend {
+            if !was_shutting_down {
+                ACTIVE_VPN_SIDECARS.fetch_sub(1, Ordering::AcqRel);
+            }
             if let Ok(mut w) = stdin.lock() {
                 let _ = writeln!(w, r#"{{"id":0,"cmd":"shutdown"}}"#);
                 let _ = w.flush();
@@ -1745,5 +1841,52 @@ impl VpnProxyServer {
 impl Drop for VpnProxyServer {
     fn drop(&mut self) {
         self.shutdown();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_handle_sidecar_disconnect_unblocks_waiters_and_surfaces_error() {
+        let srv = VpnProxyServer::start_mock(VpnConfig {
+            enabled: true,
+            ..VpnConfig::default()
+        });
+        let waiter = Arc::new(PendingRpc {
+            done: Mutex::new(None),
+            cvar: Condvar::new(),
+        });
+        srv.shared.pending.lock().unwrap().insert(99, Arc::clone(&waiter));
+        let notified = Arc::new(AtomicBool::new(false));
+        let notified_cb = Arc::clone(&notified);
+        srv.set_on_state_change(Arc::new(move || {
+            notified_cb.store(true, Ordering::Release);
+        }));
+
+        handle_sidecar_disconnect(&srv.shared);
+
+        let reply = waiter.done.lock().unwrap().take().expect("waiter must be unblocked");
+        assert_eq!(reply.get("ok").and_then(|v| v.as_bool()), Some(false));
+        assert!(notified.load(Ordering::Acquire), "UI state callback must fire on crash");
+        assert!(
+            srv.snapshot()
+                .last_error
+                .as_deref()
+                .is_some_and(|e| e.contains("stopped unexpectedly")),
+            "snapshot must carry disconnect error"
+        );
+        assert!(
+            srv.chrome_summary()
+                .last_error
+                .as_deref()
+                .is_some_and(|e| e.contains("stopped unexpectedly")),
+            "chrome summary must carry disconnect error"
+        );
+        assert!(
+            srv.shared.disconnected.load(Ordering::Acquire),
+            "disconnect flag must be set so late call_rpc returns immediately"
+        );
     }
 }

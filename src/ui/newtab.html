@@ -2448,7 +2448,8 @@
         const activeSrv = Array.isArray(v.servers)
           ? v.servers.find((s) => s && s.id === v.active_server_id)
           : null;
-        const cc = (v.server_metrics && v.server_metrics[v.active_server_id] && v.server_metrics[v.active_server_id].country_code)
+        const cc = v.active_server_country
+          || (v.server_metrics && v.server_metrics[v.active_server_id] && v.server_metrics[v.active_server_id].country_code)
           || (activeSrv && (activeSrv.country_code || activeSrv.country))
           || '';
         statVpn.textContent = v.fallback_active ? 'DoH' : (cc || 'On');

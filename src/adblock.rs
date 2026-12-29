@@ -1294,7 +1294,7 @@ impl ShieldEngine {
             .is_some_and(|age| age < FILTER_REFRESH_INTERVAL)
     }
 
-    fn build_curl_args(url: &str, proxy_port: Option<u16>) -> Vec<String> {
+    fn build_curl_args(url: &str, proxy_port: Option<u16>, use_stdin_auth: bool) -> Vec<String> {
         let is_https = url
             .trim()
             .get(..8)
@@ -1317,13 +1317,21 @@ impl ShieldEngine {
             args.push(format!("http://127.0.0.1:{port}"));
             args.push("--noproxy".to_string());
             args.push(String::new());
+            if use_stdin_auth {
+                args.push("-K".to_string());
+                args.push("-".to_string());
+            }
         }
         args.push("--".to_string());
         args.push(url.to_string());
         args
     }
 
-    fn build_curl_command(url: &str, proxy_port: Option<u16>) -> Option<std::process::Command> {
+    fn build_curl_command(
+        url: &str,
+        proxy_port: Option<u16>,
+        use_stdin_auth: bool,
+    ) -> Option<std::process::Command> {
         let curl_path = std::env::var_os("SystemRoot")
             .or_else(|| std::env::var_os("WINDIR"))
             .map(PathBuf::from)
@@ -1334,7 +1342,7 @@ impl ShieldEngine {
             return None;
         }
         let mut cmd = std::process::Command::new(curl_path);
-        cmd.args(Self::build_curl_args(url, proxy_port));
+        cmd.args(Self::build_curl_args(url, proxy_port, use_stdin_auth));
         if proxy_port.is_some_and(|p| p != 0) {
             cmd.env_remove("NO_PROXY");
             cmd.env_remove("no_proxy");
@@ -1363,12 +1371,11 @@ impl ShieldEngine {
         if !is_http || trimmed.chars().any(char::is_control) {
             return None;
         }
-        let mut cmd = Self::build_curl_command(trimmed, proxy_port)?;
         let use_stdin_auth = proxy_port.is_some_and(|p| p != 0)
             && proxy_auth
                 .is_some_and(|a| !a.is_empty() && !a.chars().any(|c| c.is_control() || c == '"' || c == '\\'));
+        let mut cmd = Self::build_curl_command(trimmed, proxy_port, use_stdin_auth)?;
         if use_stdin_auth {
-            cmd.args(["-K", "-"]);
             cmd.stdin(std::process::Stdio::piped());
         }
         cmd.stdout(std::process::Stdio::piped())
@@ -3575,18 +3582,6 @@ impl ShieldEngine {
     const isAuthHost = /^(accounts|myaccount|ogs|studio|drive|docs|mail|classroom|calendar|meet|sites|keep|contacts|photos|play|clients[1-6])\.(google|youtube)\.com$/i.test(host) || host.endsWith('.accounts.google.com') || /^(appleid|idmsa|gsa)\.apple\.com$/i.test(host) || /(^|\.)(googleusercontent\.com|usercontent\.google\.com|gstatic\.com|x\.com|twitter\.com|twimg\.com|arkoselabs\.com|funcaptcha\.com|challenges\.cloudflare\.com|hcaptcha\.com|recaptcha\.net|microsoft\.com|cloud\.microsoft|microsoft365\.com|live\.com|microsoftonline\.com|microsoftonline\.us|b2clogin\.com|ciamlogin\.com|office\.com|office365\.com|outlook\.com|sharepoint\.com|onenote\.com|msauth\.net|msftauth\.net|msidentity\.com|msftidentity\.com|sfx\.ms|windows\.net|azure\.com|xbox\.com|xboxlive\.com|bing\.com|msn\.com|okta\.com|oktacdn\.com|auth0\.com|duosecurity\.com|stripe\.com|paypal\.com)$/i.test(host);
     if (isAuthHost || !/(^|\.)(youtube\.com|youtu\.be)$/i.test(host)) return;
 
-    try { Object.defineProperty(document, 'hidden', { get: () => false, configurable: true }); } catch (_) {}
-    try { Object.defineProperty(document, 'webkitHidden', { get: () => false, configurable: true }); } catch (_) {}
-    try { Object.defineProperty(document, 'visibilityState', { get: () => 'visible', configurable: true }); } catch (_) {}
-
-    const blockVisibilityEvent = (e) => {
-        try { e.stopImmediatePropagation(); } catch (_) {}
-    };
-    document.addEventListener('visibilitychange', blockVisibilityEvent, true);
-    document.addEventListener('webkitvisibilitychange', blockVisibilityEvent, true);
-    window.addEventListener('visibilitychange', blockVisibilityEvent, true);
-    window.addEventListener('webkitvisibilitychange', blockVisibilityEvent, true);
-
     const refreshLact = () => {
         try { window._lact = Date.now(); } catch (_) {}
     };
@@ -3596,7 +3591,7 @@ impl ShieldEngine {
         if (document.getElementsByTagName('yt-confirm-dialog-renderer').length || document.getElementsByTagName('ytmusic-you-there-renderer').length) {
             dismissYouThere();
         }
-    }, 5000);
+    }, 30000);
 
     function dismissYouThere() {
         try {
@@ -4319,8 +4314,9 @@ mod tests {
     fn test_yt_nonstop_script_prevents_youtube_pausing() {
         let engine = ShieldEngine::new();
         let enabled = engine.build_yt_nonstop_script(true);
-        assert!(enabled.contains("visibilityState"));
-        assert!(enabled.contains("visibilitychange"));
+        assert!(!enabled.contains("visibilityState"));
+        assert!(!enabled.contains("visibilitychange"));
+        assert!(!enabled.contains("document, 'hidden'"));
         assert!(enabled.contains("_lact"));
         assert!(enabled.contains("yt-confirm-dialog-renderer"));
         assert!(enabled.contains("ytmusic-you-there-renderer"));
@@ -5274,22 +5270,33 @@ stream.example.test##.Ads
     #[test]
     fn test_build_curl_args_and_loopback_proxy_routing() {
         let url = "https://easylist.to/easylist/easylist.txt";
-        let direct = ShieldEngine::build_curl_args(url, None);
+        let direct = ShieldEngine::build_curl_args(url, None, false);
         assert!(!direct.iter().any(|a| a == "--proxy"));
         assert_eq!(direct.last().map(String::as_str), Some(url));
 
-        let zero_port = ShieldEngine::build_curl_args(url, Some(0));
-        assert!(!zero_port.iter().any(|a| a == "--proxy"));
+        let zero_port = ShieldEngine::build_curl_args(url, Some(0), true);
+        assert!(!zero_port.iter().any(|a| a == "--proxy" || a == "-K"));
 
-        let proxied = ShieldEngine::build_curl_args(url, Some(41234));
+        let proxied = ShieldEngine::build_curl_args(url, Some(41234), true);
         let proxy_idx = proxied
             .iter()
             .position(|a| a == "--proxy")
             .expect("missing --proxy flag");
+        let k_idx = proxied
+            .iter()
+            .position(|a| a == "-K")
+            .expect("missing -K flag");
+        let dd_idx = proxied
+            .iter()
+            .position(|a| a == "--")
+            .expect("missing -- separator");
         assert_eq!(proxied[proxy_idx + 1], "http://127.0.0.1:41234");
-        assert_eq!(proxied.last().map(String::as_str), Some(url));
+        assert_eq!(proxied[k_idx + 1], "-");
+        assert!(k_idx + 1 < dd_idx, "-K - must appear before --: {proxied:?}");
+        assert_eq!(proxied.len(), dd_idx + 2);
+        assert_eq!(proxied[dd_idx + 1], url);
 
-        // Verify curl.exe actually sends the request through the local proxy listener.
+        // Verify curl.exe actually sends Proxy-Authorization through the local proxy listener.
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
         let port = listener.local_addr().unwrap().port();
         let (tx, rx) = std::sync::mpsc::channel();
@@ -5313,13 +5320,17 @@ stream.example.test##.Ads
         let fetched = ShieldEngine::fetch_url_via_system_curl(
             "http://netshield-proxy-test.invalid/list.txt",
             Some(port),
-            None,
+            Some("tpt:secret"),
         );
         handle.join().expect("proxy thread join");
         let raw_req = rx.recv().expect("received request");
         assert!(
             raw_req.starts_with("GET http://netshield-proxy-test.invalid/list.txt HTTP/1."),
             "unexpected proxy request: {raw_req}"
+        );
+        assert!(
+            raw_req.to_ascii_lowercase().contains("proxy-authorization: basic "),
+            "curl must send Proxy-Authorization via -K - before --: {raw_req}"
         );
         assert_eq!(fetched.as_deref(), Some("||blocked.test^\n"));
     }
@@ -5406,14 +5417,15 @@ stream.example.test##.Ads
     #[test]
     fn test_curl_neutralizes_no_proxy_when_proxy_port_is_set() {
         let url = "http://netshield-noproxy-test.invalid/list.txt";
-        let args = ShieldEngine::build_curl_args(url, Some(41234));
+        let args = ShieldEngine::build_curl_args(url, Some(41234), false);
         let noproxy_idx = args
             .iter()
             .position(|a| a == "--noproxy")
             .expect("missing --noproxy flag");
         assert_eq!(args[noproxy_idx + 1], "");
 
-        let cmd = ShieldEngine::build_curl_command(url, Some(41234)).expect("System32 curl.exe");
+        let cmd =
+            ShieldEngine::build_curl_command(url, Some(41234), false).expect("System32 curl.exe");
         let envs: Vec<(String, Option<String>)> = cmd
             .get_envs()
             .map(|(k, v)| {
@@ -5447,7 +5459,8 @@ stream.example.test##.Ads
             let _ = stream.write_all(resp.as_bytes());
         });
 
-        let mut proxied_cmd = ShieldEngine::build_curl_command(url, Some(port)).expect("System32 curl.exe");
+        let mut proxied_cmd =
+            ShieldEngine::build_curl_command(url, Some(port), false).expect("System32 curl.exe");
         proxied_cmd.env("NO_PROXY", "*").env("no_proxy", "*");
         let out = proxied_cmd.output().expect("run curl.exe");
         handle.join().expect("proxy thread join");
@@ -5489,11 +5502,13 @@ stream.example.test##.Ads
         ));
 
         // Curl args lock HTTPS URLs to HTTPS-only (no downgrade) and separate options from URL with `--`
-        let args = ShieldEngine::build_curl_args("https://easylist.to/easylist/easylist.txt", None);
+        let args =
+            ShieldEngine::build_curl_args("https://easylist.to/easylist/easylist.txt", None, false);
         assert!(args.windows(2).any(|w| w == ["--proto", "=https"]));
         assert!(args.windows(2).any(|w| w == ["--proto-redir", "=https"]));
         assert_eq!(args.get(args.len() - 2).map(String::as_str), Some("--"));
-        let http_args = ShieldEngine::build_curl_args("http://127.0.0.1:8080/list.txt", None);
+        let http_args =
+            ShieldEngine::build_curl_args("http://127.0.0.1:8080/list.txt", None, false);
         assert!(http_args.windows(2).any(|w| w == ["--proto", "=http,https"]));
         assert!(http_args.windows(2).any(|w| w == ["--proto-redir", "=http,https"]));
         assert!(ShieldEngine::fetch_url_via_system_curl("file:///C:/Windows/win.ini", None, None).is_none());

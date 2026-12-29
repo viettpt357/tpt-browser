@@ -38,23 +38,32 @@ jobs:
       - name: Run unit tests
         run: cargo test --workspace --locked --quiet
       - name: Run clippy
-        run: cargo clippy --workspace --locked --all-targets -- -D warnings
-      - name: Build release binaries and verify standalone WebView2Loader link
+        run: |
+          cargo clippy --workspace --locked --all-targets -- -D warnings
+          cargo clippy --workspace --locked --all-targets --features e2e-loopback-doh -- -D warnings
+      - name: Build release binaries and verify PE hardening
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           cargo build --workspace --locked --release
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $raw = & objdump -p target/release/tpt-browser.exe
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $imports = $raw | Select-String -Pattern "DLL Name:"
-          if (-not $imports) {
-            Write-Error "objdump returned no DLL imports for target/release/tpt-browser.exe"
-            exit 1
-          }
-          if ($imports -match "WebView2Loader") {
-            Write-Error "Unexpected dynamic WebView2Loader import found!"
-            exit 1
+          foreach ($exe in @("target/release/tpt-browser.exe", "target/release/tpt-vpn.exe")) {
+            $raw = & objdump -p $exe
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $imports = $raw | Select-String -Pattern "DLL Name:"
+            if (-not $imports) {
+              Write-Error "objdump returned no DLL imports for $exe"
+              exit 1
+            }
+            if ($exe -like "*tpt-browser.exe" -and ($imports -match "WebView2Loader")) {
+              Write-Error "Unexpected dynamic WebView2Loader import found in $exe!"
+              exit 1
+            }
+            $loadCfg = $raw | Select-String -Pattern "Entry a\s+([0-9a-fA-F]+)\s+([0-9a-fA-F]+)\s+Load Configuration Directory"
+            if (-not $loadCfg -or $loadCfg.Line -match "Entry a\s+0+\s+0+") {
+              Write-Error "$exe is missing PE Load Configuration Directory (DependentLoadFlags hardening)!"
+              exit 1
+            }
           }
       - name: Run E2E harness self-check and UI regression tests
         shell: pwsh

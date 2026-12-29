@@ -2987,6 +2987,308 @@ pub fn query_system_memory_power_state() -> Option<SystemMemoryPowerState> {
     })
 }
 
+#[cfg(test)]
+pub fn is_rect_fully_covered(
+    target: (i32, i32, i32, i32),
+    occluders: &[(i32, i32, i32, i32)],
+) -> bool {
+    let (tl, tt, tr, tb) = target;
+    if tr <= tl || tb <= tt {
+        return true;
+    }
+    let mut uncovered = vec![target];
+    for &(ol, ot, or_, ob) in occluders {
+        if or_ <= ol || ob <= ot {
+            continue;
+        }
+        let mut next = Vec::with_capacity(uncovered.len());
+        for (l, t, r, b) in uncovered {
+            let il = l.max(ol);
+            let it = t.max(ot);
+            let ir = r.min(or_);
+            let ib = b.min(ob);
+            if ir <= il || ib <= it {
+                next.push((l, t, r, b));
+                continue;
+            }
+            if t < it {
+                next.push((l, t, r, it));
+            }
+            if ib < b {
+                next.push((l, ib, r, b));
+            }
+            if l < il {
+                next.push((l, it, il, ib));
+            }
+            if ir < r {
+                next.push((ir, it, r, ib));
+            }
+        }
+        uncovered = next;
+        if uncovered.is_empty() {
+            return true;
+        }
+    }
+    false
+}
+
+pub fn is_window_occluded(window: &Window) -> bool {
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Rect {
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+    }
+    #[repr(C)]
+    struct MonitorInfo {
+        cb_size: u32,
+        rc_monitor: Rect,
+        rc_work: Rect,
+        dw_flags: u32,
+    }
+    struct RgnGuard(isize);
+    impl Drop for RgnGuard {
+        fn drop(&mut self) {
+            if self.0 != 0 {
+                unsafe {
+                    let _ = DeleteObject(self.0);
+                }
+            }
+        }
+    }
+
+    const DWMWA_EXTENDED_FRAME_BOUNDS: u32 = 9;
+    const DWMWA_CLOAKED: u32 = 14;
+    const GW_HWNDPREV: u32 = 3;
+    const GWL_EXSTYLE: i32 = -20;
+    const WS_EX_TRANSPARENT: isize = 0x0000_0020;
+    const WS_EX_TOOLWINDOW: isize = 0x0000_0080;
+    const WS_EX_LAYERED: isize = 0x0008_0000;
+    const LWA_COLORKEY: u32 = 0x0000_0001;
+    const LWA_ALPHA: u32 = 0x0000_0002;
+    const MONITOR_DEFAULTTONEAREST: u32 = 2;
+    const NULLREGION: i32 = 1;
+    const RGN_DIFF: i32 = 4;
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn IsIconic(hwnd: isize) -> i32;
+        fn IsWindowVisible(hwnd: isize) -> i32;
+        fn GetWindow(hwnd: isize, u_cmd: u32) -> isize;
+        fn GetWindowLongPtrW(hwnd: isize, index: i32) -> isize;
+        fn GetWindowRect(hwnd: isize, lp_rect: *mut Rect) -> i32;
+        fn GetLayeredWindowAttributes(
+            hwnd: isize,
+            pcr_key: *mut u32,
+            pb_alpha: *mut u8,
+            pdw_flags: *mut u32,
+        ) -> i32;
+        fn MonitorFromWindow(hwnd: isize, dw_flags: u32) -> isize;
+        fn GetMonitorInfoW(h_monitor: isize, lpmi: *mut MonitorInfo) -> i32;
+    }
+    #[link(name = "dwmapi")]
+    extern "system" {
+        fn DwmGetWindowAttribute(
+            hwnd: isize,
+            dw_attribute: u32,
+            pv_attribute: *mut std::ffi::c_void,
+            cb_attribute: u32,
+        ) -> i32;
+    }
+    #[link(name = "gdi32")]
+    extern "system" {
+        fn CreateRectRgn(x1: i32, y1: i32, x2: i32, y2: i32) -> isize;
+        fn CombineRgn(hrgn_dest: isize, hrgn_src1: isize, hrgn_src2: isize, i_mode: i32) -> i32;
+        fn DeleteObject(ho: isize) -> i32;
+    }
+
+    let hwnd = window.hwnd();
+    if hwnd == 0 {
+        return true;
+    }
+    unsafe {
+        if IsIconic(hwnd) != 0 || IsWindowVisible(hwnd) == 0 {
+            return true;
+        }
+        let mut cloaked: u32 = 0;
+        if DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAKED,
+            (&mut cloaked as *mut u32).cast(),
+            std::mem::size_of::<u32>() as u32,
+        ) == 0
+            && cloaked != 0
+        {
+            return true;
+        }
+        let frame_rect = |h: isize| -> Option<Rect> {
+            let mut r = Rect {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            };
+            if DwmGetWindowAttribute(
+                h,
+                DWMWA_EXTENDED_FRAME_BOUNDS,
+                (&mut r as *mut Rect).cast(),
+                std::mem::size_of::<Rect>() as u32,
+            ) == 0
+                || GetWindowRect(h, &mut r) != 0
+            {
+                Some(r)
+            } else {
+                None
+            }
+        };
+        let Some(mut target) = frame_rect(hwnd) else {
+            return false;
+        };
+        let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        if mon != 0 {
+            let mut mi = MonitorInfo {
+                cb_size: std::mem::size_of::<MonitorInfo>() as u32,
+                rc_monitor: Rect {
+                    left: 0,
+                    top: 0,
+                    right: 0,
+                    bottom: 0,
+                },
+                rc_work: Rect {
+                    left: 0,
+                    top: 0,
+                    right: 0,
+                    bottom: 0,
+                },
+                dw_flags: 0,
+            };
+            if GetMonitorInfoW(mon, &mut mi) != 0 {
+                target.left = target.left.max(mi.rc_monitor.left);
+                target.top = target.top.max(mi.rc_monitor.top);
+                target.right = target.right.min(mi.rc_monitor.right);
+                target.bottom = target.bottom.min(mi.rc_monitor.bottom);
+            }
+        }
+        if target.right <= target.left || target.bottom <= target.top {
+            return true;
+        }
+        let uncovered = RgnGuard(CreateRectRgn(
+            target.left,
+            target.top,
+            target.right,
+            target.bottom,
+        ));
+        if uncovered.0 == 0 {
+            return false;
+        }
+        let mut cur = GetWindow(hwnd, GW_HWNDPREV);
+        for _ in 0..512 {
+            if cur == 0 {
+                break;
+            }
+            let next = GetWindow(cur, GW_HWNDPREV);
+            if IsWindowVisible(cur) == 0 || IsIconic(cur) != 0 {
+                cur = next;
+                continue;
+            }
+            let mut c_cloaked: u32 = 0;
+            if DwmGetWindowAttribute(
+                cur,
+                DWMWA_CLOAKED,
+                (&mut c_cloaked as *mut u32).cast(),
+                std::mem::size_of::<u32>() as u32,
+            ) == 0
+                && c_cloaked != 0
+            {
+                cur = next;
+                continue;
+            }
+            let ex_style = GetWindowLongPtrW(cur, GWL_EXSTYLE);
+            if (ex_style & (WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT)) != 0 {
+                cur = next;
+                continue;
+            }
+            if (ex_style & WS_EX_LAYERED) != 0 {
+                let mut key: u32 = 0;
+                let mut alpha: u8 = 0;
+                let mut flags: u32 = 0;
+                let ok = GetLayeredWindowAttributes(cur, &mut key, &mut alpha, &mut flags) != 0;
+                if !ok
+                    || (flags & LWA_COLORKEY) != 0
+                    || ((flags & LWA_ALPHA) != 0 && alpha < 255)
+                {
+                    cur = next;
+                    continue;
+                }
+            }
+            if let Some(r) = frame_rect(cur) {
+                if r.right > r.left && r.bottom > r.top {
+                    let occ = RgnGuard(CreateRectRgn(r.left, r.top, r.right, r.bottom));
+                    if occ.0 != 0 {
+                        let kind = CombineRgn(uncovered.0, uncovered.0, occ.0, RGN_DIFF);
+                        if kind == NULLREGION {
+                            return true;
+                        }
+                    }
+                }
+            }
+            cur = next;
+        }
+    }
+    false
+}
+
+pub fn set_current_process_efficiency_mode(enabled: bool) {
+    use std::sync::atomic::{AtomicU8, Ordering};
+    // 0 = unset, 1 = off, 2 = on
+    static STATE: AtomicU8 = AtomicU8::new(0);
+    let desired = if enabled { 2u8 } else { 1u8 };
+    if STATE.load(Ordering::Relaxed) == desired {
+        return;
+    }
+    #[repr(C)]
+    struct ProcessPowerThrottlingState {
+        version: u32,
+        control_mask: u32,
+        state_mask: u32,
+    }
+    const PROCESS_POWER_THROTTLING_INFO_CLASS: u32 = 4;
+    const PROCESS_POWER_THROTTLING_CURRENT_VERSION: u32 = 1;
+    const PROCESS_POWER_THROTTLING_EXECUTION_SPEED: u32 = 0x1;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentProcess() -> isize;
+        fn SetProcessInformation(
+            h_process: isize,
+            process_information_class: u32,
+            process_information: *const std::ffi::c_void,
+            process_information_size: u32,
+        ) -> i32;
+    }
+    let throttle = ProcessPowerThrottlingState {
+        version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+        control_mask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+        state_mask: if enabled {
+            PROCESS_POWER_THROTTLING_EXECUTION_SPEED
+        } else {
+            0
+        },
+    };
+    let ok = unsafe {
+        SetProcessInformation(
+            GetCurrentProcess(),
+            PROCESS_POWER_THROTTLING_INFO_CLASS,
+            (&throttle as *const ProcessPowerThrottlingState).cast(),
+            std::mem::size_of::<ProcessPowerThrottlingState>() as u32,
+        ) != 0
+    };
+    if ok {
+        STATE.store(desired, Ordering::Relaxed);
+    }
+}
+
 pub fn close_hwnd(hwnd: isize) {
     if hwnd == 0 {
         return;
@@ -3161,5 +3463,20 @@ mod tests {
         assert!(!is_devtools_window_candidate("Chrome_WidgetWin_1", "日本語テスト"));
         assert!(!is_devtools_window_candidate("Chrome_WidgetWin_1", "あいうえお"));
         assert_eq!(find_devtools_hwnd(None, &[]), None);
+    }
+
+    #[test]
+    fn test_is_rect_fully_covered() {
+        // Single covering window
+        assert!(is_rect_fully_covered((10, 10, 110, 110), &[(0, 0, 200, 200)]));
+        // 2x2 tiled windows covering target exactly
+        assert!(is_rect_fully_covered(
+            (0, 0, 100, 100),
+            &[(0, 0, 50, 50), (50, 0, 100, 50), (0, 50, 50, 100), (50, 50, 100, 100)]
+        ));
+        // Partial coverage leaving a 1px sliver
+        assert!(!is_rect_fully_covered((0, 0, 100, 100), &[(0, 0, 99, 100)]));
+        // Empty target rect is trivially covered
+        assert!(is_rect_fully_covered((50, 50, 50, 100), &[]));
     }
 }
