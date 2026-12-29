@@ -16,6 +16,7 @@ jobs:
     permissions:
       contents: read
       checks: write
+      issues: write
     steps:
       - uses: actions/checkout@v4
       - name: Install pinned Rust toolchain
@@ -35,14 +36,14 @@ jobs:
         run: rustup toolchain install 1.100.0-x86_64-pc-windows-gnu --component clippy
       - uses: Swatinem/rust-cache@v2
       - name: Run unit tests
-        run: cargo test --locked --quiet
+        run: cargo test --workspace --locked --quiet
       - name: Run clippy
-        run: cargo clippy --locked --all-targets -- -D warnings
-      - name: Build release binary and verify standalone WebView2Loader link
+        run: cargo clippy --workspace --locked --all-targets -- -D warnings
+      - name: Build release binaries and verify standalone WebView2Loader link
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          cargo build --locked --release
+          cargo build --workspace --locked --release
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $raw = & objdump -p target/release/tpt-browser.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -66,6 +67,8 @@ jobs:
             tests.e2e_vpn.test_tier1_features.TestTier1F2VpnMenuPopup `
             tests.e2e_vpn.test_tier1_features.TestTier1F3SettingsSection `
             tests.e2e_vpn.test_tier1_features.TestTier1F4OutOfBoxConnectivity.test_f4_03_ui_displays_direct_doh_or_fallback_reachable_status `
-            tests.e2e_vpn.test_tier2_boundaries.TestTier2F1ToolbarBoundaries -v
+            tests.e2e_vpn.test_tier2_boundaries.TestTier2F1ToolbarBoundaries `
+            tests.e2e_vpn.test_tier2_boundaries.TestTier2F2VpnMenuBoundaries `
+            tests.e2e_vpn.test_tier2_boundaries.TestTier2F3SettingsBoundaries -v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tests/e2e_vpn/run_e2e.py --tier=4 --binary target/release/tpt-browser.exe --offline -v

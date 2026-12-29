@@ -217,6 +217,29 @@ pub(super) fn shared_doh_winhttp_session() -> Result<*mut std::ffi::c_void, Stri
     }
 }
 
+fn validate_https_connect_host(connect_host: &str, port: u16, label: &str) -> Result<(), String> {
+    let lookup_host = connect_host.trim_matches(['[', ']']);
+    let resolved: Vec<std::net::SocketAddr> = if let Ok(ip) = lookup_host.parse::<std::net::IpAddr>() {
+        vec![std::net::SocketAddr::new(ip, port)]
+    } else {
+        use std::net::ToSocketAddrs;
+        (lookup_host, port)
+            .to_socket_addrs()
+            .map(|iter| iter.collect())
+            .map_err(|e| format!("{label} DNS resolution failed for {connect_host}: {e}"))?
+    };
+    if resolved.is_empty()
+        || resolved
+            .iter()
+            .any(|addr| crate::helpers::is_non_public_ip(addr.ip()))
+    {
+        return Err(format!(
+            "{label} host '{connect_host}' resolves to a disallowed private/local IP"
+        ));
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn winhttp_request(
     session_raw: *mut std::ffi::c_void,
@@ -248,20 +271,7 @@ fn winhttp_request(
         .unwrap_or(if is_https { 443 } else { 80 });
     // Reject custom HTTPS DoH/fetch hostnames that resolve to private/loopback/metadata IPs (SSRF/rebinding).
     if is_https && connect_host.eq_ignore_ascii_case(raw_host) {
-        use std::net::ToSocketAddrs;
-        let resolved: Vec<std::net::SocketAddr> = (connect_host, port)
-            .to_socket_addrs()
-            .map(|iter| iter.collect())
-            .map_err(|e| format!("{label} DNS resolution failed for {connect_host}: {e}"))?;
-        if resolved.is_empty()
-            || resolved
-                .iter()
-                .any(|addr| crate::url_cleaner::is_non_public_ip(addr.ip()))
-        {
-            return Err(format!(
-                "{label} host '{connect_host}' resolves to a disallowed private/local IP"
-            ));
-        }
+        validate_https_connect_host(connect_host, port, label)?;
     }
     let mut path_query = parsed.path().to_string();
     if path_query.is_empty() {
@@ -569,6 +579,16 @@ mod tests {
         // Header with QR=1, RCODE=3 (NXDOMAIN)
         let nx_pkt = [0x00, 0x00, 0x81, 0x83, 0, 0, 0, 0, 0, 0, 0, 0];
         assert_eq!(parse_dns_response(&nx_pkt, 0).unwrap_err(), "NXDOMAIN");
+    }
+
+    #[test]
+    fn test_validate_https_connect_host_accepts_public_ipv6_literal_and_rejects_private() {
+        assert!(validate_https_connect_host("[2606:4700:4700::1111]", 443, "DoH").is_ok());
+        assert!(validate_https_connect_host("1.1.1.1", 443, "DoH").is_ok());
+        assert!(validate_https_connect_host("[::1]", 443, "DoH").is_err());
+        assert!(validate_https_connect_host("[fd00::1]", 443, "DoH").is_err());
+        assert!(validate_https_connect_host("[fe80::1]", 443, "DoH").is_err());
+        assert!(validate_https_connect_host("127.0.0.1", 443, "DoH").is_err());
     }
 }
 

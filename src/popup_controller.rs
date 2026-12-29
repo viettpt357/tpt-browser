@@ -83,12 +83,6 @@ impl BrowserController {
         }
     }
 
-    pub(super) fn dismiss_active_permission_prompt_only(&mut self) {
-        if let Some(active) = self.active_permission_prompt.take() {
-            complete_pending_permission_request(active.request_id, false, false);
-        }
-    }
-
     pub(super) fn hide_bookmark_popup_inner(&mut self, from_blur: bool, cancel_page_menu: bool) {
         let was_perm_prompt = self
             .bookmark_popup
@@ -99,9 +93,7 @@ impl BrowserController {
             cancel_pending_page_context_menu();
             self.last_page_context_menu = None;
         }
-        if from_blur && was_perm_prompt {
-            self.dismiss_active_permission_prompt_only();
-        } else if !from_blur {
+        if !from_blur || was_perm_prompt {
             self.cancel_all_permission_prompts();
         }
     }
@@ -942,6 +934,7 @@ impl BrowserController {
             open_mode: None,
             open_folder_id: None,
             last_blur_hide: None,
+            hidden_since: None,
         })
     }
 
@@ -1027,9 +1020,15 @@ impl BrowserController {
                 open_mode: Some("extension_popup".to_string()),
                 open_folder_id: None,
                 last_blur_hide: None,
+                hidden_since: None,
             });
         }
-        self.extension_popup.as_mut().map(|p| (p, newly_created))
+        self.extension_popup.as_mut().map(|p| {
+            if !newly_created {
+                Self::wake_owned_popup(p);
+            }
+            (p, newly_created)
+        })
     }
 
     pub(super) fn show_extension_popup(
@@ -1089,7 +1088,9 @@ impl BrowserController {
         target_loop: &EventLoopWindowTarget<UserEvent>,
     ) -> Option<&mut FloatingPopupHost> {
         let is_light = self.is_light_popup_theme();
+        let mut newly_created = false;
         if self.bookmark_popup.is_none() {
+            newly_created = true;
             self.bookmark_popup = Self::create_owned_popup(
                 &self.window,
                 target_loop,
@@ -1107,6 +1108,11 @@ impl BrowserController {
                 |raw| WindowEventKind::PopupIpcMessage { raw },
             );
         }
+        if !newly_created {
+            if let Some(p) = self.bookmark_popup.as_mut() {
+                Self::wake_owned_popup(p);
+            }
+        }
         self.bookmark_popup.as_mut()
     }
 
@@ -1115,7 +1121,9 @@ impl BrowserController {
         target_loop: &EventLoopWindowTarget<UserEvent>,
     ) -> Option<&mut FloatingPopupHost> {
         let is_light = self.is_light_popup_theme();
+        let mut newly_created = false;
         if self.settings_popup.is_none() {
+            newly_created = true;
             self.settings_popup = Self::create_owned_popup(
                 &self.window,
                 target_loop,
@@ -1133,6 +1141,11 @@ impl BrowserController {
                 |raw| WindowEventKind::SettingsPopupIpcMessage { raw },
             );
         }
+        if !newly_created {
+            if let Some(p) = self.settings_popup.as_mut() {
+                Self::wake_owned_popup(p);
+            }
+        }
         self.settings_popup.as_mut()
     }
 
@@ -1141,7 +1154,9 @@ impl BrowserController {
         target_loop: &EventLoopWindowTarget<UserEvent>,
     ) -> Option<&mut FloatingPopupHost> {
         let is_light = self.is_light_popup_theme();
+        let mut newly_created = false;
         if self.tab_hover_popup.is_none() {
+            newly_created = true;
             self.tab_hover_popup = Self::create_owned_popup(
                 &self.window,
                 target_loop,
@@ -1159,6 +1174,11 @@ impl BrowserController {
                 |raw| WindowEventKind::TabHoverPopupIpcMessage { raw },
             );
         }
+        if !newly_created {
+            if let Some(p) = self.tab_hover_popup.as_mut() {
+                Self::wake_owned_popup(p);
+            }
+        }
         self.tab_hover_popup.as_mut()
     }
 
@@ -1167,7 +1187,9 @@ impl BrowserController {
         target_loop: &EventLoopWindowTarget<UserEvent>,
     ) -> Option<&mut FloatingPopupHost> {
         let is_light = self.is_light_popup_theme();
+        let mut newly_created = false;
         if self.omnibox_popup.is_none() {
+            newly_created = true;
             self.omnibox_popup = Self::create_owned_popup(
                 &self.window,
                 target_loop,
@@ -1184,6 +1206,11 @@ impl BrowserController {
                 self.proxy.clone(),
                 |raw| WindowEventKind::OmniboxPopupIpcMessage { raw },
             );
+        }
+        if !newly_created {
+            if let Some(p) = self.omnibox_popup.as_mut() {
+                Self::wake_owned_popup(p);
+            }
         }
         self.omnibox_popup.as_mut()
     }

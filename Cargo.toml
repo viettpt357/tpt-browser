@@ -1,3 +1,6 @@
+[workspace]
+members = [".", "crates/tpt-vpn"]
+
 [package]
 name = "tpt-browser"
 version = "0.1.0"

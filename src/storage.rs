@@ -791,6 +791,15 @@ fn default_idle_hibernate_minutes() -> u32 {
     15
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IdleHibernateMode {
+    #[default]
+    Minutes,
+    Seconds30,
+    Auto,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum AccentColor {
@@ -1092,6 +1101,8 @@ pub struct BrowserState {
     pub default_zoom_percent: u16,
     #[serde(default = "default_idle_hibernate_minutes")]
     pub idle_hibernate_minutes: u32,
+    #[serde(default)]
+    pub idle_hibernate_mode: IdleHibernateMode,
     #[serde(default = "default_true")]
     pub strip_tracking_params: bool,
     #[serde(default)]
@@ -1114,6 +1125,8 @@ pub struct BrowserState {
     pub shortcut_overrides: BTreeMap<String, String>,
     #[serde(default)]
     pub vpn: crate::vpn::VpnConfig,
+    #[serde(default)]
+    pub vpn_addon_enabled: bool,
     #[serde(default = "default_split_ratio")]
     pub split_ratio: f64,
     #[serde(default)]
@@ -1182,6 +1195,7 @@ impl Default for BrowserState {
             tab_hover_preview_enabled: true,
             default_zoom_percent: 100,
             idle_hibernate_minutes: 15,
+            idle_hibernate_mode: IdleHibernateMode::Minutes,
             strip_tracking_params: true,
             fingerprint_protection: FingerprintProtection::Scramble,
             theme: BrowserTheme::Default,
@@ -1193,6 +1207,7 @@ impl Default for BrowserState {
             auto_update_on_exit: true,
             shortcut_overrides: BTreeMap::new(),
             vpn: crate::vpn::VpnConfig::default(),
+            vpn_addon_enabled: false,
             split_ratio: 0.5,
             vertical_tabs: false,
             vertical_tabs_collapsed: false,
@@ -1298,6 +1313,7 @@ impl BrowserState {
         self.homepage_url = defaults.homepage_url;
         self.default_zoom_percent = defaults.default_zoom_percent;
         self.idle_hibernate_minutes = defaults.idle_hibernate_minutes;
+        self.idle_hibernate_mode = defaults.idle_hibernate_mode;
         self.vertical_tabs = defaults.vertical_tabs;
         self.vertical_tabs_collapsed = defaults.vertical_tabs_collapsed;
         self.split_ratio = defaults.split_ratio;
@@ -1309,6 +1325,7 @@ impl BrowserState {
         self.block_local_network = defaults.block_local_network;
         self.smartscreen_protection = defaults.smartscreen_protection;
         self.vpn_sync_timezone = defaults.vpn_sync_timezone;
+        self.vpn_addon_enabled = defaults.vpn_addon_enabled;
         self.send_dnt = defaults.send_dnt;
         self.yt_nonstop_enabled = defaults.yt_nonstop_enabled;
         self.clear_cookies_on_exit = defaults.clear_cookies_on_exit;
@@ -1505,13 +1522,16 @@ impl BrowserState {
         String::from_utf8(bytes).map_err(|_| "Corrupt credential encoding".to_string())
     }
 
-    pub fn export_credentials_csv(&self) -> String {
+    pub fn export_credentials_csv(&self) -> (String, usize) {
         let mut out = String::from("name,url,username,password\r\n");
+        let mut skipped = 0usize;
         for cred in &self.credentials {
             let Ok(bytes) = dpapi_decrypt(&cred.password_enc) else {
+                skipped += 1;
                 continue;
             };
             let Ok(password) = String::from_utf8(bytes) else {
+                skipped += 1;
                 continue;
             };
             let host = extract_host(&cred.origin).unwrap_or_else(|| cred.origin.clone());
@@ -1524,14 +1544,14 @@ impl BrowserState {
             out.push_str(&csv_escape_field(&password));
             out.push_str("\r\n");
         }
-        out
+        (out, skipped)
     }
 
-    pub fn import_credentials_csv(&mut self, csv: &str, now_unix: u64) -> usize {
+    pub fn import_credentials_csv(&mut self, csv: &str, now_unix: u64) -> (usize, usize) {
         let csv = csv.trim_start_matches('\u{feff}');
         let rows = parse_rfc4180_csv(csv);
         let Some(header) = rows.first() else {
-            return 0;
+            return (0, 0);
         };
         let mut url_idx = None;
         let mut user_idx = None;
@@ -1546,21 +1566,27 @@ impl BrowserState {
             }
         }
         let (Some(ui), Some(pi)) = (url_idx, pass_idx) else {
-            return 0;
+            return (0, 0);
         };
         let mut imported = 0usize;
+        let mut failed = 0usize;
         for row in rows.iter().skip(1) {
             let url = row.get(ui).map(|s| s.as_str()).unwrap_or("");
             let user = user_idx.and_then(|i| row.get(i)).map(|s| s.as_str()).unwrap_or("");
             let pass = row.get(pi).map(|s| s.as_str()).unwrap_or("");
+            if url.trim().is_empty() && pass.is_empty() {
+                continue;
+            }
             if !url.trim().is_empty()
                 && !pass.is_empty()
                 && self.upsert_credential(None, url, user, pass, now_unix).is_ok()
             {
                 imported += 1;
+            } else {
+                failed += 1;
             }
         }
-        imported
+        (imported, failed)
     }
 }
 
@@ -2155,7 +2181,13 @@ fn save_json_to(path: &Path, json: &str) -> std::io::Result<()> {
     }
     let seq = SAVE_SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp_path = path.with_extension(format!("json.{}.{seq}.tmp", std::process::id()));
-    if let Err(e) = std::fs::write(&tmp_path, json) {
+    let write_res = (|| -> std::io::Result<()> {
+        use std::io::Write;
+        let mut f = std::fs::File::create(&tmp_path)?;
+        f.write_all(json.as_bytes())?;
+        f.sync_all()
+    })();
+    if let Err(e) = write_res {
         let _ = std::fs::remove_file(&tmp_path);
         return Err(e);
     }
@@ -4652,11 +4684,12 @@ mod tests {
         let mut st = BrowserState::default();
         st.upsert_credential(None, "https://example.com", "alice,1", "p@ss\"word", 100)
             .unwrap();
-        let csv = st.export_credentials_csv();
+        let (csv, skipped) = st.export_credentials_csv();
+        assert_eq!(skipped, 0);
         assert!(csv.starts_with("name,url,username,password"));
 
         let mut st2 = BrowserState::default();
-        assert_eq!(st2.import_credentials_csv(&csv, 200), 1);
+        assert_eq!(st2.import_credentials_csv(&csv, 200), (1, 0));
         assert_eq!(st2.credentials.len(), 1);
         assert_eq!(st2.credentials[0].username, "alice,1");
         assert_eq!(st2.decrypt_credential(st2.credentials[0].id).unwrap(), "p@ss\"word");
@@ -4747,9 +4780,10 @@ mod tests {
             st.upsert_credential(None, url, user, pass, 100 + i as u64)
                 .unwrap();
         }
-        let csv = st.export_credentials_csv();
+        let (csv, skipped) = st.export_credentials_csv();
+        assert_eq!(skipped, 0);
         let mut imported = BrowserState::default();
-        assert_eq!(imported.import_credentials_csv(&csv, 200), cases.len());
+        assert_eq!(imported.import_credentials_csv(&csv, 200), (cases.len(), 0));
         for (url, user, pass) in cases {
             let cred = imported
                 .credentials
@@ -4822,7 +4856,7 @@ mod tests {
         // UTF-8 BOM before quoted CSV header must parse quotes cleanly
         let mut st = BrowserState::default();
         let bom_csv = "\u{feff}\"url\",\"username\",\"password\"\r\n\"https://example.com\",\"alice\",\"secret123\"\r\n";
-        assert_eq!(st.import_credentials_csv(bom_csv, 100), 1);
+        assert_eq!(st.import_credentials_csv(bom_csv, 100), (1, 0));
         assert_eq!(st.credentials.len(), 1);
         assert_eq!(st.credentials[0].origin, "https://example.com");
         assert_eq!(st.credentials[0].username, "alice");

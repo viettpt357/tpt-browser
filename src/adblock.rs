@@ -1213,6 +1213,14 @@ impl ShieldEngine {
         Arc::new(move |host, mode| shield.classify_netshield_host(host, mode))
     }
 
+    pub fn netshield_domain_sets(&self) -> (HashSet<String>, HashSet<String>, HashSet<String>) {
+        (
+            self.malware_domain_set.iter().map(|s| (*s).to_string()).collect(),
+            self.tracker_domain_set.iter().map(|s| (*s).to_string()).collect(),
+            self.domain_set.iter().map(|s| (*s).to_string()).collect(),
+        )
+    }
+
     pub fn status_flags(&self) -> (bool, bool) {
         let loaded = self.engine.read().ok().is_some_and(|g| g.is_some());
         let updating = self.refreshing.load(Ordering::Relaxed);

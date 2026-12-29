@@ -10,6 +10,9 @@ pub const GITHUB_RELEASES_LATEST_URL: &str =
 pub const EXE_ASSET_NAME: &str = "tpt-browser.exe";
 pub const SHA256_ASSET_NAME: &str = "tpt-browser.exe.sha256";
 pub const SIG_ASSET_NAME: &str = "tpt-browser.exe.sig";
+pub const VPN_ADDON_EXE_NAME: &str = "tpt-vpn.exe";
+pub const VPN_ADDON_SHA256_NAME: &str = "tpt-vpn.exe.sha256";
+pub const VPN_ADDON_SIG_NAME: &str = "tpt-vpn.exe.sig";
 /// Uncompressed ECDSA P-256 release signing public key as 130 hex chars (`04` || X || Y).
 /// Leave empty until you generate your own offline signing keypair and embed its public key here.
 /// Empty/invalid keys fail closed so auto-updates are never staged without a valid signature.
@@ -464,7 +467,12 @@ fn system_curl_path() -> Result<PathBuf, String> {
     }
 }
 
-fn build_curl_cmd(url: &str, fail_on_http_error: bool, github_api_accept: bool) -> Result<Command, String> {
+fn build_curl_cmd(
+    url: &str,
+    fail_on_http_error: bool,
+    github_api_accept: bool,
+    extra_args: &[&str],
+) -> Result<Command, String> {
     let curl_path = system_curl_path()?;
     let mut cmd = Command::new(curl_path);
     let flags = if fail_on_http_error { "-fsS" } else { "-sS" };
@@ -486,6 +494,7 @@ fn build_curl_cmd(url: &str, fail_on_http_error: bool, github_api_accept: bool) 
     if github_api_accept {
         cmd.args(["-H", "Accept: application/vnd.github+json"]);
     }
+    cmd.args(extra_args);
     cmd.args(["--", url]);
     #[cfg(windows)]
     {
@@ -550,9 +559,8 @@ fn resolve_trusted_redirect_url(start_url: &str, github_api_accept: bool) -> Res
                 .ok()
                 .and_then(|u| u.host_str().map(|h| h.eq_ignore_ascii_case("api.github.com")))
                 .unwrap_or(false);
-        let mut cmd = build_curl_cmd(&current, false, use_gh_accept)?;
         // Use a 1-byte GET range instead of HEAD so GET-only pre-signed CDN URLs do not 403.
-        cmd.args(["-D", "-", "-o", "NUL", "-r", "0-0"]);
+        let mut cmd = build_curl_cmd(&current, false, use_gh_accept, &["-D", "-", "-o", "NUL", "-r", "0-0"])?;
         let out = cmd.output().map_err(|e| format!("curl failed: {e}"))?;
         if !out.status.success() {
             return Err(format!(
@@ -590,10 +598,9 @@ fn fetch_bounded_bytes(url: &str, max_bytes: usize, github_api_accept: bool) -> 
             .ok()
             .and_then(|u| u.host_str().map(|h| h.eq_ignore_ascii_case("api.github.com")))
             .unwrap_or(false);
-    let mut cmd = build_curl_cmd(&final_url, true, use_gh_accept)?;
-    cmd.arg("--max-filesize")
-        .arg(max_bytes.to_string())
-        .stdout(std::process::Stdio::piped())
+    let max_str = max_bytes.to_string();
+    let mut cmd = build_curl_cmd(&final_url, true, use_gh_accept, &["--max-filesize", &max_str])?;
+    cmd.stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null());
     let mut child = cmd.spawn().map_err(|e| format!("curl failed: {e}"))?;
     let mut stdout = child
@@ -626,10 +633,9 @@ fn fetch_url_to_file(url: &str, dest: &Path, max_bytes: u64) -> Result<(), Strin
     if !is_trusted_release_url(&final_url) {
         return Err("Untrusted update URL".to_string());
     }
-    let mut cmd = build_curl_cmd(&final_url, true, false)?;
-    cmd.arg("--max-filesize")
-        .arg(max_bytes.to_string())
-        .stdout(std::process::Stdio::piped())
+    let max_str = max_bytes.to_string();
+    let mut cmd = build_curl_cmd(&final_url, true, false, &["--max-filesize", &max_str])?;
+    cmd.stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null());
     let mut child = cmd.spawn().map_err(|e| format!("curl failed: {e}"))?;
     let mut stdout = child
@@ -971,6 +977,152 @@ pub fn spawn_swap_on_exit(relaunch: bool) -> Result<(), String> {
     Ok(())
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum VpnAddonInstallStatus {
+    #[default]
+    Idle,
+    Checking,
+    Downloading,
+    Installed,
+    Error {
+        message: String,
+    },
+}
+
+pub fn vpn_addons_dir() -> PathBuf {
+    BrowserState::app_data_dir().join("addons")
+}
+
+pub fn installed_vpn_addon_path() -> PathBuf {
+    vpn_addons_dir().join(VPN_ADDON_EXE_NAME)
+}
+
+pub fn resolve_vpn_addon_exe_path() -> Option<PathBuf> {
+    let installed = installed_vpn_addon_path();
+    if installed.is_file() {
+        return Some(installed);
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let sibling = dir.join(VPN_ADDON_EXE_NAME);
+            if sibling.is_file() {
+                return Some(sibling);
+            }
+        }
+    }
+    None
+}
+
+pub fn is_vpn_addon_installed() -> bool {
+    resolve_vpn_addon_exe_path().is_some()
+}
+
+pub fn uninstall_vpn_addon() -> Result<(), String> {
+    let installed = installed_vpn_addon_path();
+    if installed.is_file() {
+        std::fs::remove_file(&installed)
+            .map_err(|e| format!("Failed to remove VPN add-on: {e}"))?;
+    }
+    let part = vpn_addons_dir().join(format!("{VPN_ADDON_EXE_NAME}.part"));
+    let _ = std::fs::remove_file(part);
+    Ok(())
+}
+
+pub fn download_and_install_vpn_addon(
+    on_progress: impl Fn(VpnAddonInstallStatus),
+) -> Result<PathBuf, String> {
+    on_progress(VpnAddonInstallStatus::Checking);
+    let body = fetch_bounded_bytes(GITHUB_RELEASES_LATEST_URL, 2 * 1024 * 1024, true)?;
+    let release: GithubRelease =
+        serde_json::from_slice(&body).map_err(|e| format!("Invalid release JSON: {e}"))?;
+    let exe_asset = release
+        .assets
+        .iter()
+        .find(|a| a.name.eq_ignore_ascii_case(VPN_ADDON_EXE_NAME))
+        .ok_or_else(|| {
+            format!("Release {} does not include {VPN_ADDON_EXE_NAME}", release.tag_name)
+        })?;
+    let sha_asset = release
+        .assets
+        .iter()
+        .find(|a| a.name.eq_ignore_ascii_case(VPN_ADDON_SHA256_NAME))
+        .ok_or_else(|| {
+            format!(
+                "Release {} does not include {VPN_ADDON_SHA256_NAME}",
+                release.tag_name
+            )
+        })?;
+    if !is_trusted_release_url(&exe_asset.browser_download_url)
+        || !is_trusted_release_url(&sha_asset.browser_download_url)
+    {
+        return Err("Untrusted release download URL".to_string());
+    }
+
+    let require_sig = !RELEASE_SIGNING_PUBLIC_KEY_HEX.trim().is_empty();
+    let sig_asset = if require_sig {
+        let asset = release
+            .assets
+            .iter()
+            .find(|a| a.name.eq_ignore_ascii_case(VPN_ADDON_SIG_NAME))
+            .ok_or_else(|| {
+                format!(
+                    "Release {} does not include {VPN_ADDON_SIG_NAME}",
+                    release.tag_name
+                )
+            })?;
+        if !is_trusted_release_url(&asset.browser_download_url) {
+            return Err("Untrusted release signature URL".to_string());
+        }
+        Some(asset)
+    } else {
+        None
+    };
+
+    on_progress(VpnAddonInstallStatus::Downloading);
+    let dir = vpn_addons_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| format!("Failed to create addons dir: {e}"))?;
+    let part_path = dir.join(format!("{VPN_ADDON_EXE_NAME}.part"));
+    let dest_path = installed_vpn_addon_path();
+
+    let sha_bytes = fetch_bounded_bytes(&sha_asset.browser_download_url, MAX_SHA256_BYTES, false)?;
+    let sha_text = std::str::from_utf8(&sha_bytes)
+        .map_err(|_| "Invalid UTF-8 in VPN checksum file".to_string())?;
+    let expected_hex =
+        parse_sha256_file(sha_text).ok_or_else(|| "Invalid VPN SHA-256 file".to_string())?;
+
+    let sig_bytes = if let Some(sa) = sig_asset {
+        Some(fetch_bounded_bytes(&sa.browser_download_url, MAX_SIG_BYTES, false)?)
+    } else {
+        None
+    };
+
+    fetch_url_to_file(&exe_asset.browser_download_url, &part_path, MAX_UPDATE_BYTES)?;
+    let file = std::fs::File::open(&part_path)
+        .map_err(|e| format!("Failed to open downloaded VPN binary: {e}"))?;
+    let actual_hex = sha256_reader(file)
+        .map_err(|e| format!("Failed to hash downloaded VPN binary: {e}"))?;
+    if actual_hex != expected_hex {
+        let _ = std::fs::remove_file(&part_path);
+        return Err("Downloaded VPN binary failed SHA-256 verification".to_string());
+    }
+    if let Some(sig) = sig_bytes {
+        if let Err(err) =
+            verify_update_signature_with_key(RELEASE_SIGNING_PUBLIC_KEY_HEX, &actual_hex, &sig)
+        {
+            let _ = std::fs::remove_file(&part_path);
+            return Err(err);
+        }
+    }
+    if dest_path.exists() {
+        let _ = std::fs::remove_file(&dest_path);
+    }
+    std::fs::rename(&part_path, &dest_path)
+        .map_err(|e| format!("Failed to install VPN binary: {e}"))?;
+    on_progress(VpnAddonInstallStatus::Installed);
+    Ok(dest_path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1287,5 +1439,23 @@ mod tests {
         assert!(resolve_trusted_redirect_url("http://github.com/viettpt357/tpt-browser/releases/latest", true).is_err());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn test_build_curl_cmd_places_all_flags_before_double_dash() {
+        let url = "https://api.github.com/repos/viettpt357/tpt-browser/releases/latest";
+        let cmd = build_curl_cmd(url, false, true, &["-D", "-", "-o", "NUL", "-r", "0-0"]).unwrap();
+        let args: Vec<String> = cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        let dd_idx = args.iter().position(|a| a == "--").expect("missing --");
+        assert_eq!(args.len(), dd_idx + 2, "url must be the sole arg after --: {args:?}");
+        assert_eq!(args[dd_idx + 1], url);
+        let before = &args[..dd_idx];
+        assert!(before.iter().any(|a| a == "-D"));
+        assert!(before.iter().any(|a| a == "0-0"));
+        assert!(before.iter().any(|a| a == "Accept: application/vnd.github+json"));
     }
 }

@@ -593,6 +593,13 @@ const BASE_INIT_SCRIPT: &str = r#"(function() {
                 }
                 if (typeof d.__tptBlockLocalWs === 'boolean') {
                     blockLocalWs = d.__tptBlockLocalWs;
+                    if (
+                        blockLocalWs
+                        && (effLoc.proto === 'http:' || effLoc.proto === 'https:' || proto === 'about:' || proto === 'blob:')
+                        && !isLocalNetHost(currentPageHost)
+                    ) {
+                        patchLocalWs(window);
+                    }
                 }
             });
         } catch (_) {}

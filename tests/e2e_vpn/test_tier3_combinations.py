@@ -126,7 +126,6 @@ class TestTier3Combinations(unittest.TestCase):
         with EdgeBrowserManager() as mgr, mgr.new_page(640, 200) as ui:
             ui.open_surface("chrome.html")
             ui.push_chrome_state(make_ui_state(
-                find_open=True,
                 is_default_browser=False,
                 vpn=make_vpn_snapshot(enabled=True, kill_switch=True, last_error="503 Blocked", blocked_conns=2),
             ))

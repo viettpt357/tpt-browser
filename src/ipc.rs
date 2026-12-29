@@ -465,6 +465,8 @@ pub enum IpcCommand {
     },
     SetIdleHibernateMinutes {
         minutes: u32,
+        #[serde(default)]
+        mode: Option<crate::storage::IdleHibernateMode>,
     },
     SetStripTrackingParams {
         enabled: bool,
@@ -592,6 +594,12 @@ pub enum IpcCommand {
         #[serde(alias = "spec")]
         raw: String,
     },
+    InstallVpnAddon,
+    UninstallVpnAddon,
+    SetVpnAddonEnabled {
+        enabled: bool,
+    },
+    RestartBrowser,
     SetHomepageUrl {
         url: String,
     },
@@ -781,6 +789,10 @@ pub fn is_ipc_command_allowed(
                 | IpcCommand::SetNetShieldMode { .. }
                 | IpcCommand::SetVpnMultihop { .. }
                 | IpcCommand::SetVpnProtocolPort { .. }
+                | IpcCommand::InstallVpnAddon
+                | IpcCommand::UninstallVpnAddon
+                | IpcCommand::SetVpnAddonEnabled { .. }
+                | IpcCommand::RestartBrowser
                 | IpcCommand::OptimizeVpnRoute { .. }
                 | IpcCommand::DiscoverVpnServers
                 | IpcCommand::SyncVpnRegions
@@ -809,15 +821,36 @@ pub fn is_ipc_command_allowed(
                 | IpcCommand::RestartToUpdate
                 | IpcCommand::SetAutoUpdateOnExit { .. }
         ),
-        // External web content WebViews are strictly sandboxed to telemetry/meta/background-link/fullscreen only
+        // External web content WebViews are strictly sandboxed to telemetry/meta/background-link/fullscreen
+        // plus bubble-phase fallback for the 11 page-overridable shortcuts (gated by OS keydown in main.rs).
         Some(_) => matches!(
             cmd,
             IpcCommand::PageMeta { .. }
                 | IpcCommand::OpenBackgroundTab { .. }
                 | IpcCommand::SetFullscreen { .. }
                 | IpcCommand::CredentialSubmitted { .. }
+        ) || matches!(
+            cmd,
+            IpcCommand::Shortcut { action } if is_page_overridable_shortcut_action(action)
         ),
     }
+}
+
+pub fn is_page_overridable_shortcut_action(action: &str) -> bool {
+    matches!(
+        action,
+        "save_page_as"
+            | "print_page"
+            | "find_in_page"
+            | "find_next"
+            | "find_prev"
+            | "view_source"
+            | "toggle_bookmark"
+            | "open_history"
+            | "open_downloads"
+            | "toggle_reader_mode"
+            | "sleep_background"
+    )
 }
 
 /// Limits bookmark-mutating IPC commands from internal tabs strictly to `velo://bookmarks`.
@@ -1359,6 +1392,27 @@ mod tests {
     #[test]
     fn test_untrusted_content_cannot_forge_shortcuts_or_spoof_cross_origin_page_meta() {
         assert!(!is_ipc_command_allowed(
+            &IpcCommand::Shortcut {
+                action: "new_tab".to_string()
+            },
+            Some(1),
+            false
+        ));
+        assert!(!is_ipc_command_allowed(
+            &IpcCommand::Shortcut {
+                action: "open_settings".to_string()
+            },
+            Some(1),
+            false
+        ));
+        assert!(is_ipc_command_allowed(
+            &IpcCommand::Shortcut {
+                action: "find_in_page".to_string()
+            },
+            Some(1),
+            false
+        ));
+        assert!(is_ipc_command_allowed(
             &IpcCommand::Shortcut {
                 action: "toggle_bookmark".to_string()
             },

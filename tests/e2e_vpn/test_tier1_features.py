@@ -202,7 +202,6 @@ class TestTier1F1ToolbarButton(_BaseUiTier1):
         self.ui.open_surface("chrome.html", width=640, height=200)
         self.ui.push_chrome_state(make_ui_state(
             is_default_browser=False,
-            find_open=True,
             active_download={
                 "id": 1, "filename": "report.zip", "state": "in_progress",
                 "percent": 40, "bytes_received": 400000, "speed_bytes_per_sec": 100000,
@@ -1176,6 +1175,10 @@ class TestTier1F11ExitLagOptimizer(unittest.TestCase):
                 sb.launch(f"http://exitlag2.test:{origin.port}/probe")
                 ok = sb.wait_for(lambda: any(r.path == "/probe" for r in origin.snapshot_requests()), timeout=12.0)
                 self.assertTrue(ok, "ExitLag optimizer failed to route around dead candidate to fast relay")
+                self.assertTrue(
+                    any(c.dest_host == "exitlag2.test" for c in fast_proxy.snapshot_connections()),
+                    f"Traffic reached origin without traversing fast_proxy: {fast_proxy.snapshot_connections()!r}",
+                )
 
     def test_f11_05_browser_incognito_preserves_state_json_on_disk(self) -> None:
         with MockOriginServer() as origin, MockSocks5Server(host_map={"incog.test": "127.0.0.1"}) as socks:

@@ -2882,6 +2882,111 @@ pub fn position_docked_devtools_hwnd(
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SystemMemoryPowerState {
+    pub memory_load_pct: u32,
+    pub avail_phys_mb: u64,
+    pub total_phys_mb: u64,
+    pub os_throttling: bool,
+    pub on_battery: bool,
+}
+
+pub fn query_system_memory_power_state() -> Option<SystemMemoryPowerState> {
+    #[repr(C)]
+    struct MemoryStatusEx {
+        dw_length: u32,
+        dw_memory_load: u32,
+        ull_total_phys: u64,
+        ull_avail_phys: u64,
+        ull_total_page_file: u64,
+        ull_avail_page_file: u64,
+        ull_total_virtual: u64,
+        ull_avail_virtual: u64,
+        ull_avail_extended_virtual: u64,
+    }
+    #[repr(C)]
+    struct SystemPowerStatus {
+        ac_line_status: u8,
+        battery_flag: u8,
+        battery_life_percent: u8,
+        system_status_flag: u8,
+        battery_life_time: u32,
+        battery_full_life_time: u32,
+    }
+    #[repr(C)]
+    struct ProcessPowerThrottlingState {
+        version: u32,
+        control_mask: u32,
+        state_mask: u32,
+    }
+    const PROCESS_POWER_THROTTLING_INFO_CLASS: u32 = 4;
+    const PROCESS_POWER_THROTTLING_CURRENT_VERSION: u32 = 1;
+    const PROCESS_POWER_THROTTLING_EXECUTION_SPEED: u32 = 0x1;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GlobalMemoryStatusEx(lp_buffer: *mut MemoryStatusEx) -> i32;
+        fn GetSystemPowerStatus(lp_system_power_status: *mut SystemPowerStatus) -> i32;
+        fn GetCurrentProcess() -> isize;
+        fn GetProcessInformation(
+            h_process: isize,
+            process_information_class: u32,
+            process_information: *mut std::ffi::c_void,
+            process_information_size: u32,
+        ) -> i32;
+    }
+
+    let mut mem = MemoryStatusEx {
+        dw_length: std::mem::size_of::<MemoryStatusEx>() as u32,
+        dw_memory_load: 0,
+        ull_total_phys: 0,
+        ull_avail_phys: 0,
+        ull_total_page_file: 0,
+        ull_avail_page_file: 0,
+        ull_total_virtual: 0,
+        ull_avail_virtual: 0,
+        ull_avail_extended_virtual: 0,
+    };
+    if unsafe { GlobalMemoryStatusEx(&mut mem) } == 0 {
+        return None;
+    }
+
+    let mut power = SystemPowerStatus {
+        ac_line_status: 255,
+        battery_flag: 0,
+        battery_life_percent: 255,
+        system_status_flag: 0,
+        battery_life_time: u32::MAX,
+        battery_full_life_time: u32::MAX,
+    };
+    let power_ok = unsafe { GetSystemPowerStatus(&mut power) } != 0;
+    let on_battery = power_ok && power.ac_line_status == 0;
+    let battery_saver = power_ok && power.system_status_flag != 0;
+
+    let mut throttle = ProcessPowerThrottlingState {
+        version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+        control_mask: 0,
+        state_mask: 0,
+    };
+    let proc_throttled = unsafe {
+        GetProcessInformation(
+            GetCurrentProcess(),
+            PROCESS_POWER_THROTTLING_INFO_CLASS,
+            (&mut throttle as *mut ProcessPowerThrottlingState).cast(),
+            std::mem::size_of::<ProcessPowerThrottlingState>() as u32,
+        ) != 0
+    } && (throttle.control_mask & PROCESS_POWER_THROTTLING_EXECUTION_SPEED) != 0
+        && (throttle.state_mask & PROCESS_POWER_THROTTLING_EXECUTION_SPEED) != 0;
+
+    Some(SystemMemoryPowerState {
+        memory_load_pct: mem.dw_memory_load.min(100),
+        avail_phys_mb: mem.ull_avail_phys / (1024 * 1024),
+        total_phys_mb: mem.ull_total_phys / (1024 * 1024),
+        os_throttling: battery_saver || proc_throttled,
+        on_battery,
+    })
+}
+
 pub fn close_hwnd(hwnd: isize) {
     if hwnd == 0 {
         return;
@@ -3006,6 +3111,9 @@ mod tests {
     fn test_process_private_memory_bytes_queries_self_and_rejects_zero() {
         assert!(process_private_memory_bytes(0).is_none());
         assert!(process_private_memory_bytes(std::process::id()).is_some_and(|b| b > 0));
+        let sys = query_system_memory_power_state().expect("GlobalMemoryStatusEx must succeed");
+        assert!(sys.total_phys_mb > 0);
+        assert!(sys.memory_load_pct <= 100);
     }
 
     #[test]

@@ -1,0 +1,26 @@
+[package]
+name = "tpt-vpn"
+version = "0.1.0"
+edition = "2021"
+description = "Optional standalone VPN proxy sidecar for TPT Browser"
+license = "MIT"
+
+[lib]
+doctest = false
+
+[features]
+e2e-loopback-doh = []
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0.157"
+url = "2.5.9"
+windows = { version = "0.62", features = [
+  "Win32_Foundation",
+  "Win32_Networking_WinHttp",
+  "Win32_Networking_WinSock",
+  "Win32_Security_Authentication_Identity",
+  "Win32_Security_Credentials",
+  "Win32_Security_Cryptography",
+  "Win32_System_Registry",
+] }

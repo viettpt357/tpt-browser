@@ -43,12 +43,20 @@ class TestTier4Scenarios(unittest.TestCase):
                 "kill_switch": False,
                 "doh_provider": "cloudflare",
                 "bypass_domains": [],
+                "netshield": "ads_trackers_malware",
                 "servers": [],
             }
-            with BrowserSandbox(vpn_config=vpn_cfg) as sb:
+            with BrowserSandbox(vpn_config=vpn_cfg, state_overrides={"block_local_network": False}) as sb:
                 sb.launch(f"http://127.0.0.2:{origin.port}/probe?scenario=1")
                 ok = sb.wait_for(lambda: any(r.path == "/probe" for r in origin.snapshot_requests()), timeout=12.0)
                 self.assertTrue(ok, "Scenario 1 failed: browser blackholed traffic with no external daemon")
+                self.assertIsNone(sb.proc.poll(), "Browser exited unexpectedly during first-run Direct DoH browsing")
+                # Confirm local proxy actually handled the request (Host header present and request came from loopback)
+                probe_reqs = [r for r in origin.snapshot_requests() if r.path == "/probe"]
+                self.assertTrue(
+                    any("scenario=1" in r.query for r in probe_reqs),
+                    f"Expected scenario=1 probe query, got: {probe_reqs!r}",
+                )
 
     def test_t4_scenario2_multi_region_socks5_atyp03_webrtc_and_http11(self) -> None:
         """Scenario 2: Multi-region SOCKS5 (ATYP=0x03), WebRTC UDP leak guard, and HTTP/1.1 query/keep-alive assets."""

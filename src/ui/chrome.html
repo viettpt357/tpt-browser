@@ -3134,6 +3134,8 @@
     const vpnLabel = document.getElementById('vpn-label');
     if (vpnBtn) {
       const v = state.vpn;
+      const hideVpnBtn = state.vpn_addon_active === false && !(v && v.enabled);
+      vpnBtn.style.display = hideVpnBtn ? 'none' : '';
       if (!v) {
         vpnBtn.classList.remove('connected', 'error', 'multihop', 'doh');
         if (vpnLabel) vpnLabel.textContent = 'VPN';

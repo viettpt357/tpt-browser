@@ -1502,7 +1502,24 @@
 
           <section class="section-group" id="vpn-section">
             <h2 class="section-label">Built-in VPN</h2>
-            <div class="card">
+            <div class="card" id="vpn-addon-card" style="margin-bottom:12px;">
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-name">Optional VPN Add-on <span class="badge-status" id="vpn-addon-badge">Not installed</span></div>
+                  <div class="setting-desc" id="vpn-addon-desc">VPN runs as a separate optional component (tpt-vpn.exe). When not enabled, the browser connects directly with native HTTP/3 and WebRTC.</div>
+                </div>
+                <div class="setting-actions" style="flex-wrap:wrap;gap:6px;justify-content:flex-end;">
+                  <button class="btn" id="btn-vpn-addon-install" type="button">Download &amp; Install VPN</button>
+                  <button class="btn" id="btn-vpn-addon-restart" type="button" style="display:none;">Restart to apply</button>
+                  <button class="btn btn-subtle" id="btn-vpn-addon-uninstall" type="button" style="display:none;">Uninstall</button>
+                  <label class="switch" id="vpn-addon-enable-wrap" style="display:none;">
+                    <input type="checkbox" role="switch" id="vpn-addon-enabled-toggle" aria-label="Enable VPN Add-on" />
+                    <span class="switch-track"></span>
+                  </label>
+                </div>
+              </div>
+            </div>
+            <div class="card" id="vpn-controls-wrap">
               <div class="incognito-note" id="vpn-incognito-note" style="margin:12px 16px 0;">
                 <span>Incognito Session: persistent VPN settings and server catalog edits are locked and will not be saved to disk.</span>
               </div>
@@ -1808,7 +1825,9 @@
                 </div>
                 <div class="setting-actions">
                   <select class="policy-select" id="idle-hibernate-select" aria-label="Auto-hibernate idle tabs timeout">
+                    <option value="auto">Auto (Free RAM &amp; OS)</option>
                     <option value="0">Never</option>
+                    <option value="30s">After 30 seconds</option>
                     <option value="5">After 5 minutes</option>
                     <option value="15">After 15 minutes</option>
                     <option value="30">After 30 minutes</option>
@@ -2024,8 +2043,15 @@
     if (Number.isFinite(pct)) postIpc({ kind: 'set_default_zoom_percent', percent: pct });
   });
   document.getElementById('idle-hibernate-select').addEventListener('change', (e) => {
-    const mins = Number(e.target.value);
-    if (Number.isFinite(mins)) postIpc({ kind: 'set_idle_hibernate_minutes', minutes: mins });
+    const val = String(e.target.value || '');
+    if (val === 'auto') {
+      postIpc({ kind: 'set_idle_hibernate_minutes', minutes: 0, mode: 'auto' });
+    } else if (val === '30s') {
+      postIpc({ kind: 'set_idle_hibernate_minutes', minutes: 0, mode: 'seconds30' });
+    } else {
+      const mins = Number(val);
+      if (Number.isFinite(mins)) postIpc({ kind: 'set_idle_hibernate_minutes', minutes: mins, mode: 'minutes' });
+    }
   });
   document.getElementById('btn-sleep-background').addEventListener('click', () => {
     postIpc({ kind: 'sleep_background' });
@@ -2307,6 +2333,18 @@
     const name = inp ? inp.value.trim() : '';
     postIpc({ kind: 'create_profile', name: name || 'New Profile', color_hex: null });
     if (inp) inp.value = '';
+  });
+  document.getElementById('btn-vpn-addon-install').addEventListener('click', () => {
+    postIpc({ kind: 'install_vpn_addon' });
+  });
+  document.getElementById('btn-vpn-addon-uninstall').addEventListener('click', () => {
+    postIpc({ kind: 'uninstall_vpn_addon' });
+  });
+  document.getElementById('btn-vpn-addon-restart').addEventListener('click', () => {
+    postIpc({ kind: 'restart_browser' });
+  });
+  document.getElementById('vpn-addon-enabled-toggle').addEventListener('change', (e) => {
+    postIpc({ kind: 'set_vpn_addon_enabled', enabled: Boolean(e.target.checked) });
   });
   document.getElementById('vpn-enabled-toggle').addEventListener('change', (e) => {
     postIpc({ kind: 'toggle_vpn', enabled: Boolean(e.target.checked) });
@@ -2838,8 +2876,14 @@
     }
 
     const hibSel = document.getElementById('idle-hibernate-select');
-    if (hibSel && typeof state.idle_hibernate_minutes === 'number') {
-      hibSel.value = String(state.idle_hibernate_minutes);
+    if (hibSel) {
+      if (state.idle_hibernate_mode === 'auto') {
+        hibSel.value = 'auto';
+      } else if (state.idle_hibernate_mode === 'seconds30') {
+        hibSel.value = '30s';
+      } else if (typeof state.idle_hibernate_minutes === 'number') {
+        hibSel.value = String(state.idle_hibernate_minutes);
+      }
       hibSel.disabled = isIncog;
     }
 
@@ -3408,6 +3452,67 @@
         item.appendChild(top);
         profilesEl.appendChild(item);
       }
+    }
+
+    const addonInstalled = Boolean(state.vpn_addon_installed);
+    const addonEnabled = Boolean(state.vpn_addon_enabled);
+    const addonActive = state.vpn_addon_active !== false;
+    const addonRestart = Boolean(state.vpn_addon_restart_required);
+    const addonStatus = state.vpn_addon_status || { state: 'idle' };
+    const addonBadge = document.getElementById('vpn-addon-badge');
+    const addonDesc = document.getElementById('vpn-addon-desc');
+    const addonInstallBtn = document.getElementById('btn-vpn-addon-install');
+    const addonUninstallBtn = document.getElementById('btn-vpn-addon-uninstall');
+    const addonRestartBtn = document.getElementById('btn-vpn-addon-restart');
+    const addonEnableWrap = document.getElementById('vpn-addon-enable-wrap');
+    const addonEnableToggle = document.getElementById('vpn-addon-enabled-toggle');
+    const vpnControlsWrap = document.getElementById('vpn-controls-wrap');
+
+    const addonBusy = addonStatus.state === 'checking' || addonStatus.state === 'downloading';
+    if (addonBadge) {
+      addonBadge.classList.toggle('connected', addonInstalled && addonActive);
+      addonBadge.classList.toggle('error', addonStatus.state === 'error');
+      if (addonStatus.state === 'checking') {
+        addonBadge.textContent = 'Checking...';
+      } else if (addonStatus.state === 'downloading') {
+        addonBadge.textContent = 'Downloading...';
+      } else if (addonStatus.state === 'error') {
+        addonBadge.textContent = 'Download failed';
+      } else if (addonInstalled) {
+        addonBadge.textContent = addonActive ? 'Installed & Active' : 'Installed';
+      } else {
+        addonBadge.textContent = 'Not installed';
+      }
+    }
+    if (addonDesc) {
+      if (addonStatus.state === 'error' && addonStatus.message) {
+        addonDesc.textContent = addonStatus.message;
+      } else if (addonRestart) {
+        addonDesc.textContent = 'Restart the browser to apply your Built-in VPN add-on change.';
+      } else {
+        addonDesc.textContent = 'VPN runs as a separate optional component (tpt-vpn.exe). When not enabled, the browser connects directly with native HTTP/3 and WebRTC.';
+      }
+    }
+    if (addonInstallBtn) {
+      addonInstallBtn.style.display = addonInstalled ? 'none' : '';
+      addonInstallBtn.disabled = isIncog || addonBusy;
+    }
+    if (addonUninstallBtn) {
+      addonUninstallBtn.style.display = addonInstalled ? '' : 'none';
+      addonUninstallBtn.disabled = isIncog || addonBusy;
+    }
+    if (addonEnableWrap) {
+      addonEnableWrap.style.display = addonInstalled ? '' : 'none';
+    }
+    if (addonEnableToggle) {
+      addonEnableToggle.checked = addonEnabled;
+      addonEnableToggle.disabled = isIncog || addonBusy;
+    }
+    if (addonRestartBtn) {
+      addonRestartBtn.style.display = addonRestart ? '' : 'none';
+    }
+    if (vpnControlsWrap) {
+      vpnControlsWrap.style.display = addonActive ? '' : 'none';
     }
 
     const vpn = state.vpn || {};

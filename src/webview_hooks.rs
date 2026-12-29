@@ -100,7 +100,7 @@ pub fn reparent_webview(wv: &WebView, parent_hwnd: isize) -> bool {
     true
 }
 
-pub const BROWSER_ARGS: &str = "--lang=en-US --disable-features=msWebOOUI,SpareRendererForSitePerProcess,Prerender2,OptimizationHints,Translate,AutofillServerCommunication,MediaRouter,DialMediaRouteProvider,InterestCohortFeature,PrivacySandboxSettings4,OptimizationTargetPrediction,SubresourceFilter,AttributionReportingCrossAppWeb,ConversionMeasurement,BrowsingTopics,BrowsingTopicsXHR,BrowsingTopicsDocumentAPI,InterestGroupStorage,AdInterestGroupAPI,Fledge,PrivateAggregationApi,SharedStorageAPI,PrivacySandboxAdsAPIsOverride,PrivacySandboxAdsAPIs,UiaProvider --disable-blink-features=AutomationControlled --enable-features=ThirdPartyStoragePartitioning,PartitionedCookies,SplitCacheByNetworkIsolationKey --renderer-process-limit=16 --disable-default-apps --disable-domain-reliability --disable-breakpad --disable-sync --no-pings --disk-cache-size=134217728 --enable-gpu-rasterization --enable-zero-copy --disable-background-timer-throttling";
+pub const BROWSER_ARGS: &str = "--lang=en-US --disable-features=msWebOOUI,SpareRendererForSitePerProcess,Prerender2,OptimizationHints,Translate,AutofillServerCommunication,MediaRouter,DialMediaRouteProvider,InterestCohortFeature,PrivacySandboxSettings4,OptimizationTargetPrediction,SubresourceFilter,AttributionReportingCrossAppWeb,ConversionMeasurement,BrowsingTopics,BrowsingTopicsXHR,BrowsingTopicsDocumentAPI,InterestGroupStorage,AdInterestGroupAPI,Fledge,PrivateAggregationApi,SharedStorageAPI,PrivacySandboxAdsAPIsOverride,PrivacySandboxAdsAPIs,UiaProvider --disable-blink-features=AutomationControlled --enable-features=ThirdPartyStoragePartitioning,PartitionedCookies,SplitCacheByNetworkIsolationKey,UseEcoQoSForBackgroundProcess --process-per-site --renderer-process-limit=8 --disable-default-apps --disable-domain-reliability --disable-breakpad --disable-sync --no-pings --disk-cache-size=134217728 --enable-gpu-rasterization --enable-zero-copy";
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct NativeProfileOverrides<'a> {
@@ -311,7 +311,7 @@ fn is_local_proxy_auth_challenge(
 }
 
 #[derive(Default)]
-struct ExternalProtocolPromptGuard {
+pub struct ExternalProtocolPromptGuard {
     in_flight: bool,
     cooldowns: HashMap<(String, String), Instant>,
 }
@@ -320,7 +320,7 @@ impl ExternalProtocolPromptGuard {
     const ALLOWED_COOLDOWN: Duration = Duration::from_secs(5);
     const DENIED_COOLDOWN: Duration = Duration::from_secs(60);
 
-    fn begin_prompt(&mut self, origin: &str, scheme: &str, now: Instant) -> bool {
+    pub fn begin_prompt(&mut self, origin: &str, scheme: &str, now: Instant) -> bool {
         if self.in_flight {
             return false;
         }
@@ -332,7 +332,7 @@ impl ExternalProtocolPromptGuard {
         true
     }
 
-    fn finish_prompt(&mut self, origin: &str, scheme: &str, allowed: bool, now: Instant) {
+    pub fn finish_prompt(&mut self, origin: &str, scheme: &str, allowed: bool, now: Instant) {
         self.in_flight = false;
         if self.cooldowns.len() >= 128 {
             self.cooldowns.retain(|_, until| now < *until);
@@ -347,9 +347,36 @@ impl ExternalProtocolPromptGuard {
     }
 }
 
+fn extract_webview_requesting_origin(
+    sender: Option<webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2>,
+    live_host: &Arc<Mutex<Option<String>>>,
+) -> String {
+    use webview2_com::take_pwstr;
+    use windows_core::PWSTR;
+
+    sender
+        .and_then(|wv_core| {
+            let mut src_ptr = PWSTR::null();
+            if unsafe { wv_core.Source(&mut src_ptr) }.is_ok() && !src_ptr.is_null() {
+                let src = take_pwstr(src_ptr);
+                url::Url::parse(&src)
+                    .ok()
+                    .map(|u| u.origin().ascii_serialization())
+                    .filter(|o| o != "null" && !o.is_empty())
+                    .or_else(|| extract_host(&src))
+            } else {
+                None
+            }
+        })
+        .or_else(|| live_host.lock().ok().and_then(|g| g.clone()))
+        .unwrap_or_default()
+}
+
 pub fn install_external_protocol_listener(
     wv: &WebView,
+    route: TabEventRoute,
     live_host: Arc<Mutex<Option<String>>>,
+    proxy: EventLoopProxy<UserEvent>,
 ) {
     use webview2_com::{take_pwstr, NavigationStartingEventHandler};
     use windows_core::PWSTR;
@@ -358,7 +385,6 @@ pub fn install_external_protocol_listener(
     let Ok(core) = (unsafe { wv.controller().CoreWebView2() }) else {
         return;
     };
-    let guard = Arc::new(Mutex::new(ExternalProtocolPromptGuard::default()));
     let mut token = 0i64;
     let handler = NavigationStartingEventHandler::create(Box::new(move |sender, args| {
         let Some(args) = args else {
@@ -383,43 +409,12 @@ pub fn install_external_protocol_listener(
             return Ok(());
         }
 
-        let scheme = uri
-            .trim()
-            .split_once(':')
-            .map(|(s, _)| s.to_ascii_lowercase())
-            .unwrap_or_default();
-        let origin = sender
-            .and_then(|wv_core| {
-                let mut src_ptr = PWSTR::null();
-                if unsafe { wv_core.Source(&mut src_ptr) }.is_ok() && !src_ptr.is_null() {
-                    let src = take_pwstr(src_ptr);
-                    url::Url::parse(&src)
-                        .ok()
-                        .map(|u| u.origin().ascii_serialization())
-                        .filter(|o| o != "null" && !o.is_empty())
-                        .or_else(|| extract_host(&src))
-                } else {
-                    None
-                }
-            })
-            .or_else(|| live_host.lock().ok().and_then(|g| g.clone()))
-            .unwrap_or_default();
-
-        let now = Instant::now();
-        let can_prompt = guard
-            .lock()
-            .map(|mut g| g.begin_prompt(&origin, &scheme, now))
-            .unwrap_or(false);
-        if !can_prompt {
-            return Ok(());
-        }
-        let allowed = crate::win32::confirm_external_protocol_launch(&origin, &uri);
-        if let Ok(mut g) = guard.lock() {
-            g.finish_prompt(&origin, &scheme, allowed, Instant::now());
-        }
-        if allowed {
-            crate::win32::shell_open_path(Path::new(uri.trim()));
-        }
+        let origin = extract_webview_requesting_origin(sender, &live_host);
+        // Dispatch off the COM callback so modal confirmation never re-enters WebView2.
+        let _ = proxy.send_event(UserEvent::Window {
+            window_id: route.window_id(),
+            kind: WindowEventKind::ExternalProtocolRequested { origin, uri },
+        });
         Ok(())
     }));
     let _ = unsafe { core.add_NavigationStarting(&handler, &mut token) };
@@ -1345,8 +1340,20 @@ pub fn install_new_window_listener(
             || popup_url.trim().eq_ignore_ascii_case("about:blank");
 
         if is_allowed_external_protocol_url(&popup_url) {
-            crate::win32::shell_open_path(Path::new(popup_url.trim()));
             let _ = unsafe { args.SetHandled(true) };
+            let mut is_user_initiated = BOOL::from(false);
+            if unsafe { args.IsUserInitiated(&mut is_user_initiated) }.is_ok()
+                && is_user_initiated.as_bool()
+            {
+                let origin = extract_webview_requesting_origin(webview, &live_host);
+                let _ = proxy.send_event(UserEvent::Window {
+                    window_id: route.window_id(),
+                    kind: WindowEventKind::ExternalProtocolRequested {
+                        origin,
+                        uri: popup_url,
+                    },
+                });
+            }
             return Ok(());
         }
         let is_blob = popup_url
@@ -2615,7 +2622,7 @@ pub fn install_native_adblocker(
             normal_block_local
         };
         if block_local
-            && ctx != COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT
+            && req_type != "document"
             && should_block_local_network_request(&uri, tab_host.as_deref())
         {
             if let Ok(resp) = unsafe {
@@ -4103,6 +4110,7 @@ fn run_resumed_http_download_with_sink<F: FnMut(DownloadEntry)>(
                 && offset == entry.total_bytes as u64
                 && finalize_part_to_target(&part_path, &target_path).is_ok()
             {
+                apply_mark_of_the_web(&target_path, &entry.url);
                 entry.state = DownloadState::Completed;
                 entry.bytes_received = offset;
                 entry.speed_bytes_per_sec = 0;
@@ -4596,9 +4604,35 @@ pub fn install_content_ipc_listener(
     let _ = unsafe { core.add_WebMessageReceived(&handler, &mut token) };
 }
 
+type PendingOverridableShortcut = (WindowId, Option<u64>, &'static str, Instant);
+static PENDING_OVERRIDABLE_SHORTCUT: OnceLock<Mutex<Option<PendingOverridableShortcut>>> =
+    OnceLock::new();
+
+pub fn consume_pending_overridable_shortcut(
+    window_id: WindowId,
+    tab_id: u64,
+    action: &str,
+) -> bool {
+    let lock = PENDING_OVERRIDABLE_SHORTCUT.get_or_init(|| Mutex::new(None));
+    let Ok(mut guard) = lock.lock() else {
+        return false;
+    };
+    let matched = guard.is_some_and(|(wid, tid, act, at)| {
+        wid == window_id
+            && tid == Some(tab_id)
+            && act == action
+            && at.elapsed() <= Duration::from_millis(500)
+    });
+    if matched {
+        *guard = None;
+    }
+    matched
+}
+
 pub fn install_native_shortcuts(
     wv: &WebView,
     route: TabEventRoute,
+    is_chrome: bool,
     proxy: EventLoopProxy<UserEvent>,
 ) {
     use webview2_com::AcceleratorKeyPressedEventHandler;
@@ -4646,21 +4680,15 @@ pub fn install_native_shortcuts(
         if let Some(action) = match_browser_shortcut(vk, ctrl, alt, shift) {
             // Let web apps (VS Code Web, Google Docs, Notion, Figma) handle page-overridable
             // shortcuts first; BASE_INIT_SCRIPT forwards them on bubble-phase keydown if !defaultPrevented.
-            let is_page_overridable = matches!(
-                action,
-                "save_page_as"
-                    | "print_page"
-                    | "find_in_page"
-                    | "find_next"
-                    | "find_prev"
-                    | "view_source"
-                    | "toggle_bookmark"
-                    | "open_history"
-                    | "open_downloads"
-                    | "toggle_reader_mode"
-                    | "sleep_background"
-            );
-            if is_page_overridable {
+            if !is_chrome && tpt_browser::ipc::is_page_overridable_shortcut_action(action) {
+                if is_key_down {
+                    if let Ok(mut guard) = PENDING_OVERRIDABLE_SHORTCUT
+                        .get_or_init(|| Mutex::new(None))
+                        .lock()
+                    {
+                        *guard = Some((route.window_id(), route.tab_id_opt(), action, Instant::now()));
+                    }
+                }
                 return Ok(());
             }
             let _ = unsafe { args.SetHandled(true) };
@@ -6100,10 +6128,12 @@ mod tests {
     #[test]
     fn test_browser_args_include_quic_and_webrtc_leak_guards() {
         assert!(!BROWSER_ARGS.contains("--disable-quic"));
-        assert!(!BROWSER_ARGS.contains("UseEcoQoSForBackgroundProcess"));
+        assert!(BROWSER_ARGS.contains("UseEcoQoSForBackgroundProcess"));
+        assert!(BROWSER_ARGS.contains("--process-per-site"));
+        assert!(BROWSER_ARGS.contains("--renderer-process-limit=8"));
         assert!(!BROWSER_ARGS.contains("--media-cache-size="));
         assert!(!BROWSER_ARGS.contains("--ignore-gpu-blocklist"));
-        assert!(BROWSER_ARGS.contains("--disable-background-timer-throttling"));
+        assert!(!BROWSER_ARGS.contains("--disable-background-timer-throttling"));
         assert!(!BROWSER_ARGS.contains("--force-webrtc-ip-handling-policy=disable_non_proxied_udp"));
         assert!(!BROWSER_ARGS.contains("WebRtcHideLocalIpsWithMdns"));
         assert!(BROWSER_ARGS.contains("UiaProvider"));
@@ -6948,6 +6978,9 @@ mod tests {
         let _ = h3.join().unwrap();
         assert_eq!(std::fs::read(&t3).unwrap(), b"abcdef");
         assert_eq!(updates3.last().unwrap().state, DownloadState::Completed);
+        let motw3 = std::fs::read_to_string(format!("{}:Zone.Identifier", t3.display()))
+            .expect("HTTP 416 resumed completion must apply Zone.Identifier MotW");
+        assert!(motw3.contains("ZoneId=3"));
 
         // 4) 403 Forbidden sets Interrupted with can_resume == false
         let t4 = dir.join("forbid.bin");

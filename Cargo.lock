@@ -2286,6 +2286,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "tpt-vpn"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "url",
+ "windows",
+]
+
+[[package]]
 name = "typenum"
 version = "1.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

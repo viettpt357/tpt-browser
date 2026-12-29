@@ -40,7 +40,7 @@ pub(super) fn is_valid_public_proxy_host(host: &str) -> bool {
     if clean.is_empty()
         || clean.len() > 253
         || is_loopback_host(&clean)
-        || crate::url_cleaner::is_local_or_private_host(&clean)
+        || crate::helpers::is_local_or_private_host(&clean)
     {
         return false;
     }
@@ -209,9 +209,9 @@ pub fn parse_public_region_proxies(
         let region_lbl = country_display_name(&cc);
         let name = if !city.is_empty() {
             if region_lbl.is_empty() {
-                format!("{cc} — {city}")
+                format!("{cc} â€” {city}")
             } else {
-                format!("{region_lbl} — {city}")
+                format!("{region_lbl} â€” {city}")
             }
         } else if !region_lbl.is_empty() {
             format!("{region_lbl} ({cc})")

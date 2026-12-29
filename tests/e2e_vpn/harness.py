@@ -1150,8 +1150,56 @@ def make_vpn_server(
     return srv
 
 
+_VPN_SERVER_FIELDS = (
+    "id",
+    "name",
+    "country",
+    "protocol",
+    "host",
+    "port",
+    "username",
+    "password",
+    "builtin",
+)
+_VPN_SERVER_META_FIELDS = (
+    "country_code",
+    "city",
+    "load_pct",
+    "secure_core_entry",
+    "discovered",
+    "alt_ports",
+)
+
+
+def _strip_to_vpn_server_fields(server: dict[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in server.items() if k in _VPN_SERVER_FIELDS}
+
+
+def _normalize_vpn_config_servers(vpn_cfg: dict[str, Any]) -> dict[str, Any]:
+    cfg = dict(vpn_cfg)
+    raw_servers = cfg.get("servers")
+    if not isinstance(raw_servers, list):
+        return cfg
+    meta = dict(cfg.get("server_meta") or {})
+    clean_servers: list[Any] = []
+    for s in raw_servers:
+        if not isinstance(s, dict):
+            clean_servers.append(s)
+            continue
+        sid = s.get("id")
+        if sid and sid not in meta:
+            extracted = {k: s[k] for k in _VPN_SERVER_META_FIELDS if k in s}
+            if extracted:
+                meta[sid] = extracted
+        clean_servers.append(_strip_to_vpn_server_fields(s))
+    cfg["servers"] = clean_servers
+    if meta:
+        cfg["server_meta"] = meta
+    return cfg
+
+
 def make_vpn_snapshot(**overrides: Any) -> dict[str, Any]:
-    servers = overrides.pop("servers", [
+    raw_servers = overrides.pop("servers", [
         make_vpn_server("proton-ch", "Proton CH #1", "CH", "CH", "Zurich", "socks5", "127.0.0.1", 1080, builtin=False, load_pct=24, latency_ms=18, secure_core_entry=True),
         make_vpn_server("proton-us", "Proton US #2", "US", "US", "New York", "socks5", "127.0.0.1", 1081, builtin=False, load_pct=61, latency_ms=88),
         make_vpn_server("direct-doh", "Direct Encrypted DoH", "DOH", "DOH", "Auto", "direct_doh", "doh-resolver", 443, builtin=True, load_pct=10, latency_ms=8),
@@ -1172,13 +1220,34 @@ def make_vpn_snapshot(**overrides: Any) -> dict[str, Any]:
                 "discovered": s.get("discovered", False),
                 "alt_ports": list(s.get("alt_ports", [])),
             }
-            for s in servers
+            for s in raw_servers
             if isinstance(s, dict) and s.get("id")
         }
+    # Match Rust VpnServer serialization: extended metadata/metrics live in server_metrics, not on each server.
+    servers = [
+        _strip_to_vpn_server_fields(s) if isinstance(s, dict) else s
+        for s in raw_servers
+    ]
+    active_id = overrides.get("active_server_id", "proton-ch")
+    active_srv = next(
+        (s for s in servers if isinstance(s, dict) and s.get("id") == active_id),
+        None,
+    )
+    active_proto = (
+        overrides.get("protocol_override")
+        or (active_srv.get("protocol") if active_srv else None)
+        or "socks5"
+    )
+    active_country = (
+        (server_metrics.get(active_id) or {}).get("country_code")
+        or (active_srv.get("country") if active_srv else "")
+    )
     snap: dict[str, Any] = {
         "enabled": False,
-        "active_server_id": "proton-ch",
-        "active_server_name": "Proton CH #1",
+        "active_server_id": active_id,
+        "active_server_name": (active_srv.get("name") if active_srv else "Proton CH #1"),
+        "active_server_protocol": active_proto,
+        "active_server_country": active_country,
         "kill_switch": True,
         "doh_provider": "cloudflare",
         "doh_custom_url": None,
@@ -1514,17 +1583,22 @@ class BrowserSandbox:
         if raw_state_text is not None:
             self.state_path.write_text(raw_state_text, encoding="utf-8")
         elif seed_state:
-            state_doc: dict[str, Any] = {
-                "disabled_shield_hosts": [],
-                "saved_tabs": [],
-                "vpn": vpn_config if vpn_config is not None else {
+            normalized_vpn = (
+                _normalize_vpn_config_servers(vpn_config)
+                if vpn_config is not None
+                else {
                     "enabled": False,
                     "active_server_id": "direct-doh",
                     "kill_switch": True,
                     "doh_provider": "cloudflare",
                     "bypass_domains": ["localhost", "127.0.0.1", "*.local"],
                     "servers": [],
-                },
+                }
+            )
+            state_doc: dict[str, Any] = {
+                "disabled_shield_hosts": [],
+                "saved_tabs": [],
+                "vpn": normalized_vpn,
             }
             if state_overrides:
                 state_doc.update(state_overrides)

@@ -376,6 +376,8 @@ pub struct UiSyncPayload {
     pub default_zoom_percent: u16,
     #[serde(default = "default_idle_mins")]
     pub idle_hibernate_minutes: u32,
+    #[serde(default)]
+    pub idle_hibernate_mode: crate::storage::IdleHibernateMode,
     #[serde(default = "default_true_bool")]
     pub strip_tracking_params: bool,
     #[serde(default)]
@@ -405,6 +407,16 @@ pub struct UiSyncPayload {
     #[serde(default)]
     pub vpn: crate::vpn::VpnStatusSnapshot,
     #[serde(default)]
+    pub vpn_addon_installed: bool,
+    #[serde(default)]
+    pub vpn_addon_enabled: bool,
+    #[serde(default)]
+    pub vpn_addon_active: bool,
+    #[serde(default)]
+    pub vpn_addon_restart_required: bool,
+    #[serde(default)]
+    pub vpn_addon_status: crate::updater::VpnAddonInstallStatus,
+    #[serde(default)]
     pub tab_groups: Vec<crate::tab_manager::TabGroup>,
     #[serde(default)]
     pub vertical_tabs: bool,
@@ -414,6 +426,8 @@ pub struct UiSyncPayload {
     pub force_dark_mode: bool,
     #[serde(default)]
     pub https_only_mode: bool,
+    #[serde(default = "default_true_bool")]
+    pub smartscreen_protection: bool,
     #[serde(default)]
     pub block_local_network: bool,
     #[serde(default)]
@@ -921,6 +935,7 @@ fn build_sync_payload_inner(
         tab_hover_preview_enabled: state.tab_hover_preview_enabled,
         default_zoom_percent: state.default_zoom_percent.clamp(50, 200),
         idle_hibernate_minutes: state.idle_hibernate_minutes.min(1440),
+        idle_hibernate_mode: state.idle_hibernate_mode,
         strip_tracking_params: state.strip_tracking_params,
         filter_lists_loaded: false,
         filter_lists_updating: false,
@@ -957,11 +972,17 @@ fn build_sync_payload_inner(
         } else {
             crate::vpn::VpnStatusSnapshot::default()
         },
+        vpn_addon_installed: false,
+        vpn_addon_enabled: state.vpn_addon_enabled,
+        vpn_addon_active: false,
+        vpn_addon_restart_required: false,
+        vpn_addon_status: crate::updater::VpnAddonInstallStatus::Idle,
         tab_groups: tabs.groups().to_vec(),
         vertical_tabs: state.vertical_tabs,
         vertical_tabs_collapsed: state.vertical_tabs_collapsed,
         force_dark_mode: state.force_dark_mode,
         https_only_mode: state.https_only_mode,
+        smartscreen_protection: state.smartscreen_protection,
         block_local_network: state.block_local_network,
         vpn_sync_timezone: state.vpn_sync_timezone,
         homepage_url: state.homepage_url.clone(),

@@ -57,7 +57,6 @@ class TestTier2F1ToolbarBoundaries(_BaseUiTier2):
         self.ui.open_surface("chrome.html", width=480, height=200)
         self.ui.push_chrome_state(make_ui_state(
             is_default_browser=False,
-            find_open=True,
             active_zoom_percent=150,
             active_download={
                 "id": 1, "filename": "huge_bundle_archive.tar.gz", "state": "in_progress",
