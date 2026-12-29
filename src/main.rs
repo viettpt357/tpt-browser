@@ -473,14 +473,6 @@ fn resolve_idle_hibernate_threshold(
     }
 }
 
-fn has_elapsed_idle_threshold(
-    hidden_since: Option<Instant>,
-    now: Instant,
-    threshold: Duration,
-) -> bool {
-    hidden_since.is_some_and(|t| now.saturating_duration_since(t) >= threshold)
-}
-
 fn should_reclaim_idle_popup(hidden_since: Option<Instant>, now: Instant) -> bool {
     hidden_since.is_some_and(|t| now.saturating_duration_since(t) >= Duration::from_secs(IDLE_POPUP_RECLAIM_SECS))
 }
@@ -2011,12 +2003,11 @@ impl BrowserController {
             }
         };
         let init_script = format!(
-            "{}\n{}\n{}\n{}\n{}",
+            "{}\n{}\n{}\n{}",
             self.shield.build_youtube_adblock_script(shield_enabled),
             self.shield.build_shield_script(shield_enabled),
             self.shield
                 .build_yt_nonstop_script(self.is_yt_nonstop_enabled()),
-            self.shield.build_yt_hd_quality_script(),
             FingerprintGuard::build_init_script_with_options(
                 tab_seed,
                 fp_mode,
@@ -2704,19 +2695,22 @@ impl BrowserController {
                     }
                 }
             }
-            let vis_hosts = self.visible_tab_hosts();
+            let mut vis_hosts: Option<HashSet<String>> = None;
             for (&tab_id, tw) in &self.content_webviews {
                 if tab_id != left_id && tab_id != right_id && tw.visible.get() != Some(false) {
                     tw.visible.set(Some(false));
                     tw.hidden_since.set(Some(Instant::now()));
                     let _ = tw.webview.set_visible(false);
-                    let shares_visible_host = self
-                        .tabs
-                        .get_tab(tab_id)
-                        .and_then(|t| extract_host(&t.url))
-                        .is_some_and(|h| vis_hosts.contains(&h.to_ascii_lowercase()));
-                    if !self.is_tab_playing_audio(tab_id, tw) && !shares_visible_host {
-                        set_webview_memory_level(&tw.webview, true);
+                    if !self.is_tab_playing_audio(tab_id, tw) {
+                        let hosts = vis_hosts.get_or_insert_with(|| self.visible_tab_hosts());
+                        let shares_visible_host = self
+                            .tabs
+                            .get_tab(tab_id)
+                            .and_then(|t| extract_host(&t.url))
+                            .is_some_and(|h| hosts.contains(&h.to_ascii_lowercase()));
+                        if !shares_visible_host {
+                            set_webview_memory_level(&tw.webview, true);
+                        }
                     }
                 }
             }
@@ -2743,19 +2737,22 @@ impl BrowserController {
                 focus_webview_if_needed(&active_tw.webview);
             }
         }
-        let vis_hosts = self.visible_tab_hosts();
+        let mut vis_hosts: Option<HashSet<String>> = None;
         for (&tab_id, tw) in &self.content_webviews {
             if tab_id != active_id && tw.visible.get() != Some(false) {
                 tw.visible.set(Some(false));
                 tw.hidden_since.set(Some(Instant::now()));
                 let _ = tw.webview.set_visible(false);
-                let shares_visible_host = self
-                    .tabs
-                    .get_tab(tab_id)
-                    .and_then(|t| extract_host(&t.url))
-                    .is_some_and(|h| vis_hosts.contains(&h.to_ascii_lowercase()));
-                if !self.is_tab_playing_audio(tab_id, tw) && !shares_visible_host {
-                    set_webview_memory_level(&tw.webview, true);
+                if !self.is_tab_playing_audio(tab_id, tw) {
+                    let hosts = vis_hosts.get_or_insert_with(|| self.visible_tab_hosts());
+                    let shares_visible_host = self
+                        .tabs
+                        .get_tab(tab_id)
+                        .and_then(|t| extract_host(&t.url))
+                        .is_some_and(|h| hosts.contains(&h.to_ascii_lowercase()));
+                    if !shares_visible_host {
+                        set_webview_memory_level(&tw.webview, true);
+                    }
                 }
             }
         }
@@ -3361,6 +3358,7 @@ impl BrowserController {
                 self.tabs.move_tab(new_id, target_idx);
             }
         }
+        self.window_occluded.set(false);
         self.attach_or_spawn_tab_webview(new_id, transferred);
         self.update_visibility_and_bounds();
         self.persist_session_tabs();
@@ -3512,7 +3510,7 @@ impl BrowserController {
             .collect()
     }
 
-    fn check_idle_hibernation(&mut self, global_visible_hosts: &HashSet<String>) {
+    fn check_idle_hibernation(&mut self) {
         let mut changed = false;
         let now = Instant::now();
         // Reclaim hidden popup WebView2 processes after idle timeout to free their renderer RAM.
@@ -3560,32 +3558,6 @@ impl BrowserController {
                 }
                 self.clear_split_if_missing_tab();
                 changed = true;
-            }
-            // Only soft-suspend remaining non-hibernated background tabs (e.g. paused keepalive tabs)
-            // after the exact chosen/auto timeout has elapsed—never earlier, never pinned/audible.
-            let active_id = self.tabs.active_tab_id();
-            let split_pair = self.split_tabs.get();
-            for (&tab_id, tw) in &self.content_webviews {
-                if tab_id == active_id
-                    || split_pair.is_some_and(|(l, r)| l == tab_id || r == tab_id)
-                    || tw.visible.get() == Some(true)
-                {
-                    continue;
-                }
-                if has_elapsed_idle_threshold(tw.hidden_since.get(), now, threshold)
-                    && self
-                        .tabs
-                        .get_tab(tab_id)
-                        .is_some_and(|t| !t.pinned && !t.loading && !t.audible)
-                    && !self
-                        .tabs
-                        .get_tab(tab_id)
-                        .and_then(|t| extract_host(&t.url))
-                        .is_some_and(|h| global_visible_hosts.contains(&h.to_ascii_lowercase()))
-                    && !is_webview_playing_audio(&tw.webview)
-                {
-                    suspend_background_webview(&tw.webview);
-                }
             }
         }
         let now_unix = BrowserState::now_unix();
@@ -9669,6 +9641,8 @@ fn resolve_settings_section_target(site: Option<&str>) -> (Option<String>, Optio
                 | "passwords"
                 | "languages"
                 | "downloads"
+                | "performance"
+                | "memory"
                 | "tabs"
                 | "shortcuts"
                 | "system"
@@ -11746,9 +11720,6 @@ fn main() {
                         if let Some(ctrl) = controllers.get(&win_id) {
                             set_attached_tab_drag_timer(&ctrl.window, false);
                             ctrl.end_external_tab_drag(escaped);
-                            if !escaped {
-                                ctrl.focus_active_content();
-                            }
                         }
                         return;
                     }
@@ -11935,13 +11906,9 @@ fn main() {
                     sync_windows_occlusion_and_power(controllers, active_tab_drag.is_some());
                 }
                 UserEvent::AutoHibernateTick => {
-                    let mut global_visible_hosts = HashSet::new();
-                    for ctrl in controllers.values() {
-                        global_visible_hosts.extend(ctrl.visible_tab_hosts());
-                    }
                     for ctrl in controllers.values_mut() {
                         ctrl.ensure_webview_health();
-                        ctrl.check_idle_hibernation(&global_visible_hosts);
+                        ctrl.check_idle_hibernation();
                     }
                 }
                 UserEvent::FilterListsUpdated => {
@@ -12596,9 +12563,6 @@ mod tests {
             ),
             Some(Duration::from_secs(900))
         );
-        assert!(!has_elapsed_idle_threshold(None, base, Duration::from_secs(30)));
-        assert!(!has_elapsed_idle_threshold(Some(base), base + Duration::from_secs(29), Duration::from_secs(30)));
-        assert!(has_elapsed_idle_threshold(Some(base), base + Duration::from_secs(30), Duration::from_secs(30)));
         assert!(!should_reclaim_idle_popup(None, base));
         assert!(!should_reclaim_idle_popup(Some(base), base + Duration::from_secs(44)));
         assert!(should_reclaim_idle_popup(Some(base), base + Duration::from_secs(45)));

@@ -38,9 +38,13 @@ jobs:
       - name: Run unit tests
         run: cargo test --workspace --locked --quiet
       - name: Run clippy
+        shell: pwsh
         run: |
+          $PSNativeCommandUseErrorActionPreference = $true
           cargo clippy --workspace --locked --all-targets -- -D warnings
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo clippy --workspace --locked --all-targets --features e2e-loopback-doh -- -D warnings
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build release binaries and verify PE hardening
         shell: pwsh
         run: |

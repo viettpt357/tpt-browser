@@ -95,6 +95,9 @@ pub fn reparent_webview(wv: &WebView, parent_hwnd: isize) -> bool {
     use windows::Win32::Foundation::HWND;
     use wry::WebViewExtWindows;
 
+    if parent_hwnd == 0 {
+        return false;
+    }
     let mut container_hwnd = HWND::default();
     if unsafe { wv.controller().ParentWindow(&mut container_hwnd) }.is_err()
         || container_hwnd.0.is_null()

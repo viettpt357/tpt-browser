@@ -791,8 +791,25 @@ fn default_idle_hibernate_minutes() -> u32 {
     15
 }
 
-fn default_idle_hibernate_custom_seconds() -> u32 {
-    300
+fn migrate_and_clamp_idle_hibernate(state: &mut BrowserState) {
+    state.idle_hibernate_minutes = state.idle_hibernate_minutes.min(1440);
+    if state.idle_hibernate_custom_seconds == 0 {
+        if state.idle_hibernate_mode == IdleHibernateMode::Custom {
+            if state.idle_hibernate_minutes == 0 {
+                state.idle_hibernate_mode = IdleHibernateMode::Off;
+                state.idle_hibernate_custom_seconds = 300;
+            } else {
+                state.idle_hibernate_custom_seconds = state
+                    .idle_hibernate_minutes
+                    .saturating_mul(60)
+                    .clamp(10, 86400);
+            }
+        } else {
+            state.idle_hibernate_custom_seconds = 300;
+        }
+    } else {
+        state.idle_hibernate_custom_seconds = state.idle_hibernate_custom_seconds.clamp(10, 86400);
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -1112,7 +1129,7 @@ pub struct BrowserState {
     pub idle_hibernate_minutes: u32,
     #[serde(default)]
     pub idle_hibernate_mode: IdleHibernateMode,
-    #[serde(default = "default_idle_hibernate_custom_seconds")]
+    #[serde(default)]
     pub idle_hibernate_custom_seconds: u32,
     #[serde(default = "default_true")]
     pub strip_tracking_params: bool,
@@ -2153,8 +2170,7 @@ impl BrowserState {
             .as_deref()
             .and_then(sanitize_hex_color);
         loaded.default_zoom_percent = loaded.default_zoom_percent.clamp(50, 200);
-        loaded.idle_hibernate_minutes = loaded.idle_hibernate_minutes.min(1440);
-        loaded.idle_hibernate_custom_seconds = loaded.idle_hibernate_custom_seconds.clamp(10, 86400);
+        migrate_and_clamp_idle_hibernate(&mut loaded);
         loaded.split_ratio = if loaded.split_ratio.is_finite() {
             loaded.split_ratio.clamp(0.2, 0.8)
         } else {
@@ -5169,5 +5185,30 @@ mod tests {
         st.custom_accent_hex = Some("#fef08a".to_string());
         assert_ne!(st.effective_accent_hex(), "#fef08a");
         assert_eq!(st.accent_tint_hex().as_deref(), Some("#fef08a"));
+    }
+
+    #[test]
+    fn test_migrate_and_clamp_legacy_idle_hibernate() {
+        let mut off_state: BrowserState =
+            serde_json::from_str(r#"{"idle_hibernate_mode":"minutes","idle_hibernate_minutes":0}"#)
+                .expect("deserialize legacy off state");
+        assert_eq!(off_state.idle_hibernate_custom_seconds, 0);
+        migrate_and_clamp_idle_hibernate(&mut off_state);
+        assert_eq!(off_state.idle_hibernate_mode, IdleHibernateMode::Off);
+        assert_eq!(off_state.idle_hibernate_custom_seconds, 300);
+
+        let mut min_state: BrowserState =
+            serde_json::from_str(r#"{"idle_hibernate_mode":"minutes","idle_hibernate_minutes":30}"#)
+                .expect("deserialize legacy minutes state");
+        migrate_and_clamp_idle_hibernate(&mut min_state);
+        assert_eq!(min_state.idle_hibernate_mode, IdleHibernateMode::Custom);
+        assert_eq!(min_state.idle_hibernate_custom_seconds, 1800);
+
+        let mut custom_state: BrowserState =
+            serde_json::from_str(r#"{"idle_hibernate_mode":"custom","idle_hibernate_custom_seconds":45}"#)
+                .expect("deserialize explicit custom state");
+        migrate_and_clamp_idle_hibernate(&mut custom_state);
+        assert_eq!(custom_state.idle_hibernate_mode, IdleHibernateMode::Custom);
+        assert_eq!(custom_state.idle_hibernate_custom_seconds, 45);
     }
 }

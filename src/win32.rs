@@ -2987,7 +2987,6 @@ pub fn query_system_memory_power_state() -> Option<SystemMemoryPowerState> {
     })
 }
 
-#[cfg(test)]
 pub fn is_rect_fully_covered(
     target: (i32, i32, i32, i32),
     occluders: &[(i32, i32, i32, i32)],
@@ -3041,23 +3040,6 @@ pub fn is_window_occluded(window: &Window) -> bool {
         right: i32,
         bottom: i32,
     }
-    #[repr(C)]
-    struct MonitorInfo {
-        cb_size: u32,
-        rc_monitor: Rect,
-        rc_work: Rect,
-        dw_flags: u32,
-    }
-    struct RgnGuard(isize);
-    impl Drop for RgnGuard {
-        fn drop(&mut self) {
-            if self.0 != 0 {
-                unsafe {
-                    let _ = DeleteObject(self.0);
-                }
-            }
-        }
-    }
 
     const DWMWA_EXTENDED_FRAME_BOUNDS: u32 = 9;
     const DWMWA_CLOAKED: u32 = 14;
@@ -3066,11 +3048,14 @@ pub fn is_window_occluded(window: &Window) -> bool {
     const WS_EX_TRANSPARENT: isize = 0x0000_0020;
     const WS_EX_TOOLWINDOW: isize = 0x0000_0080;
     const WS_EX_LAYERED: isize = 0x0008_0000;
+    const WS_EX_NOREDIRECTIONBITMAP: isize = 0x0020_0000;
     const LWA_COLORKEY: u32 = 0x0000_0001;
     const LWA_ALPHA: u32 = 0x0000_0002;
-    const MONITOR_DEFAULTTONEAREST: u32 = 2;
-    const NULLREGION: i32 = 1;
-    const RGN_DIFF: i32 = 4;
+    const COMPLEXREGION: i32 = 3;
+    const SM_XVIRTUALSCREEN: i32 = 76;
+    const SM_YVIRTUALSCREEN: i32 = 77;
+    const SM_CXVIRTUALSCREEN: i32 = 78;
+    const SM_CYVIRTUALSCREEN: i32 = 79;
 
     #[link(name = "user32")]
     extern "system" {
@@ -3079,14 +3064,14 @@ pub fn is_window_occluded(window: &Window) -> bool {
         fn GetWindow(hwnd: isize, u_cmd: u32) -> isize;
         fn GetWindowLongPtrW(hwnd: isize, index: i32) -> isize;
         fn GetWindowRect(hwnd: isize, lp_rect: *mut Rect) -> i32;
+        fn GetWindowRgnBox(hwnd: isize, lprc: *mut Rect) -> i32;
         fn GetLayeredWindowAttributes(
             hwnd: isize,
             pcr_key: *mut u32,
             pb_alpha: *mut u8,
             pdw_flags: *mut u32,
         ) -> i32;
-        fn MonitorFromWindow(hwnd: isize, dw_flags: u32) -> isize;
-        fn GetMonitorInfoW(h_monitor: isize, lpmi: *mut MonitorInfo) -> i32;
+        fn GetSystemMetrics(n_index: i32) -> i32;
     }
     #[link(name = "dwmapi")]
     extern "system" {
@@ -3096,12 +3081,6 @@ pub fn is_window_occluded(window: &Window) -> bool {
             pv_attribute: *mut std::ffi::c_void,
             cb_attribute: u32,
         ) -> i32;
-    }
-    #[link(name = "gdi32")]
-    extern "system" {
-        fn CreateRectRgn(x1: i32, y1: i32, x2: i32, y2: i32) -> isize;
-        fn CombineRgn(hrgn_dest: isize, hrgn_src1: isize, hrgn_src2: isize, i_mode: i32) -> i32;
-        fn DeleteObject(ho: isize) -> i32;
     }
 
     let hwnd = window.hwnd();
@@ -3123,7 +3102,7 @@ pub fn is_window_occluded(window: &Window) -> bool {
         {
             return true;
         }
-        let frame_rect = |h: isize| -> Option<Rect> {
+        let frame_rect = |h: isize, fallback: Option<Rect>| -> Option<Rect> {
             let mut r = Rect {
                 left: 0,
                 top: 0,
@@ -3136,53 +3115,34 @@ pub fn is_window_occluded(window: &Window) -> bool {
                 (&mut r as *mut Rect).cast(),
                 std::mem::size_of::<Rect>() as u32,
             ) == 0
-                || GetWindowRect(h, &mut r) != 0
             {
+                Some(r)
+            } else if let Some(fb) = fallback {
+                Some(fb)
+            } else if GetWindowRect(h, &mut r) != 0 {
                 Some(r)
             } else {
                 None
             }
         };
-        let Some(mut target) = frame_rect(hwnd) else {
+        let Some(mut target) = frame_rect(hwnd, None) else {
             return false;
         };
-        let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-        if mon != 0 {
-            let mut mi = MonitorInfo {
-                cb_size: std::mem::size_of::<MonitorInfo>() as u32,
-                rc_monitor: Rect {
-                    left: 0,
-                    top: 0,
-                    right: 0,
-                    bottom: 0,
-                },
-                rc_work: Rect {
-                    left: 0,
-                    top: 0,
-                    right: 0,
-                    bottom: 0,
-                },
-                dw_flags: 0,
-            };
-            if GetMonitorInfoW(mon, &mut mi) != 0 {
-                target.left = target.left.max(mi.rc_monitor.left);
-                target.top = target.top.max(mi.rc_monitor.top);
-                target.right = target.right.min(mi.rc_monitor.right);
-                target.bottom = target.bottom.min(mi.rc_monitor.bottom);
-            }
+        let vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+        let vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+        let vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+        let vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+        if vw > 0 && vh > 0 {
+            target.left = target.left.max(vx);
+            target.top = target.top.max(vy);
+            target.right = target.right.min(vx.saturating_add(vw));
+            target.bottom = target.bottom.min(vy.saturating_add(vh));
         }
         if target.right <= target.left || target.bottom <= target.top {
             return true;
         }
-        let uncovered = RgnGuard(CreateRectRgn(
-            target.left,
-            target.top,
-            target.right,
-            target.bottom,
-        ));
-        if uncovered.0 == 0 {
-            return false;
-        }
+
+        let mut occluders: Vec<(i32, i32, i32, i32)> = Vec::new();
         let mut cur = GetWindow(hwnd, GW_HWNDPREV);
         for _ in 0..512 {
             if cur == 0 {
@@ -3193,20 +3153,9 @@ pub fn is_window_occluded(window: &Window) -> bool {
                 cur = next;
                 continue;
             }
-            let mut c_cloaked: u32 = 0;
-            if DwmGetWindowAttribute(
-                cur,
-                DWMWA_CLOAKED,
-                (&mut c_cloaked as *mut u32).cast(),
-                std::mem::size_of::<u32>() as u32,
-            ) == 0
-                && c_cloaked != 0
-            {
-                cur = next;
-                continue;
-            }
             let ex_style = GetWindowLongPtrW(cur, GWL_EXSTYLE);
-            if (ex_style & (WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT)) != 0 {
+            if (ex_style & (WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT | WS_EX_NOREDIRECTIONBITMAP)) != 0
+            {
                 cur = next;
                 continue;
             }
@@ -3223,21 +3172,67 @@ pub fn is_window_occluded(window: &Window) -> bool {
                     continue;
                 }
             }
-            if let Some(r) = frame_rect(cur) {
-                if r.right > r.left && r.bottom > r.top {
-                    let occ = RgnGuard(CreateRectRgn(r.left, r.top, r.right, r.bottom));
-                    if occ.0 != 0 {
-                        let kind = CombineRgn(uncovered.0, uncovered.0, occ.0, RGN_DIFF);
-                        if kind == NULLREGION {
-                            return true;
-                        }
+            let mut rgn_rc = Rect {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            };
+            if GetWindowRgnBox(cur, &mut rgn_rc) == COMPLEXREGION {
+                cur = next;
+                continue;
+            }
+            let mut coarse = Rect {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            };
+            if GetWindowRect(cur, &mut coarse) == 0
+                || coarse.right <= target.left
+                || coarse.left >= target.right
+                || coarse.bottom <= target.top
+                || coarse.top >= target.bottom
+            {
+                cur = next;
+                continue;
+            }
+            let mut c_cloaked: u32 = 0;
+            if DwmGetWindowAttribute(
+                cur,
+                DWMWA_CLOAKED,
+                (&mut c_cloaked as *mut u32).cast(),
+                std::mem::size_of::<u32>() as u32,
+            ) == 0
+                && c_cloaked != 0
+            {
+                cur = next;
+                continue;
+            }
+            if let Some(r) = frame_rect(cur, Some(coarse)) {
+                if r.right > target.left
+                    && r.left < target.right
+                    && r.bottom > target.top
+                    && r.top < target.bottom
+                {
+                    if r.left <= target.left
+                        && r.top <= target.top
+                        && r.right >= target.right
+                        && r.bottom >= target.bottom
+                    {
+                        return true;
                     }
+                    occluders.push((r.left, r.top, r.right, r.bottom));
                 }
             }
             cur = next;
         }
+        !occluders.is_empty()
+            && is_rect_fully_covered(
+                (target.left, target.top, target.right, target.bottom),
+                &occluders,
+            )
     }
-    false
 }
 
 pub fn set_current_process_efficiency_mode(enabled: bool) {

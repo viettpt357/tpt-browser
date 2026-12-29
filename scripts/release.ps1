@@ -89,12 +89,17 @@ $remapFlags = @(
 if (-not [string]::IsNullOrWhiteSpace($userProfile)) {
     $remapFlags += "--remap-path-prefix=$userProfile=/home"
 }
+$prevEncodedRustFlags = $env:CARGO_ENCODED_RUSTFLAGS
 $prevRustFlags = $env:RUSTFLAGS
-$env:RUSTFLAGS = if ([string]::IsNullOrWhiteSpace($prevRustFlags)) {
-    $remapFlags -join " "
-} else {
-    "$prevRustFlags $($remapFlags -join ' ')"
+$encodedParts = @()
+if (-not [string]::IsNullOrEmpty($prevEncodedRustFlags)) {
+    $encodedParts += $prevEncodedRustFlags.Split([char]0x1f) | Where-Object { $_ -ne "" }
+} elseif (-not [string]::IsNullOrWhiteSpace($prevRustFlags)) {
+    $encodedParts += $prevRustFlags.Split([char[]]@(' ', "`t", "`r", "`n"), [StringSplitOptions]::RemoveEmptyEntries)
 }
+$encodedParts += $remapFlags
+$env:RUSTFLAGS = $null
+$env:CARGO_ENCODED_RUSTFLAGS = $encodedParts -join [char]0x1f
 
 $toolchain = if ($env:RUSTUP_TOOLCHAIN) { $env:RUSTUP_TOOLCHAIN } else { "1.100.0-x86_64-pc-windows-gnu" }
 
@@ -110,6 +115,7 @@ try {
         Pop-Location
     }
 } finally {
+    $env:CARGO_ENCODED_RUSTFLAGS = $prevEncodedRustFlags
     $env:RUSTFLAGS = $prevRustFlags
 }
 

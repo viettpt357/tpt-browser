@@ -976,6 +976,9 @@
     opacity: 0.45;
     pointer-events: none;
   }
+  .radio-option.search-hidden {
+    display: none;
+  }
   .radio-option input[type="radio"] {
     appearance: none;
     -webkit-appearance: none;
@@ -1440,10 +1443,10 @@
                     <div class="radio-desc">Get maximum memory savings. Your tabs become inactive after a shorter period of time.</div>
                   </div>
                 </label>
-                <label class="radio-option">
-                  <input type="radio" name="memory-saver-mode" value="custom" />
+                <div class="radio-option">
+                  <input id="memory-saver-custom-radio" type="radio" name="memory-saver-mode" value="custom" />
                   <div class="radio-body">
-                    <div class="radio-title">Custom</div>
+                    <label class="radio-title" for="memory-saver-custom-radio" style="display:block;cursor:pointer;">Custom</label>
                     <div class="radio-desc">Set your own inactivity time before tabs are put to sleep.</div>
                     <div class="custom-time-row" id="memory-saver-custom-row">
                       <input class="custom-time-input" id="memory-saver-custom-val" type="number" min="1" max="1440" value="5" aria-label="Custom closing time" />
@@ -1453,7 +1456,7 @@
                       </select>
                     </div>
                   </div>
-                </label>
+                </div>
               </div>
             </div>
           </section>
@@ -2172,18 +2175,24 @@
     if (Number.isFinite(pct)) postIpc({ kind: 'set_default_zoom_percent', percent: pct });
   });
   let lastActiveMemoryMode = 'balanced';
-  function readCustomMemorySeconds() {
+  function syncCustomMemoryBoundsAndClamp() {
     const valEl = document.getElementById('memory-saver-custom-val');
     const unitEl = document.getElementById('memory-saver-custom-unit');
-    const raw = Math.max(1, Math.round(Number(valEl ? valEl.value : 5) || 1));
-    const unit = unitEl ? unitEl.value : 'minutes';
-    const secs = unit === 'seconds' ? raw : raw * 60;
-    return Math.min(86400, Math.max(10, secs));
+    if (!valEl || !unitEl) return 300;
+    const isSeconds = unitEl.value === 'seconds';
+    const min = isSeconds ? 10 : 1;
+    const max = isSeconds ? 86400 : 1440;
+    valEl.min = String(min);
+    valEl.max = String(max);
+    const raw = Math.round(Number(valEl.value) || min);
+    const clamped = Math.min(max, Math.max(min, raw));
+    valEl.value = String(clamped);
+    return isSeconds ? clamped : clamped * 60;
   }
   function sendMemorySaverMode(mode) {
     if (mode !== 'off') lastActiveMemoryMode = mode;
     if (mode === 'custom') {
-      const secs = readCustomMemorySeconds();
+      const secs = syncCustomMemoryBoundsAndClamp();
       postIpc({ kind: 'set_idle_hibernate_minutes', minutes: Math.max(1, Math.round(secs / 60)), mode: 'custom', custom_seconds: secs });
     } else {
       postIpc({ kind: 'set_idle_hibernate_minutes', minutes: 0, mode });
@@ -2862,6 +2871,7 @@
         const rows = Array.from(card.querySelectorAll('.setting-row'));
         const shortcuts = Array.from(card.querySelectorAll('.shortcut-item'));
         const extItems = Array.from(card.querySelectorAll('.ext-item'));
+        const radioOpts = Array.from(card.querySelectorAll('.radio-option'));
         let cardAnyMatch = false;
         for (const row of rows) {
           const match = headingMatch || row.textContent.toLowerCase().includes(q);
@@ -2878,7 +2888,12 @@
           item.classList.toggle('search-hidden', !match);
           if (match) cardAnyMatch = true;
         }
-        if (!rows.length && !shortcuts.length && !extItems.length) cardAnyMatch = headingMatch;
+        for (const item of radioOpts) {
+          const match = headingMatch || item.textContent.toLowerCase().includes(q);
+          item.classList.toggle('search-hidden', !match);
+          if (match) cardAnyMatch = true;
+        }
+        if (!rows.length && !shortcuts.length && !extItems.length && !radioOpts.length) cardAnyMatch = headingMatch;
         card.classList.toggle('search-hidden', !cardAnyMatch);
         if (ownHeading && ownHeading !== primaryHeading) {
           ownHeading.classList.toggle('search-hidden', !cardAnyMatch);
