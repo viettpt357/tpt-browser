@@ -600,6 +600,7 @@ impl TabStateMachine {
             if tab.id != active_id
                 && !tab.pinned
                 && !tab.hibernated
+                && !tab.audible
                 && !busy_ids.contains(&tab.id)
                 && now.saturating_duration_since(tab.last_active) >= idle_threshold
             {
@@ -610,6 +611,12 @@ impl TabStateMachine {
             }
         }
         hibernated_ids
+    }
+
+    pub fn touch_last_active(&mut self, id: u64, now: Instant) {
+        if let Some(tab) = self.get_tab_mut(id) {
+            tab.last_active = now;
+        }
     }
 
     pub fn mark_loaded_content(&mut self, id: u64) {
@@ -800,6 +807,10 @@ impl TabStateMachine {
         };
         let mut changed = false;
         if let Some(a) = audible {
+            if a || tab.audible {
+                // Keep idle clock fresh while audio plays and grant a full threshold after it stops.
+                tab.last_active = Instant::now();
+            }
             if tab.audible != a {
                 tab.audible = a;
                 changed = true;
@@ -1642,6 +1653,23 @@ mod tests {
 
         assert!(sm.set_audio_state(t2, Some(true), None));
         assert!(!sm.set_audio_state(t2, Some(true), None));
+        assert!(sm.get_tab(t2).unwrap().audible);
+
+        // Audible tabs must not be idle-hibernated even when last_active is stale and busy_ids is empty.
+        let now = Instant::now();
+        sm.set_last_active_for_test(t2, now - Duration::from_secs(3600));
+        assert!(sm
+            .collect_idle_tabs_for_hibernation(now, Duration::from_secs(30))
+            .is_empty());
+        assert!(!sm.get_tab(t2).unwrap().hibernated);
+
+        // Stopping audio refreshes last_active so track gaps/brief pauses get a full grace period.
+        assert!(sm.set_audio_state(t2, Some(false), None));
+        assert!(!sm.get_tab(t2).unwrap().audible);
+        assert!(sm
+            .collect_idle_tabs_for_hibernation(Instant::now(), Duration::from_secs(30))
+            .is_empty());
+        assert!(sm.set_audio_state(t2, Some(true), None));
         assert!(sm.get_tab(t2).unwrap().audible);
 
         assert_eq!(sm.toggle_mute(t2), Some(true));

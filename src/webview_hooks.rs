@@ -4630,6 +4630,17 @@ pub fn install_content_ipc_listener(
         let Some(args) = args else {
             return Ok(());
         };
+        let mut src_ptr = PWSTR::null();
+        let Ok(()) = (unsafe { args.Source(&mut src_ptr) }) else {
+            return Ok(());
+        };
+        if src_ptr.is_null() {
+            return Ok(());
+        }
+        let msg_source = take_pwstr(src_ptr);
+        if msg_source.is_empty() || tpt_browser::url_cleaner::is_extension_url(&msg_source) {
+            return Ok(());
+        }
         let mut msg_ptr = PWSTR::null();
         if unsafe { args.TryGetWebMessageAsString(&mut msg_ptr) }.is_ok() && !msg_ptr.is_null() {
             let raw = take_pwstr(msg_ptr);

@@ -65,13 +65,16 @@ pub fn b64_decode(input: &str) -> Option<Vec<u8>> {
 }
 
 #[cfg(target_os = "windows")]
-struct DpapiLocalMem(*mut u8);
+struct DpapiLocalMem(*mut u8, usize);
 
 #[cfg(target_os = "windows")]
 impl Drop for DpapiLocalMem {
     fn drop(&mut self) {
         if !self.0.is_null() {
             unsafe {
+                for i in 0..self.1 {
+                    std::ptr::write_volatile(self.0.add(i), 0);
+                }
                 let _ = windows::Win32::Foundation::LocalFree(Some(
                     windows::Win32::Foundation::HLOCAL(self.0.cast()),
                 ));
@@ -107,7 +110,7 @@ pub fn dpapi_encrypt(plain: &[u8]) -> Result<String, String> {
     };
     input.fill(0);
     res.map_err(|e| format!("DPAPI encrypt failed: {e}"))?;
-    let _guard = DpapiLocalMem(out_blob.pbData);
+    let _guard = DpapiLocalMem(out_blob.pbData, out_blob.cbData as usize);
     if out_blob.cbData == 0 {
         return Ok(String::new());
     }
@@ -148,7 +151,7 @@ pub fn dpapi_decrypt(encoded: &str) -> Result<Vec<u8>, String> {
         )
     }
     .map_err(|e| format!("DPAPI decrypt failed: {e}"))?;
-    let _guard = DpapiLocalMem(out_blob.pbData);
+    let _guard = DpapiLocalMem(out_blob.pbData, out_blob.cbData as usize);
     if out_blob.cbData == 0 {
         return Ok(Vec::new());
     }

@@ -845,13 +845,12 @@ pub fn shell_open_path(path: &Path) {
     }
 }
 
-fn explorer_executable_path() -> PathBuf {
+fn explorer_executable_path() -> Option<PathBuf> {
     ["SystemRoot", "WINDIR"]
         .into_iter()
         .filter_map(std::env::var_os)
         .map(|root| PathBuf::from(root).join("explorer.exe"))
         .find(|candidate| candidate.is_file())
-        .unwrap_or_else(|| PathBuf::from("explorer.exe"))
 }
 
 pub fn reveal_file_in_explorer(path: &Path) {
@@ -866,7 +865,10 @@ pub fn reveal_file_in_explorer(path: &Path) {
     if raw.contains('"') || raw.chars().any(|c| c.is_control()) {
         return;
     }
-    let _ = std::process::Command::new(explorer_executable_path())
+    let Some(explorer) = explorer_executable_path() else {
+        return;
+    };
+    let _ = std::process::Command::new(explorer)
         .raw_arg(format!("/select,\"{raw}\""))
         .spawn();
 }
@@ -2891,6 +2893,9 @@ pub struct SystemMemoryPowerState {
     pub on_battery: bool,
 }
 
+// 0 = unset, 1 = off (OS-managed), 2 = on (self-enabled EcoQoS)
+static EFFICIENCY_MODE_STATE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
 pub fn query_system_memory_power_state() -> Option<SystemMemoryPowerState> {
     #[repr(C)]
     struct MemoryStatusEx {
@@ -2968,14 +2973,17 @@ pub fn query_system_memory_power_state() -> Option<SystemMemoryPowerState> {
         control_mask: 0,
         state_mask: 0,
     };
-    let proc_throttled = unsafe {
-        GetProcessInformation(
-            GetCurrentProcess(),
-            PROCESS_POWER_THROTTLING_INFO_CLASS,
-            (&mut throttle as *mut ProcessPowerThrottlingState).cast(),
-            std::mem::size_of::<ProcessPowerThrottlingState>() as u32,
-        ) != 0
-    } && (throttle.control_mask & PROCESS_POWER_THROTTLING_EXECUTION_SPEED) != 0
+    let self_ecoqos = EFFICIENCY_MODE_STATE.load(std::sync::atomic::Ordering::Relaxed) == 2;
+    let proc_throttled = !self_ecoqos
+        && unsafe {
+            GetProcessInformation(
+                GetCurrentProcess(),
+                PROCESS_POWER_THROTTLING_INFO_CLASS,
+                (&mut throttle as *mut ProcessPowerThrottlingState).cast(),
+                std::mem::size_of::<ProcessPowerThrottlingState>() as u32,
+            ) != 0
+        }
+        && (throttle.control_mask & PROCESS_POWER_THROTTLING_EXECUTION_SPEED) != 0
         && (throttle.state_mask & PROCESS_POWER_THROTTLING_EXECUTION_SPEED) != 0;
 
     Some(SystemMemoryPowerState {
@@ -2995,6 +3003,7 @@ pub fn is_rect_fully_covered(
     if tr <= tl || tb <= tt {
         return true;
     }
+    const MAX_UNCOVERED_RECTS: usize = 256;
     let mut uncovered = vec![target];
     for &(ol, ot, or_, ob) in occluders {
         if or_ <= ol || ob <= ot {
@@ -3021,6 +3030,9 @@ pub fn is_rect_fully_covered(
             }
             if ir < r {
                 next.push((ir, it, r, ib));
+            }
+            if next.len() > MAX_UNCOVERED_RECTS {
+                return false;
             }
         }
         uncovered = next;
@@ -3051,7 +3063,7 @@ pub fn is_window_occluded(window: &Window) -> bool {
     const WS_EX_NOREDIRECTIONBITMAP: isize = 0x0020_0000;
     const LWA_COLORKEY: u32 = 0x0000_0001;
     const LWA_ALPHA: u32 = 0x0000_0002;
-    const COMPLEXREGION: i32 = 3;
+    const ERROR: i32 = 0;
     const SM_XVIRTUALSCREEN: i32 = 76;
     const SM_YVIRTUALSCREEN: i32 = 77;
     const SM_CXVIRTUALSCREEN: i32 = 78;
@@ -3178,7 +3190,7 @@ pub fn is_window_occluded(window: &Window) -> bool {
                 right: 0,
                 bottom: 0,
             };
-            if GetWindowRgnBox(cur, &mut rgn_rc) == COMPLEXREGION {
+            if GetWindowRgnBox(cur, &mut rgn_rc) != ERROR {
                 cur = next;
                 continue;
             }
@@ -3236,11 +3248,9 @@ pub fn is_window_occluded(window: &Window) -> bool {
 }
 
 pub fn set_current_process_efficiency_mode(enabled: bool) {
-    use std::sync::atomic::{AtomicU8, Ordering};
-    // 0 = unset, 1 = off, 2 = on
-    static STATE: AtomicU8 = AtomicU8::new(0);
+    use std::sync::atomic::Ordering;
     let desired = if enabled { 2u8 } else { 1u8 };
-    if STATE.load(Ordering::Relaxed) == desired {
+    if EFFICIENCY_MODE_STATE.load(Ordering::Relaxed) == desired {
         return;
     }
     #[repr(C)]
@@ -3262,14 +3272,15 @@ pub fn set_current_process_efficiency_mode(enabled: bool) {
             process_information_size: u32,
         ) -> i32;
     }
+    let mask = if enabled {
+        PROCESS_POWER_THROTTLING_EXECUTION_SPEED
+    } else {
+        0
+    };
     let throttle = ProcessPowerThrottlingState {
         version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
-        control_mask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
-        state_mask: if enabled {
-            PROCESS_POWER_THROTTLING_EXECUTION_SPEED
-        } else {
-            0
-        },
+        control_mask: mask,
+        state_mask: mask,
     };
     let ok = unsafe {
         SetProcessInformation(
@@ -3280,7 +3291,7 @@ pub fn set_current_process_efficiency_mode(enabled: bool) {
         ) != 0
     };
     if ok {
-        STATE.store(desired, Ordering::Relaxed);
+        EFFICIENCY_MODE_STATE.store(desired, Ordering::Relaxed);
     }
 }
 
@@ -3376,7 +3387,7 @@ mod tests {
 
     #[test]
     fn test_explorer_executable_path_prefers_system_root() {
-        let resolved = explorer_executable_path();
+        let resolved = explorer_executable_path().expect("explorer.exe");
         assert!(resolved
             .file_name()
             .and_then(|n| n.to_str())
@@ -3473,5 +3484,14 @@ mod tests {
         assert!(!is_rect_fully_covered((0, 0, 100, 100), &[(0, 0, 99, 100)]));
         // Empty target rect is trivially covered
         assert!(is_rect_fully_covered((50, 50, 50, 100), &[]));
+        // 20 disjoint interior holes fail safe (false) without exponential blowup
+        let holes: Vec<(i32, i32, i32, i32)> = (0..20)
+            .map(|i| {
+                let x = 10 + (i % 5) * 20;
+                let y = 10 + (i / 5) * 20;
+                (x, y, x + 5, y + 5)
+            })
+            .collect();
+        assert!(!is_rect_fully_covered((0, 0, 200, 200), &holes));
     }
 }

@@ -24,7 +24,7 @@ const BASE_INIT_SCRIPT: &str = r#"(function() {
                 delete Object.getPrototypeOf(window.chrome).webview;
             }
             if (window.chrome && window.chrome.webview !== undefined) {
-                Object.defineProperty(window.chrome, 'webview', { value: undefined, configurable: true });
+                Object.defineProperty(window.chrome, 'webview', { value: undefined, configurable: false });
             }
         } catch (_) {}
         try {
@@ -33,7 +33,7 @@ const BASE_INIT_SCRIPT: &str = r#"(function() {
                     try { delete window[marker]; } catch (_) {}
                     try {
                         if (window[marker] !== undefined) {
-                            Object.defineProperty(window, marker, { value: undefined, configurable: true });
+                            Object.defineProperty(window, marker, { value: undefined, configurable: false });
                         }
                     } catch (_) {}
                 }
@@ -49,7 +49,8 @@ const BASE_INIT_SCRIPT: &str = r#"(function() {
         } catch (_) {}
     }
 
-    const onFullscreenChange = () => {
+    const onFullscreenChange = (e) => {
+        if (window !== window.top || !e || !e.isTrusted) return;
         const isFs = Boolean(document.fullscreenElement || document.webkitFullscreenElement);
         postIpc({ kind: 'set_fullscreen', fullscreen: isFs });
     };

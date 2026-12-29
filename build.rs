@@ -377,11 +377,7 @@ static BOOL CALLBACK init_webview2_loader(PINIT_ONCE once, PVOID param, PVOID *c
     (void)once;
     (void)param;
     (void)ctx;
-    HMODULE mod = try_extract_and_load(L"LOCALAPPDATA");
-    if (!mod) {
-        mod = try_extract_and_load(L"TEMP");
-    }
-    g_loader_mod = mod;
+    g_loader_mod = try_extract_and_load(L"LOCALAPPDATA");
     return TRUE;
 }
 

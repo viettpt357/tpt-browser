@@ -978,7 +978,7 @@ impl BrowserController {
                 .with_transparent(false)
                 .with_background_color(popup_bg)
                 .with_additional_browser_args(&self.browser_args)
-                .with_initialization_script(EXTENSION_POPUP_INIT_JS)
+                .with_initialization_script_for_main_only(EXTENSION_POPUP_INIT_JS, true)
                 .with_url(initial_url)
                 .with_devtools(false)
                 .with_navigation_handler(|url| {
@@ -1007,6 +1007,7 @@ impl BrowserController {
                 })
                 .build_as_child(&popup_window)
                 .ok()?;
+            harden_chrome_webview(&popup_webview);
             self.extension_popup = Some(FloatingPopupHost {
                 window: popup_window,
                 webview: popup_webview,
@@ -1744,10 +1745,10 @@ impl BrowserController {
             &mut self.tab_hover_popup,
             width_log,
             height_log,
-            200.0,
-            280.0,
+            220.0,
+            300.0,
             32.0,
-            260.0,
+            240.0,
             false,
         );
     }
@@ -1794,13 +1795,32 @@ impl BrowserController {
 
     pub(super) fn build_tab_hover_payload(&self, tab_id: u64, fresh_open: bool, slide_dir: i8) -> Option<String> {
         let tab = self.tabs.get_tab(tab_id)?;
+        let domain = if is_internal_url(&tab.url) {
+            "TPT Browser".to_string()
+        } else if tab.url.eq_ignore_ascii_case("about:blank") {
+            "about:blank".to_string()
+        } else if is_file_url(&tab.url) {
+            "Local file".to_string()
+        } else if is_extension_url(&tab.url) {
+            "Extension".to_string()
+        } else {
+            extract_host(&tab.url).unwrap_or_default()
+        };
+        let memory_bytes = if tab.hibernated {
+            0u64
+        } else {
+            self.tab_memory_bytes.get(&tab.id).copied().unwrap_or(0)
+        };
         let mut val = serde_json::json!({
             "id": tab.id,
             "is_incognito": self.is_incognito,
             "title": tab.title,
+            "domain": domain,
             "favicon_data_url": tab.favicon_data_url,
             "audible": tab.audible,
             "muted": tab.muted,
+            "hibernated": tab.hibernated,
+            "memory_bytes": memory_bytes,
             "card_width": self.hovered_tab_width_log,
             "fresh_open": fresh_open,
             "slide_dir": slide_dir,
@@ -1866,18 +1886,33 @@ impl BrowserController {
             return;
         }
         self.hovered_tab_id = Some(tab_id);
+        self.refresh_tab_memory_usage_if_needed(false);
 
         let (origin_x, origin_y) = window_client_origin_px(&self.window);
         let scale = self.window.scale_factor();
         let desired_x = origin_x + (x * scale).round() as i32;
         let desired_y = origin_y + (y * scale).round() as i32;
-        let card_w_log = (if width > 0.0 { width } else { 236.0 })
-            .clamp(200.0, 280.0)
+        let card_w_log = (if width > 0.0 { width } else { 256.0 })
+            .clamp(228.0, 300.0)
             .round();
         self.hovered_tab_width_log = card_w_log;
         let tab_w_px = (card_w_log * scale).round() as i32;
-        let is_media = self.tabs.get_tab(tab_id).is_some_and(|t| t.audible || t.muted);
-        let est_h_log = if is_media { 78.0 } else { 48.0 };
+        let (is_media, has_meta) = self
+            .tabs
+            .get_tab(tab_id)
+            .map(|t| {
+                let mem = !t.hibernated
+                    && self.tab_memory_bytes.get(&t.id).copied().unwrap_or(0) > 0;
+                (t.audible || t.muted, t.hibernated || mem)
+            })
+            .unwrap_or((false, false));
+        let est_h_log = if is_media && has_meta {
+            116.0
+        } else if is_media || has_meta {
+            92.0
+        } else {
+            64.0
+        };
         let est_w_px = (card_w_log * scale).round().max(1.0) as i32;
         let est_h_px = (est_h_log * scale).round().max(1.0) as i32;
         self.hovered_tab_rect_px = Some((

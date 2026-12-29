@@ -857,8 +857,18 @@ fn build_swap_script_with_delay(pid: u32, relaunch: bool, retry_ms: u32) -> Stri
          $staged = $env:TPT_UPDATE_STAGED\n\
          $backup = $env:TPT_UPDATE_BACKUP\n\
          $self = $env:TPT_UPDATE_SELF\n\
+         $expectedHash = $env:TPT_UPDATE_EXPECTED_SHA256\n\
          try {{ Wait-Process -Id {pid} -Timeout 30 -ErrorAction SilentlyContinue }} catch {{}}\n\
          if (Get-Process -Id {pid} -ErrorAction SilentlyContinue) {{\n\
+           Remove-Item -LiteralPath $self -Force -ErrorAction SilentlyContinue\n\
+           exit 1\n\
+         }}\n\
+         if ([string]::IsNullOrWhiteSpace($expectedHash)) {{\n\
+           Remove-Item -LiteralPath $self -Force -ErrorAction SilentlyContinue\n\
+           exit 1\n\
+         }}\n\
+         $actualHash = (Get-FileHash -LiteralPath $staged -Algorithm SHA256 -ErrorAction SilentlyContinue).Hash\n\
+         if (-not $actualHash -or ($actualHash -ine $expectedHash.Trim())) {{\n\
            Remove-Item -LiteralPath $self -Force -ErrorAction SilentlyContinue\n\
            exit 1\n\
          }}\n\
@@ -892,7 +902,7 @@ fn verify_staged_update_with_key(
     sha_path: &Path,
     sig_path: &Path,
     pubkey_hex: &str,
-) -> Result<(), String> {
+) -> Result<String, String> {
     let cleanup = || {
         let _ = std::fs::remove_file(staged);
         let _ = std::fs::remove_file(sha_path);
@@ -924,7 +934,7 @@ fn verify_staged_update_with_key(
         cleanup();
         return Err(e);
     }
-    Ok(())
+    Ok(actual_hex)
 }
 
 pub fn spawn_swap_on_exit(relaunch: bool) -> Result<(), String> {
@@ -932,7 +942,7 @@ pub fn spawn_swap_on_exit(relaunch: bool) -> Result<(), String> {
     if !staged.is_file() {
         return Err("No staged update found".to_string());
     }
-    verify_staged_update_with_key(
+    let expected_sha256 = verify_staged_update_with_key(
         &staged,
         &staged_sha256_path(),
         &staged_sig_path(),
@@ -971,7 +981,8 @@ pub fn spawn_swap_on_exit(relaunch: bool) -> Result<(), String> {
     .env("TPT_UPDATE_TARGET", &target)
     .env("TPT_UPDATE_STAGED", &staged)
     .env("TPT_UPDATE_BACKUP", &backup)
-    .env("TPT_UPDATE_SELF", &script_path);
+    .env("TPT_UPDATE_SELF", &script_path)
+    .env("TPT_UPDATE_EXPECTED_SHA256", &expected_sha256);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -1349,19 +1360,19 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
 
-        let run_script = |target: &Path, staged: &Path, backup: &Path, script_path: &Path| {
+        let run_script = |target: &Path, staged: &Path, backup: &Path, script_path: &Path, expected: &str| {
             let script = build_swap_script_with_delay(999_999_999, false, 10);
             std::fs::write(script_path, script).unwrap();
-            let status = Command::new(&ps)
+            Command::new(&ps)
                 .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
                 .arg(script_path)
                 .env("TPT_UPDATE_TARGET", target)
                 .env("TPT_UPDATE_STAGED", staged)
                 .env("TPT_UPDATE_BACKUP", backup)
                 .env("TPT_UPDATE_SELF", script_path)
+                .env("TPT_UPDATE_EXPECTED_SHA256", expected)
                 .status()
-                .expect("run powershell swap script");
-            assert!(status.success(), "swap script exited with {status}");
+                .expect("run powershell swap script")
         };
 
         // 1) Successful swap replaces target, moves old binary to backup, deletes staged sidecars & self
@@ -1375,7 +1386,8 @@ mod tests {
         std::fs::write(&staged, b"NEW_BIN").unwrap();
         std::fs::write(&staged_sha, b"deadbeef").unwrap();
         std::fs::write(&staged_sig, b"sig").unwrap();
-        run_script(&target, &staged, &backup, &script_ok);
+        let ok_hash = sha256_hex(b"NEW_BIN");
+        assert!(run_script(&target, &staged, &backup, &script_ok, &ok_hash).success());
         assert_eq!(std::fs::read(&target).unwrap(), b"NEW_BIN");
         assert_eq!(std::fs::read(&backup).unwrap(), b"OLD_BIN");
         assert!(!staged.exists());
@@ -1383,13 +1395,26 @@ mod tests {
         assert!(!staged_sig.exists());
         assert!(!script_ok.exists());
 
-        // 2) Missing staged file rolls back so original target stays intact
+        // 2) Missing staged file fails closed so original target stays intact
         let target2 = dir.join("app2.exe");
         let staged2 = dir.join("missing.staged.exe");
         let backup2 = dir.join("app2.exe.old");
         let script_rb = dir.join("apply_rb.ps1");
         std::fs::write(&target2, b"KEEP_ME").unwrap();
-        run_script(&target2, &staged2, &backup2, &script_rb);
+        assert!(!run_script(&target2, &staged2, &backup2, &script_rb, &ok_hash).success());
+        assert_eq!(std::fs::read(&target2).unwrap(), b"KEEP_ME");
+        assert!(!script_rb.exists());
+
+        // 3) Tampered staged file (SHA-256 mismatch) fails closed so original target stays intact
+        let target3 = dir.join("app3.exe");
+        let staged3 = dir.join("tampered.staged.exe");
+        let backup3 = dir.join("app3.exe.old");
+        let script_bad = dir.join("apply_bad.ps1");
+        std::fs::write(&target3, b"KEEP_ME_TOO").unwrap();
+        std::fs::write(&staged3, b"EVIL_BIN").unwrap();
+        assert!(!run_script(&target3, &staged3, &backup3, &script_bad, &ok_hash).success());
+        assert_eq!(std::fs::read(&target3).unwrap(), b"KEEP_ME_TOO");
+        assert!(!script_bad.exists());
         assert_eq!(std::fs::read(&target2).unwrap(), b"KEEP_ME");
         assert!(!script_rb.exists());
 

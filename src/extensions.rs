@@ -222,14 +222,14 @@ pub fn strip_crx_header_to_zip(bytes: &[u8]) -> Result<&[u8], String> {
     Err("File is not a valid .crx or .zip Chrome extension archive".to_string())
 }
 
-fn system_tar_executable() -> PathBuf {
+fn system_tar_executable() -> Result<PathBuf, String> {
     if let Some(sys_root) = std::env::var_os("SystemRoot").or_else(|| std::env::var_os("WINDIR")) {
         let candidate = PathBuf::from(sys_root).join("System32").join("tar.exe");
         if candidate.is_file() {
-            return candidate;
+            return Ok(candidate);
         }
     }
-    PathBuf::from("tar.exe")
+    Err("System tar.exe not found in System32".to_string())
 }
 
 pub fn extract_extension_archive(archive_path: &Path, dest_root: &Path) -> Result<PathBuf, String> {
@@ -420,7 +420,7 @@ fn stream_extract_zip_via_tar(temp_zip_path: &Path, dest_dir: &Path) -> Result<(
 
     let mut at_arg = std::ffi::OsString::from("@");
     at_arg.push(temp_zip_path.as_os_str());
-    let mut cmd = Command::new(system_tar_executable());
+    let mut cmd = Command::new(system_tar_executable()?);
     cmd.args(["--format=pax", "-cf", "-"])
         .arg(at_arg)
         .stdout(std::process::Stdio::piped())
@@ -882,7 +882,7 @@ mod tests {
         .unwrap();
 
         let zip_path = base.join("tar_test.zip");
-        let status = std::process::Command::new(system_tar_executable())
+        let status = std::process::Command::new(system_tar_executable().expect("system tar.exe"))
             .args(["-a", "-cf"])
             .arg(&zip_path)
             .arg("-C")

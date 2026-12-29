@@ -568,13 +568,16 @@ pub fn b64_decode(input: &str) -> Option<Vec<u8>> {
 }
 
 #[cfg(target_os = "windows")]
-struct DpapiLocalMem(*mut u8);
+struct DpapiLocalMem(*mut u8, usize);
 
 #[cfg(target_os = "windows")]
 impl Drop for DpapiLocalMem {
     fn drop(&mut self) {
         if !self.0.is_null() {
             unsafe {
+                for i in 0..self.1 {
+                    std::ptr::write_volatile(self.0.add(i), 0);
+                }
                 let _ = windows::Win32::Foundation::LocalFree(Some(
                     windows::Win32::Foundation::HLOCAL(self.0.cast()),
                 ));
@@ -610,7 +613,7 @@ pub fn dpapi_encrypt(plain: &[u8]) -> Result<String, String> {
     };
     input.fill(0);
     res.map_err(|e| format!("DPAPI encrypt failed: {e}"))?;
-    let _guard = DpapiLocalMem(out_blob.pbData);
+    let _guard = DpapiLocalMem(out_blob.pbData, out_blob.cbData as usize);
     if out_blob.cbData == 0 {
         return Ok(String::new());
     }
@@ -651,7 +654,7 @@ pub fn dpapi_decrypt(encoded: &str) -> Result<Vec<u8>, String> {
         )
     }
     .map_err(|e| format!("DPAPI decrypt failed: {e}"))?;
-    let _guard = DpapiLocalMem(out_blob.pbData);
+    let _guard = DpapiLocalMem(out_blob.pbData, out_blob.cbData as usize);
     if out_blob.cbData == 0 {
         return Ok(Vec::new());
     }
@@ -663,13 +666,13 @@ pub fn dpapi_decrypt(encoded: &str) -> Result<Vec<u8>, String> {
 }
 
 #[cfg(not(target_os = "windows"))]
-pub fn dpapi_encrypt(plain: &[u8]) -> Result<String, String> {
-    Ok(b64_encode(plain))
+pub fn dpapi_encrypt(_plain: &[u8]) -> Result<String, String> {
+    Err("Credential encryption is unavailable on this platform".to_string())
 }
 
 #[cfg(not(target_os = "windows"))]
-pub fn dpapi_decrypt(encoded: &str) -> Result<Vec<u8>, String> {
-    b64_decode(encoded).ok_or_else(|| "Invalid encrypted blob".to_string())
+pub fn dpapi_decrypt(_encoded: &str) -> Result<Vec<u8>, String> {
+    Err("Credential decryption is unavailable on this platform".to_string())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -794,16 +797,14 @@ fn default_idle_hibernate_minutes() -> u32 {
 fn migrate_and_clamp_idle_hibernate(state: &mut BrowserState) {
     state.idle_hibernate_minutes = state.idle_hibernate_minutes.min(1440);
     if state.idle_hibernate_custom_seconds == 0 {
-        if state.idle_hibernate_mode == IdleHibernateMode::Custom {
-            if state.idle_hibernate_minutes == 0 {
-                state.idle_hibernate_mode = IdleHibernateMode::Off;
-                state.idle_hibernate_custom_seconds = 300;
-            } else {
-                state.idle_hibernate_custom_seconds = state
-                    .idle_hibernate_minutes
-                    .saturating_mul(60)
-                    .clamp(10, 86400);
-            }
+        if state.idle_hibernate_minutes == 0 {
+            state.idle_hibernate_mode = IdleHibernateMode::Off;
+            state.idle_hibernate_custom_seconds = 300;
+        } else if state.idle_hibernate_mode == IdleHibernateMode::Custom {
+            state.idle_hibernate_custom_seconds = state
+                .idle_hibernate_minutes
+                .saturating_mul(60)
+                .clamp(10, 86400);
         } else {
             state.idle_hibernate_custom_seconds = 300;
         }
@@ -5196,6 +5197,13 @@ mod tests {
         migrate_and_clamp_idle_hibernate(&mut off_state);
         assert_eq!(off_state.idle_hibernate_mode, IdleHibernateMode::Off);
         assert_eq!(off_state.idle_hibernate_custom_seconds, 300);
+
+        let mut off_state_no_mode: BrowserState =
+            serde_json::from_str(r#"{"idle_hibernate_minutes":0}"#)
+                .expect("deserialize legacy off state without mode");
+        migrate_and_clamp_idle_hibernate(&mut off_state_no_mode);
+        assert_eq!(off_state_no_mode.idle_hibernate_mode, IdleHibernateMode::Off);
+        assert_eq!(off_state_no_mode.idle_hibernate_custom_seconds, 300);
 
         let mut min_state: BrowserState =
             serde_json::from_str(r#"{"idle_hibernate_mode":"minutes","idle_hibernate_minutes":30}"#)

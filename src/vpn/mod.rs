@@ -145,7 +145,22 @@ fn is_link_local_metadata_ip(ip: IpAddr) -> bool {
                 );
                 return v4.is_link_local();
             }
+            // IPv4-translated (::ffff:0:0:0/96), well-known NAT64 (64:ff9b::/96), local-use NAT64 (64:ff9b:1::/48)
+            if segs[..6] == [0, 0, 0, 0, 0xffff, 0]
+                || segs[..6] == [0x0064, 0xff9b, 0, 0, 0, 0]
+                || segs[..3] == [0x0064, 0xff9b, 0x0001]
+            {
+                let v4 = Ipv4Addr::new(
+                    (segs[6] >> 8) as u8,
+                    segs[6] as u8,
+                    (segs[7] >> 8) as u8,
+                    segs[7] as u8,
+                );
+                return v4.is_link_local();
+            }
+            // IPv6 link-local (fe80::/10) or AWS IMDSv2 IPv6 (fd00:ec2::254)
             (segs[0] & 0xffc0) == 0xfe80
+                || v6 == std::net::Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254)
         }
     }
 }

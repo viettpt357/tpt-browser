@@ -2246,7 +2246,14 @@ impl BrowserController {
                     mount_newtab_bg_virtual_host(&wv, &bg_dir);
                 }
             } else {
-                install_content_ipc_listener(&wv, route.clone(), webview_gen, self.proxy.clone());
+                if !is_extension_tab {
+                    install_content_ipc_listener(
+                        &wv,
+                        route.clone(),
+                        webview_gen,
+                        self.proxy.clone(),
+                    );
+                }
                 install_external_protocol_listener(
                     &wv,
                     route.clone(),
@@ -2502,6 +2509,13 @@ impl BrowserController {
 
     fn visible_tab_hosts(&self) -> HashSet<String> {
         let mut hosts = HashSet::new();
+        for (&tab_id, tw) in &self.content_webviews {
+            if self.is_tab_playing_audio(tab_id, tw) {
+                if let Some(h) = self.tabs.get_tab(tab_id).and_then(|t| extract_host(&t.url)) {
+                    hosts.insert(h.to_ascii_lowercase());
+                }
+            }
+        }
         if self.window.is_minimized() || self.window_occluded.get() {
             return hosts;
         }
@@ -2542,13 +2556,22 @@ impl BrowserController {
             if !self.chrome_low_mem.replace(true) {
                 set_webview_memory_level(&self.chrome_webview, true);
             }
+            let mut vis_hosts: Option<HashSet<String>> = None;
             for (&tab_id, tw) in &self.content_webviews {
                 if tw.visible.get() != Some(false) {
                     tw.visible.set(Some(false));
                     tw.hidden_since.set(Some(Instant::now()));
                     let _ = tw.webview.set_visible(false);
                     if !self.is_tab_playing_audio(tab_id, tw) {
-                        set_webview_memory_level(&tw.webview, true);
+                        let hosts = vis_hosts.get_or_insert_with(|| self.visible_tab_hosts());
+                        let shares_protected_host = self
+                            .tabs
+                            .get_tab(tab_id)
+                            .and_then(|t| extract_host(&t.url))
+                            .is_some_and(|h| hosts.contains(&h.to_ascii_lowercase()));
+                        if !shares_protected_host {
+                            set_webview_memory_level(&tw.webview, true);
+                        }
                     }
                 }
             }
@@ -3544,6 +3567,14 @@ impl BrowserController {
         if let Some(threshold) =
             resolve_idle_hibernate_threshold(idle_mode, idle_mins, idle_custom_secs, sys_state)
         {
+            let audible_ids: Vec<u64> = self
+                .content_webviews
+                .iter()
+                .filter_map(|(&tab_id, tw)| self.is_tab_playing_audio(tab_id, tw).then_some(tab_id))
+                .collect();
+            for id in audible_ids {
+                self.tabs.touch_last_active(id, now);
+            }
             let busy_ids = self.busy_background_tab_ids();
             let idle_ids = self.tabs.collect_idle_tabs_for_hibernation_excluding(
                 now,
@@ -8469,7 +8500,7 @@ impl BrowserController {
                 self.end_modal_dialog();
                 self.external_protocol_guard
                     .finish_prompt(&origin, &scheme, allowed, Instant::now());
-                if allowed {
+                if allowed && tpt_browser::url_cleaner::is_allowed_external_protocol_url(&uri) {
                     shell_open_path(Path::new(uri.trim()));
                 }
             }
@@ -9459,6 +9490,30 @@ fn is_dangerous_executable_path(path: &Path) -> bool {
             | "wsc"
             | "py"
             | "pyw"
+            | "rdp"
+            | "jnlp"
+            | "xbap"
+            | "xll"
+            | "appxbundle"
+            | "msixbundle"
+            | "msh"
+            | "msh1"
+            | "msh2"
+            | "ps1xml"
+            | "cdxml"
+            | "vb"
+            | "gadget"
+            | "shb"
+            | "shs"
+            | "ade"
+            | "adp"
+            | "mdb"
+            | "mde"
+            | "ops"
+            | "prf"
+            | "prg"
+            | "ws"
+            | "xnk"
     )
 }
 

@@ -159,8 +159,17 @@ fn is_link_local_metadata_ip(ip: IpAddr) -> bool {
                 );
                 return v4.is_link_local();
             }
-            // IPv4-translated (::ffff:0:0:0/96) and well-known NAT64 (64:ff9b::/96)
+            // IPv4-translated (::ffff:0:0:0/96) and well-known NAT64 (64:ff9b::/96) or local-use NAT64 (64:ff9b:1::/48)
             if segs[..6] == [0, 0, 0, 0, 0xffff, 0] || segs[..6] == [0x0064, 0xff9b, 0, 0, 0, 0] {
+                let v4 = Ipv4Addr::new(
+                    (segs[6] >> 8) as u8,
+                    segs[6] as u8,
+                    (segs[7] >> 8) as u8,
+                    segs[7] as u8,
+                );
+                return v4.is_link_local();
+            }
+            if segs[..3] == [0x0064, 0xff9b, 0x0001] {
                 let v4 = Ipv4Addr::new(
                     (segs[6] >> 8) as u8,
                     segs[6] as u8,
@@ -7743,7 +7752,7 @@ fn connect_host_port_with_doh_checked(
         doh_custom_url,
         doh,
         self_port,
-        false,
+        true,
         false,
     )
 }
