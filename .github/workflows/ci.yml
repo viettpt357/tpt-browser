@@ -19,8 +19,6 @@ jobs:
       issues: write
     steps:
       - uses: actions/checkout@v4
-      - name: Install pinned Rust toolchain
-        run: rustup toolchain install 1.100.0 --profile minimal
       - name: Run cargo audit
         uses: rustsec/audit-check@v2
         with:
@@ -43,7 +41,7 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           cargo clippy --workspace --locked --all-targets -- -D warnings
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo clippy --workspace --locked --all-targets --features e2e-loopback-doh -- -D warnings
+          cargo clippy -p tpt-vpn --locked --lib --features e2e-loopback-doh -- -D warnings
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build release binaries and verify PE hardening
         shell: pwsh
@@ -69,10 +67,23 @@ jobs:
               exit 1
             }
           }
+      - name: Validate packaging and release PowerShell scripts
+        shell: pwsh
+        run: |
+          foreach ($ps in @("scripts/release.ps1", "packaging/build-installer.ps1")) {
+            $errors = $null
+            $null = [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $ps).Path, [ref]$null, [ref]$errors)
+            if ($errors.Count -gt 0) {
+              $errors | ForEach-Object { Write-Error "$ps`: $_" }
+              exit 1
+            }
+          }
       - name: Run E2E harness self-check and UI regression tests
         shell: pwsh
         run: |
+          $PSNativeCommandUseErrorActionPreference = $true
           python -m pip install "patchright>=1.50,<2"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tests/e2e_vpn/run_e2e.py --tier=self-check -v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m unittest `

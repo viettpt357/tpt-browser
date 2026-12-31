@@ -135,10 +135,11 @@ impl BrowserController {
 
     pub(super) fn hide_extension_popup(&mut self, from_blur: bool) {
         self.extension_popup_shown_at = None;
-        Self::hide_owned_popup(&mut self.extension_popup, from_blur);
+        // Unload extension page before hiding/suspending so TrySuspend isn't immediately woken by load_url.
         if let Some(p) = &self.extension_popup {
             let _ = p.webview.load_url("about:blank");
         }
+        Self::hide_owned_popup(&mut self.extension_popup, from_blur);
     }
 
     pub(super) fn hide_tab_hover_popup(&mut self) {
@@ -1358,6 +1359,7 @@ impl BrowserController {
         target_loop: &EventLoopWindowTarget<UserEvent>,
         data: PageContextMenuData,
     ) {
+        self.hide_extension_popup(false);
         let valid_split = self
             .split_tabs
             .get()
@@ -1978,6 +1980,7 @@ impl BrowserController {
         }
         self.hide_bookmark_popup(false);
         self.hide_settings_popup(false);
+        self.hide_extension_popup(false);
         self.hide_tab_hover_popup();
 
         let width_log = width.clamp(220.0, 2400.0);
@@ -2072,7 +2075,9 @@ impl BrowserController {
                         self.search_engine(),
                         self.strip_tracking_params(),
                     );
-                    if is_safe_navigation_url_for_tab(&resolved, is_file_url(&resolved)) {
+                    if is_safe_navigation_url_for_tab(&resolved, is_file_url(&resolved))
+                        || tpt_browser::url_cleaner::is_privileged_internal_url(&resolved)
+                    {
                         let new_id = self.tabs.new_background_tab(&resolved);
                         self.spawn_or_rebuild_tab_webview(new_id);
                         self.update_visibility_and_bounds();

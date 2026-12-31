@@ -939,6 +939,10 @@ pub fn is_internal_tab_url_allowed_for_command(cmd: &IpcCommand, tab_url: &str) 
             cmd,
             IpcCommand::NewtabReady
                 | IpcCommand::SetPreferredLanguage { .. }
+                | IpcCommand::ImportFromBrowser { .. }
+                | IpcCommand::SetSearchEngine { .. }
+                | IpcCommand::SetTheme { .. }
+                | IpcCommand::SetDefaultBrowser
                 | IpcCommand::Shortcut { .. }
                 | IpcCommand::PageMeta { .. }
         );
@@ -1964,9 +1968,28 @@ mod tests {
             import_settings: false,
         };
         assert!(is_internal_tab_url_allowed_for_command(&imp_browser, SETTINGS_URL));
+        assert!(is_internal_tab_url_allowed_for_command(&imp_browser, WELCOME_URL));
         assert!(!is_internal_tab_url_allowed_for_command(&imp_browser, HISTORY_URL));
         assert!(!is_internal_tab_url_allowed_for_command(&imp_browser, NEWTAB_URL));
         assert!(!is_popup_ipc_command_allowed(&imp_browser));
+        assert!(is_internal_tab_url_allowed_for_command(
+            &IpcCommand::SetSearchEngine {
+                engine: SearchEngine::DuckDuckGo,
+            },
+            WELCOME_URL
+        ));
+        assert!(is_internal_tab_url_allowed_for_command(
+            &IpcCommand::SetTheme {
+                theme: BrowserTheme::Nord,
+            },
+            WELCOME_URL
+        ));
+        assert!(is_internal_tab_url_allowed_for_command(
+            &IpcCommand::SetDefaultBrowser,
+            WELCOME_URL
+        ));
+        assert!(!is_internal_tab_url_allowed_for_command(&del_cookies, WELCOME_URL));
+        assert!(!is_internal_tab_url_allowed_for_command(&toggle_vpn, WELCOME_URL));
         assert!(!is_internal_tab_url_allowed_for_command(&reveal, NEWTAB_URL));
         assert!(!is_internal_tab_url_allowed_for_command(&toggle_vpn, NEWTAB_URL));
         assert!(!is_internal_tab_url_allowed_for_command(&install_ext, HISTORY_URL));

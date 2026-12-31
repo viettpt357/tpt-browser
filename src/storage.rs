@@ -245,6 +245,10 @@ fn default_bg_zoom() -> u16 {
     100
 }
 
+fn default_bg_volume() -> u8 {
+    50
+}
+
 fn default_recent_tabs_count() -> u8 {
     8
 }
@@ -255,6 +259,8 @@ fn default_newtab_blocks() -> Vec<NewTabBlockConfig> {
         .map(|&(id, visible)| NewTabBlockConfig {
             id: id.to_string(),
             visible,
+            x_pct: None,
+            y_pct: None,
         })
         .collect()
 }
@@ -263,6 +269,10 @@ fn default_newtab_blocks() -> Vec<NewTabBlockConfig> {
 pub struct NewTabBlockConfig {
     pub id: String,
     pub visible: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x_pct: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub y_pct: Option<u16>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -292,6 +302,10 @@ pub struct NewTabConfig {
     #[serde(default)]
     pub bg_blur: u8,
     #[serde(default)]
+    pub bg_sound: bool,
+    #[serde(default = "default_bg_volume")]
+    pub bg_volume: u8,
+    #[serde(default)]
     pub clock_24h: bool,
     #[serde(default)]
     pub greeting_name: String,
@@ -318,6 +332,8 @@ impl Default for NewTabConfig {
             bg_zoom: 100,
             bg_dim: default_bg_dim(),
             bg_blur: 0,
+            bg_sound: false,
+            bg_volume: default_bg_volume(),
             clock_24h: false,
             greeting_name: String::new(),
             blocks: default_newtab_blocks(),
@@ -352,9 +368,15 @@ impl NewTabConfig {
         for b in &self.blocks {
             let id = b.id.trim().to_ascii_lowercase();
             if NEWTAB_BLOCK_DEFAULTS.iter().any(|&(k, _)| k == id) && seen.insert(id.clone()) {
+                let (x_pct, y_pct) = match (b.x_pct, b.y_pct) {
+                    (Some(x), Some(y)) => (Some(x.min(1000)), Some(y.min(1000))),
+                    _ => (None, None),
+                };
                 blocks.push(NewTabBlockConfig {
                     id,
                     visible: b.visible,
+                    x_pct,
+                    y_pct,
                 });
             }
         }
@@ -363,6 +385,8 @@ impl NewTabConfig {
                 blocks.push(NewTabBlockConfig {
                     id: id.to_string(),
                     visible,
+                    x_pct: None,
+                    y_pct: None,
                 });
             }
         }
@@ -414,8 +438,10 @@ impl NewTabConfig {
             bg_pos_x: self.bg_pos_x.min(100),
             bg_pos_y: self.bg_pos_y.min(100),
             bg_zoom: self.bg_zoom.clamp(100, 300),
-            bg_dim: self.bg_dim.min(80),
+            bg_dim: self.bg_dim.min(100),
             bg_blur: self.bg_blur.min(24),
+            bg_sound: self.bg_sound,
+            bg_volume: self.bg_volume.min(100),
             clock_24h: self.clock_24h,
             greeting_name: greeting_name.trim().to_string(),
             blocks,
@@ -568,6 +594,13 @@ pub fn b64_decode(input: &str) -> Option<Vec<u8>> {
 }
 
 #[cfg(target_os = "windows")]
+fn zeroize_bytes(buf: &mut [u8]) {
+    for b in buf {
+        unsafe { std::ptr::write_volatile(b, 0) };
+    }
+}
+
+#[cfg(target_os = "windows")]
 struct DpapiLocalMem(*mut u8, usize);
 
 #[cfg(target_os = "windows")]
@@ -575,9 +608,7 @@ impl Drop for DpapiLocalMem {
     fn drop(&mut self) {
         if !self.0.is_null() {
             unsafe {
-                for i in 0..self.1 {
-                    std::ptr::write_volatile(self.0.add(i), 0);
-                }
+                zeroize_bytes(std::slice::from_raw_parts_mut(self.0, self.1));
                 let _ = windows::Win32::Foundation::LocalFree(Some(
                     windows::Win32::Foundation::HLOCAL(self.0.cast()),
                 ));
@@ -611,7 +642,7 @@ pub fn dpapi_encrypt(plain: &[u8]) -> Result<String, String> {
             &mut out_blob,
         )
     };
-    input.fill(0);
+    zeroize_bytes(&mut input);
     res.map_err(|e| format!("DPAPI encrypt failed: {e}"))?;
     let _guard = DpapiLocalMem(out_blob.pbData, out_blob.cbData as usize);
     if out_blob.cbData == 0 {
@@ -1374,6 +1405,8 @@ impl BrowserState {
         self.newtab.bg_zoom = defaults.newtab.bg_zoom;
         self.newtab.bg_dim = defaults.newtab.bg_dim;
         self.newtab.bg_blur = defaults.newtab.bg_blur;
+        self.newtab.bg_sound = defaults.newtab.bg_sound;
+        self.newtab.bg_volume = defaults.newtab.bg_volume;
         self.newtab.clock_24h = defaults.newtab.clock_24h;
         self.newtab.greeting_name = defaults.newtab.greeting_name;
         self.newtab.recent_tabs_count = defaults.newtab.recent_tabs_count;
@@ -1823,10 +1856,21 @@ impl ProfilesRegistry {
     }
 
     pub fn load_from(path: &Path) -> Self {
-        let mut reg = std::fs::read_to_string(path)
-            .ok()
-            .and_then(|raw| serde_json::from_str::<Self>(&raw).ok())
-            .unwrap_or_default();
+        let mut reg = match std::fs::read_to_string(path) {
+            Ok(raw) => match serde_json::from_str::<Self>(&raw) {
+                Ok(parsed) => parsed,
+                Err(_) => {
+                    let _ = std::fs::copy(path, path.with_extension("json.corrupt"));
+                    Self::default()
+                }
+            },
+            Err(_) => {
+                if path.exists() {
+                    let _ = std::fs::copy(path, path.with_extension("json.corrupt"));
+                }
+                Self::default()
+            }
+        };
         if reg.profiles.is_empty() || !reg.profiles.iter().any(|p| p.id == "default") {
             reg.profiles.insert(0, ProfileMeta::default());
         }
@@ -1928,8 +1972,22 @@ impl ProfilesRegistry {
         }
         let dir = BrowserState::profile_root_dir_for(id);
         let profiles_root = BrowserState::app_data_dir().join("profiles");
-        if dir != BrowserState::app_data_dir() && dir.starts_with(&profiles_root) {
-            let _ = std::fs::remove_dir_all(dir);
+        if dir != BrowserState::app_data_dir() && dir.starts_with(&profiles_root) && dir.exists() {
+            static NEXT_DEL_SEQ: std::sync::atomic::AtomicU64 =
+                std::sync::atomic::AtomicU64::new(1);
+            let seq = NEXT_DEL_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let deleting =
+                dir.with_file_name(format!(".deleting-{id}-{}-{seq}", std::process::id()));
+            let target = if std::fs::rename(&dir, &deleting).is_ok() {
+                deleting
+            } else {
+                dir
+            };
+            let _ = std::thread::Builder::new()
+                .name("tpt-del-prof".into())
+                .spawn(move || {
+                    let _ = std::fs::remove_dir_all(target);
+                });
         }
         true
     }
@@ -2150,18 +2208,43 @@ impl BrowserState {
         loaded.history.retain(|h| is_http_or_https(&h.url));
         loaded.prune_expired_history(Self::now_unix());
         loaded.history.truncate(MAX_HISTORY_ENTRIES);
+        let migrate_crdownload = |path_str: &str| -> bool {
+            if path_str.is_empty() {
+                return false;
+            }
+            let target = Path::new(path_str);
+            let part = download_part_path(target);
+            if part.exists() {
+                return true;
+            }
+            let cr = download_crdownload_path(target);
+            if !cr.exists() {
+                return false;
+            }
+            if std::fs::rename(&cr, &part).is_ok() {
+                return true;
+            }
+            match std::fs::copy(&cr, &part) {
+                Ok(_) => {
+                    let _ = std::fs::remove_file(&cr);
+                    true
+                }
+                Err(_) => {
+                    let _ = std::fs::remove_file(&part);
+                    false
+                }
+            }
+        };
         for dl in &mut loaded.downloads {
             if matches!(dl.state, DownloadState::InProgress | DownloadState::Paused) {
                 dl.state = DownloadState::Interrupted;
-                dl.can_resume =
-                    !dl.path.is_empty() && download_part_path(Path::new(&dl.path)).exists();
+                dl.can_resume = migrate_crdownload(&dl.path);
                 dl.speed_bytes_per_sec = 0;
                 if dl.error.is_none() {
                     dl.error = Some("Browser closed before download finished".to_string());
                 }
             } else if dl.state == DownloadState::Interrupted && dl.can_resume {
-                dl.can_resume =
-                    !dl.path.is_empty() && download_part_path(Path::new(&dl.path)).exists();
+                dl.can_resume = migrate_crdownload(&dl.path);
             }
         }
         loaded.downloads.truncate(MAX_DOWNLOAD_ENTRIES);
@@ -2200,7 +2283,7 @@ impl BrowserState {
 }
 
 enum StateWriteMsg {
-    Write { path: PathBuf, json: String },
+    Write { path: PathBuf, state: Box<BrowserState> },
     Flush(mpsc::Sender<std::io::Result<()>>),
 }
 
@@ -2280,16 +2363,19 @@ impl StateWriter {
                     pending.push_back(next);
                 }
                 match msg {
-                    StateWriteMsg::Write { path, mut json } => {
+                    StateWriteMsg::Write { path, mut state } => {
                         while matches!(pending.front(), Some(StateWriteMsg::Write { path: p, .. }) if *p == path)
                         {
-                            if let Some(StateWriteMsg::Write { json: newer, .. }) =
+                            if let Some(StateWriteMsg::Write { state: newer, .. }) =
                                 pending.pop_front()
                             {
-                                json = newer;
+                                state = newer;
                             }
                         }
-                        match save_json_to(&path, &json) {
+                        match serde_json::to_string(state.as_ref())
+                            .map_err(std::io::Error::other)
+                            .and_then(|json| save_json_to(&path, &json))
+                        {
                             Ok(()) => {
                                 failed_paths.remove(&path);
                             }
@@ -2317,13 +2403,14 @@ impl StateWriter {
         }
     }
 
-    /// Serializes `state` and queues an atomic write to `path` (falling back synchronously if needed).
+    /// Queues an atomic write to `path` (serializing on the background writer thread, with synchronous fallback).
     pub fn enqueue_state_to(&self, state: &BrowserState, path: PathBuf) -> std::io::Result<()> {
-        let json = serde_json::to_string(state)?;
         if let Some(tx) = &self.sender {
-            match tx.send(StateWriteMsg::Write { path, json }) {
+            let boxed = Box::new(state.clone());
+            match tx.send(StateWriteMsg::Write { path, state: boxed }) {
                 Ok(()) => Ok(()),
-                Err(mpsc::SendError(StateWriteMsg::Write { path, json })) => {
+                Err(mpsc::SendError(StateWriteMsg::Write { path, state })) => {
+                    let json = serde_json::to_string(state.as_ref())?;
                     save_json_to(&path, &json)
                 }
                 Err(_) => Err(std::io::Error::new(
@@ -2332,6 +2419,7 @@ impl StateWriter {
                 )),
             }
         } else {
+            let json = serde_json::to_string(state)?;
             save_json_to(&path, &json)
         }
     }
@@ -3004,14 +3092,74 @@ impl BrowserState {
         self.import_netscape_bookmarks_html(trimmed)
     }
 
-    fn find_or_create_bookmark_folder(&mut self, title: &str) -> u64 {
+    fn find_or_create_bookmark_folder(&mut self, title: &str, next_id: &mut u64) -> u64 {
         let clean = sanitize_bookmark_title(title, "Imported", 80);
         if let Some(BookmarkNode::Folder { id, .. }) = self.bookmarks.iter().find(|n| {
             matches!(n, BookmarkNode::Folder { title: t, .. } if t.eq_ignore_ascii_case(&clean))
         }) {
             return *id;
         }
-        self.add_folder(&clean)
+        let id = *next_id;
+        *next_id = next_id.saturating_add(1);
+        self.bookmarks.push(BookmarkNode::Folder {
+            id,
+            title: clean,
+            children: Vec::new(),
+        });
+        id
+    }
+
+    fn collect_bookmark_urls_and_max_id(nodes: &[BookmarkNode], urls: &mut HashSet<String>, max_id: &mut u64) {
+        for n in nodes {
+            match n {
+                BookmarkNode::Link { id, url, .. } => {
+                    *max_id = (*max_id).max(*id);
+                    urls.insert(url.trim().to_string());
+                }
+                BookmarkNode::Folder { id, children, .. } => {
+                    *max_id = (*max_id).max(*id);
+                    Self::collect_bookmark_urls_and_max_id(children, urls, max_id);
+                }
+            }
+        }
+    }
+
+    fn insert_imported_bookmark(
+        &mut self,
+        title: &str,
+        url: &str,
+        folder_id: Option<u64>,
+        seen_urls: &mut HashSet<String>,
+        next_id: &mut u64,
+    ) -> bool {
+        let clean_url = url.trim();
+        if !is_http_or_https(clean_url) || !seen_urls.insert(clean_url.to_string()) {
+            return false;
+        }
+        let fallback = extract_host(clean_url).unwrap_or_else(|| clean_url.to_string());
+        let label = sanitize_bookmark_title(title, &fallback, 120);
+        let id = *next_id;
+        *next_id = next_id.saturating_add(1);
+        let node = BookmarkNode::Link {
+            id,
+            title: label,
+            url: clean_url.to_string(),
+            favicon_data_url: None,
+            icon_only: false,
+        };
+        if let Some(fid) = folder_id {
+            if let Some(BookmarkNode::Folder { children, .. }) = self
+                .bookmarks
+                .iter_mut()
+                .find(|n| matches!(n, BookmarkNode::Folder { id, .. } if *id == fid))
+            {
+                children.push(node);
+                return true;
+            }
+            return false;
+        }
+        self.bookmarks.push(node);
+        true
     }
 
     fn import_chrome_bookmarks_json(&mut self, root: &serde_json::Value) -> usize {
@@ -3020,13 +3168,15 @@ impl BrowserState {
             node: &serde_json::Value,
             folder_id: Option<u64>,
             skip_root_folder: bool,
+            seen_urls: &mut HashSet<String>,
+            next_id: &mut u64,
         ) -> usize {
             let mut count = 0usize;
             let node_type = node.get("type").and_then(|v| v.as_str()).unwrap_or("");
             if node_type == "url" {
                 if let Some(url) = node.get("url").and_then(|v| v.as_str()) {
                     let title = node.get("name").and_then(|v| v.as_str()).unwrap_or("");
-                    if st.add_bookmark_in_folder(title, url, None, folder_id) {
+                    if st.insert_imported_bookmark(title, url, folder_id, seen_urls, next_id) {
                         count += 1;
                     }
                 }
@@ -3037,24 +3187,28 @@ impl BrowserState {
                 if name.is_empty() {
                     folder_id
                 } else {
-                    Some(st.find_or_create_bookmark_folder(name))
+                    Some(st.find_or_create_bookmark_folder(name, next_id))
                 }
             } else {
                 folder_id
             };
             if let Some(children) = node.get("children").and_then(|v| v.as_array()) {
                 for child in children {
-                    count += walk(st, child, target_folder, false);
+                    count += walk(st, child, target_folder, false, seen_urls, next_id);
                 }
             }
             count
         }
 
+        let mut seen_urls = HashSet::new();
+        let mut max_id = 0u64;
+        Self::collect_bookmark_urls_and_max_id(&self.bookmarks, &mut seen_urls, &mut max_id);
+        let mut next_id = max_id.saturating_add(1);
         let mut total = 0usize;
         if let Some(roots) = root.get("roots").and_then(|v| v.as_object()) {
             for (key, node) in roots {
                 let skip_root = key == "bookmark_bar";
-                total += walk(self, node, None, skip_root);
+                total += walk(self, node, None, skip_root, &mut seen_urls, &mut next_id);
             }
         }
         total
@@ -3109,6 +3263,10 @@ impl BrowserState {
             None
         }
 
+        let mut seen_urls = HashSet::new();
+        let mut max_id = 0u64;
+        Self::collect_bookmark_urls_and_max_id(&self.bookmarks, &mut seen_urls, &mut max_id);
+        let mut next_id = max_id.saturating_add(1);
         let lower = html.to_ascii_lowercase();
         let mut count = 0usize;
         let mut folder_stack: Vec<Option<u64>> = Vec::new();
@@ -3150,7 +3308,7 @@ impl BrowserState {
                     if fname.is_empty() {
                         folder_stack.push(None);
                     } else {
-                        folder_stack.push(Some(self.find_or_create_bookmark_folder(&fname)));
+                        folder_stack.push(Some(self.find_or_create_bookmark_folder(&fname, &mut next_id)));
                     }
                 } else {
                     folder_stack.push(folder_stack.last().copied().flatten());
@@ -3196,7 +3354,7 @@ impl BrowserState {
                             let url = decode_html_entities(after_href[..end_q].trim());
                             let title = decode_html_entities(after_gt[..title_end].trim());
                             let cur_folder = folder_stack.last().copied().flatten();
-                            if self.add_bookmark_in_folder(&title, &url, None, cur_folder) {
+                            if self.insert_imported_bookmark(&title, &url, cur_folder, &mut seen_urls, &mut next_id) {
                                 count += 1;
                             }
                         }
@@ -3490,12 +3648,20 @@ impl BrowserState {
         Self::clear_site_permissions_in(&mut self.site_permissions, raw_origin)
     }
 
+    pub fn default_decision_for_kind(kind: SitePermissionKind) -> PermissionDecision {
+        if kind == SitePermissionKind::Autoplay {
+            PermissionDecision::Allow
+        } else {
+            PermissionDecision::Ask
+        }
+    }
+
     pub fn set_default_permission(
         &mut self,
         kind: SitePermissionKind,
         decision: PermissionDecision,
     ) -> bool {
-        if decision == PermissionDecision::Ask {
+        if decision == Self::default_decision_for_kind(kind) {
             self.default_permissions.remove(&kind).is_some()
         } else if self.default_permissions.get(&kind).copied() == Some(decision) {
             false
@@ -3516,12 +3682,10 @@ impl BrowserState {
                 return rule.decision;
             }
         }
-        let default_for_kind = if kind == SitePermissionKind::Autoplay {
-            PermissionDecision::Allow
-        } else {
-            PermissionDecision::Ask
-        };
-        defaults.get(&kind).copied().unwrap_or(default_for_kind)
+        defaults
+            .get(&kind)
+            .copied()
+            .unwrap_or_else(|| Self::default_decision_for_kind(kind))
     }
 
     pub fn effective_permission(
@@ -3545,7 +3709,10 @@ impl BrowserState {
             .map(|&kind| DefaultPermissionEntry {
                 kind,
                 label: kind.label().to_string(),
-                decision: defaults.get(&kind).copied().unwrap_or(PermissionDecision::Ask),
+                decision: defaults
+                    .get(&kind)
+                    .copied()
+                    .unwrap_or_else(|| Self::default_decision_for_kind(kind)),
             })
             .collect()
     }
@@ -3608,8 +3775,14 @@ impl BrowserState {
             };
         }
 
+        let is_occupied = |p: &Path| {
+            p.exists()
+                || download_part_path(p).exists()
+                || download_crdownload_path(p).exists()
+                || reserved_paths.contains(p)
+        };
         let candidate = dir.join(&clean_name);
-        if !candidate.exists() && !reserved_paths.contains(&candidate) {
+        if !is_occupied(&candidate) {
             return Some(candidate);
         }
 
@@ -3627,7 +3800,7 @@ impl BrowserState {
                 _ => format!("{stem} ({idx})"),
             };
             let next_path = dir.join(next_name);
-            if !next_path.exists() && !reserved_paths.contains(&next_path) {
+            if !is_occupied(&next_path) {
                 return Some(next_path);
             }
         }
@@ -4699,6 +4872,23 @@ mod tests {
         assert_eq!(st.import_bookmarks_from_str(chrome_json), 2);
         // Duplicate import is ignored
         assert_eq!(st.import_bookmarks_from_str(chrome_json), 0);
+        {
+            fn collect_ids(nodes: &[BookmarkNode], out: &mut Vec<u64>) {
+                for n in nodes {
+                    match n {
+                        BookmarkNode::Link { id, .. } => out.push(*id),
+                        BookmarkNode::Folder { id, children, .. } => {
+                            out.push(*id);
+                            collect_ids(children, out);
+                        }
+                    }
+                }
+            }
+            let mut ids = Vec::new();
+            collect_ids(&st.bookmarks, &mut ids);
+            let uniq: HashSet<u64> = ids.iter().copied().collect();
+            assert_eq!(ids.len(), uniq.len(), "bookmark IDs must be unique: {ids:?}");
+        }
 
         let html = st.export_bookmarks_html();
         assert!(html.contains("NETSCAPE-Bookmark-file-1"));
@@ -4907,6 +5097,23 @@ mod tests {
             "</DL><p>"
         );
         assert_eq!(bm_st.import_bookmarks_from_str(html), 3);
+        {
+            fn collect_ids(nodes: &[BookmarkNode], out: &mut Vec<u64>) {
+                for n in nodes {
+                    match n {
+                        BookmarkNode::Link { id, .. } => out.push(*id),
+                        BookmarkNode::Folder { id, children, .. } => {
+                            out.push(*id);
+                            collect_ids(children, out);
+                        }
+                    }
+                }
+            }
+            let mut ids = Vec::new();
+            collect_ids(&bm_st.bookmarks, &mut ids);
+            let uniq: HashSet<u64> = ids.iter().copied().collect();
+            assert_eq!(ids.len(), uniq.len(), "bookmark IDs must be unique: {ids:?}");
+        }
 
         let outer_id = bm_st
             .bookmarks
@@ -5000,20 +5207,28 @@ mod tests {
             bg_image_file: Some("../evil.png".to_string()),
             bg_dim: 250,
             bg_blur: 99,
+            bg_sound: true,
+            bg_volume: 180,
             clock_24h: true,
             greeting_name: "  Alex  ".to_string(),
             blocks: vec![
                 NewTabBlockConfig {
                     id: "todo".to_string(),
                     visible: true,
+                    x_pct: Some(1250),
+                    y_pct: Some(420),
                 },
                 NewTabBlockConfig {
                     id: "todo".to_string(),
                     visible: false,
+                    x_pct: None,
+                    y_pct: None,
                 },
                 NewTabBlockConfig {
                     id: "unknown".to_string(),
                     visible: true,
+                    x_pct: None,
+                    y_pct: None,
                 },
             ],
             notes_text: "hello".to_string(),
@@ -5034,12 +5249,16 @@ mod tests {
         let s = raw.sanitized(Some("newtab_bg.png".to_string()));
         assert_eq!(s.bg_preset, "none");
         assert_eq!(s.bg_image_file.as_deref(), Some("newtab_bg.png"));
-        assert_eq!(s.bg_dim, 80);
+        assert_eq!(s.bg_dim, 100);
         assert_eq!(s.bg_blur, 24);
+        assert!(s.bg_sound);
+        assert_eq!(s.bg_volume, 100);
         assert_eq!(s.greeting_name, "Alex");
         assert_eq!(s.blocks.len(), NEWTAB_BLOCK_DEFAULTS.len());
         assert_eq!(s.blocks[0].id, "todo");
         assert!(s.blocks[0].visible);
+        assert_eq!(s.blocks[0].x_pct, Some(1000));
+        assert_eq!(s.blocks[0].y_pct, Some(420));
         assert_eq!(s.todos.len(), 1);
         assert_eq!(s.todos[0].text, "task");
 
@@ -5218,5 +5437,125 @@ mod tests {
         migrate_and_clamp_idle_hibernate(&mut custom_state);
         assert_eq!(custom_state.idle_hibernate_mode, IdleHibernateMode::Custom);
         assert_eq!(custom_state.idle_hibernate_custom_seconds, 45);
+    }
+
+    #[test]
+    fn test_autoplay_default_permission_and_crdownload_recovery_and_collision() {
+        let mut st = BrowserState::default();
+        assert_eq!(
+            st.effective_permission("https://example.com", SitePermissionKind::Autoplay),
+            PermissionDecision::Allow
+        );
+        let entries = BrowserState::default_permission_entries(&st.default_permissions);
+        let ap = entries
+            .iter()
+            .find(|e| e.kind == SitePermissionKind::Autoplay)
+            .unwrap();
+        assert_eq!(ap.decision, PermissionDecision::Allow);
+
+        assert!(st.set_default_permission(SitePermissionKind::Autoplay, PermissionDecision::Ask));
+        assert_eq!(
+            st.effective_permission("https://example.com", SitePermissionKind::Autoplay),
+            PermissionDecision::Ask
+        );
+        assert!(st.set_default_permission(SitePermissionKind::Autoplay, PermissionDecision::Allow));
+        assert!(!st.default_permissions.contains_key(&SitePermissionKind::Autoplay));
+
+        let dir = std::env::temp_dir().join(format!("tpt_storage_audit_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let target = dir.join("video.bin");
+        let cr = download_crdownload_path(&target);
+        std::fs::write(&cr, b"partial-data").unwrap();
+        let reserved = HashSet::new();
+        let uniq =
+            BrowserState::resolve_unique_download_path_excluding(&dir, "video.bin", &reserved)
+                .unwrap();
+        assert_eq!(uniq, dir.join("video (1).bin"));
+
+        let mut crash_state = BrowserState::default();
+        crash_state.downloads.push(DownloadEntry {
+            id: 7,
+            url: "https://example.com/video.bin".to_string(),
+            filename: "video.bin".to_string(),
+            path: target.to_string_lossy().into_owned(),
+            bytes_received: 12,
+            total_bytes: 100,
+            speed_bytes_per_sec: 0,
+            state: DownloadState::InProgress,
+            can_resume: true,
+            error: None,
+            started_at_unix: 1,
+        });
+        let state_path = dir.join("state.json");
+        std::fs::write(&state_path, serde_json::to_string(&crash_state).unwrap()).unwrap();
+        let reloaded = BrowserState::load_from(&state_path);
+        assert_eq!(reloaded.downloads[0].state, DownloadState::Interrupted);
+        assert!(reloaded.downloads[0].can_resume);
+        assert!(download_part_path(&target).exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_import_bookmarks_with_folders_assigns_unique_ids() {
+        fn collect_ids(nodes: &[BookmarkNode], out: &mut Vec<u64>) {
+            for n in nodes {
+                match n {
+                    BookmarkNode::Link { id, .. } => out.push(*id),
+                    BookmarkNode::Folder { id, children, .. } => {
+                        out.push(*id);
+                        collect_ids(children, out);
+                    }
+                }
+            }
+        }
+
+        let chrome_json = r#"{
+            "roots": {
+                "bookmark_bar": {
+                    "type": "folder",
+                    "name": "Bookmarks bar",
+                    "children": [
+                        {
+                            "type": "folder",
+                            "name": "Work",
+                            "children": [
+                                { "type": "url", "name": "Example", "url": "https://example.com/" },
+                                { "type": "url", "name": "Rust", "url": "https://rust-lang.org/" }
+                            ]
+                        }
+                    ]
+                }
+            }
+        }"#;
+        let mut st = BrowserState::default();
+        assert_eq!(st.import_bookmarks_from_str(chrome_json), 2);
+        let mut ids = Vec::new();
+        collect_ids(&st.bookmarks, &mut ids);
+        let uniq: HashSet<u64> = ids.iter().copied().collect();
+        assert_eq!(ids.len(), 3);
+        assert_eq!(uniq.len(), ids.len(), "duplicate bookmark IDs in JSON import: {ids:?}");
+
+        let netscape_html = r#"<!DOCTYPE NETSCAPE-Bookmark-file-1>
+        <DL><p>
+            <DT><H3>Reading</H3>
+            <DL><p>
+                <DT><A HREF="https://docs.rs/">Docs</A>
+                <DT><A HREF="https://crates.io/">Crates</A>
+            </DL><p>
+        </DL><p>"#;
+        let mut st_html = BrowserState::default();
+        assert_eq!(st_html.import_bookmarks_from_str(netscape_html), 2);
+        let mut html_ids = Vec::new();
+        collect_ids(&st_html.bookmarks, &mut html_ids);
+        let html_uniq: HashSet<u64> = html_ids.iter().copied().collect();
+        assert_eq!(html_ids.len(), 3);
+        assert_eq!(
+            html_uniq.len(),
+            html_ids.len(),
+            "duplicate bookmark IDs in HTML import: {html_ids:?}"
+        );
     }
 }

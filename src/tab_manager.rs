@@ -19,9 +19,10 @@ pub enum HistoryTraversalDirection {
 struct LastAutoNav {
     from_url: String,
     to_url: String,
-    prev_back_len: usize,
     prev_back_floor: usize,
     prev_forward_stack: Vec<String>,
+    pushed: bool,
+    evicted_front: Option<String>,
 }
 
 use serde::{Deserialize, Serialize};
@@ -775,9 +776,15 @@ impl TabStateMachine {
         true
     }
 
+    const MIN_ZOOM: f64 = 0.25;
+    const MAX_ZOOM: f64 = 5.0;
+
     pub fn adjust_zoom(&mut self, id: u64, delta: f64) -> Option<f64> {
+        if !delta.is_finite() {
+            return None;
+        }
         let tab = self.get_tab_mut(id)?;
-        let next = (tab.zoom_factor + delta).clamp(0.25, 3.0);
+        let next = (tab.zoom_factor + delta).clamp(Self::MIN_ZOOM, Self::MAX_ZOOM);
         tab.zoom_factor = (next * 100.0).round() / 100.0;
         Some(tab.zoom_factor)
     }
@@ -792,7 +799,7 @@ impl TabStateMachine {
         if !factor.is_finite() {
             return None;
         }
-        let rounded = (factor.clamp(0.25, 5.0) * 100.0).round() / 100.0;
+        let rounded = (factor.clamp(Self::MIN_ZOOM, Self::MAX_ZOOM) * 100.0).round() / 100.0;
         let tab = self.get_tab_mut(id)?;
         if (tab.zoom_factor - rounded).abs() <= 0.004 {
             return None;
@@ -1061,7 +1068,12 @@ impl TabStateMachine {
         }) {
             let last = last.clone();
             tab.last_auto_nav = None;
-            tab.back_stack.truncate(last.prev_back_len);
+            if last.pushed && tab.back_stack.last().is_some_and(|u| u == &last.from_url) {
+                tab.back_stack.pop();
+                if let Some(evicted) = last.evicted_front {
+                    tab.back_stack.insert(0, evicted);
+                }
+            }
             tab.webview_back_floor = last.prev_back_floor;
             tab.forward_stack = last.prev_forward_stack;
 
@@ -1108,6 +1120,7 @@ impl TabStateMachine {
         if !can_go_back && tab.back_stack.len() > tab.webview_back_floor {
             // Index-0 redirects collapse inside WebView2 without creating a back entry.
             tab.back_stack.truncate(tab.webview_back_floor);
+            tab.last_auto_nav = None;
         }
         (tab.can_go_back(), tab.can_go_forward()) != prev
     }
@@ -1131,12 +1144,20 @@ impl TabStateMachine {
 
         match active_dir {
             None => {
+                let will_push = !old_url.is_empty()
+                    && tab.back_stack.last().is_none_or(|last| last != &old_url);
+                let evicted_front = if will_push && tab.back_stack.len() >= MAX_TAB_HISTORY {
+                    tab.back_stack.first().cloned()
+                } else {
+                    None
+                };
                 tab.last_auto_nav = Some(LastAutoNav {
                     from_url: old_url.clone(),
                     to_url: trimmed.clone(),
-                    prev_back_len: tab.back_stack.len(),
                     prev_back_floor: tab.webview_back_floor,
                     prev_forward_stack: tab.forward_stack.clone(),
+                    pushed: will_push,
+                    evicted_front,
                 });
                 push_tab_back_entry(tab, old_url);
                 tab.forward_stack.clear();
@@ -1468,7 +1489,7 @@ mod tests {
         assert!(sm.get_tab(cur).unwrap().loading);
 
         assert_eq!(sm.adjust_zoom(cur, 0.15), Some(1.15));
-        assert_eq!(sm.adjust_zoom(cur, 5.0), Some(3.0));
+        assert_eq!(sm.adjust_zoom(cur, 5.0), Some(5.0));
         assert_eq!(sm.reset_zoom(cur), Some(1.0));
     }
 
@@ -1963,5 +1984,52 @@ mod tests {
         assert_eq!(outcome.new_active_id, opener);
         assert!(!outcome.closed_last_tab);
         assert!(!sm.has_recently_closed_tabs());
+    }
+
+    #[test]
+    fn test_reconcile_back_stack_at_max_history_and_zoom_bounds() {
+        let mut sm = TabStateMachine::new();
+        let id = sm.active_tab_id();
+        sm.navigate_to_url(id, "https://page0.example/");
+        for i in 1..=MAX_TAB_HISTORY {
+            sm.navigate_to_url(id, &format!("https://page{i}.example/"));
+        }
+        assert_eq!(sm.get_tab(id).unwrap().back_stack.len(), MAX_TAB_HISTORY);
+        let front_before = sm.get_tab(id).unwrap().back_stack.first().cloned().unwrap();
+        let cur_before = sm.get_tab(id).unwrap().url.clone();
+
+        // Navigate one more time (evicting front_before), then reconcile back
+        sm.navigate_to_url(id, "https://extra.example/");
+        sm.reconcile_native_back_forward(id, "https://extra.example/", None);
+        let tab = sm.get_tab(id).unwrap();
+        assert_eq!(tab.back_stack.first().map(String::as_str), Some(front_before.as_str()));
+        assert_eq!(tab.forward_stack.last().map(String::as_str), Some(cur_before.as_str()));
+
+        // Zoom bounds match (0.25..=5.0) and reject NaN/inf
+        assert_eq!(sm.set_zoom(id, 4.0), Some(4.0));
+        assert_eq!(sm.adjust_zoom(id, 0.5), Some(4.5));
+        assert_eq!(sm.adjust_zoom(id, 10.0), Some(5.0));
+        assert_eq!(sm.adjust_zoom(id, f64::NAN), None);
+        assert_eq!(sm.adjust_zoom(id, f64::INFINITY), None);
+    }
+
+    #[test]
+    fn test_reconcile_does_not_pop_after_set_webview_history_state_truncates() {
+        let mut sm = TabStateMachine::new();
+        let id = sm.active_tab_id();
+        sm.navigate_to_url(id, "https://a.example/");
+        sm.navigate_to_url(id, "https://b.example/");
+        let tab = sm.get_tab_mut(id).unwrap();
+        tab.webview_back_floor = 1;
+        tab.back_stack = vec!["https://a.example/".to_string()];
+        tab.url = "https://b.example/".to_string();
+
+        sm.navigate_to_url(id, "https://c.example/");
+        sm.set_webview_history_state(id, false, false);
+        sm.reconcile_native_back_forward(id, "https://c.example/", None);
+        assert_eq!(
+            sm.get_tab(id).unwrap().back_stack,
+            vec!["https://a.example/".to_string()]
+        );
     }
 }

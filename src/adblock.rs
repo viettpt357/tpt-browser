@@ -3355,7 +3355,7 @@ impl ShieldEngine {
             }
         } catch (_) {}
     }
-    const isAuthHost = /^(accounts|myaccount|ogs|studio|drive|docs|mail|classroom|calendar|meet|sites|keep|contacts|photos|play|clients[1-6])\.(google|youtube)\.com$/i.test(host) || host.endsWith('.accounts.google.com') || /^(appleid|idmsa|gsa)\.apple\.com$/i.test(host) || /(^|\.)(googleusercontent\.com|usercontent\.google\.com|gstatic\.com|x\.com|twitter\.com|twimg\.com|arkoselabs\.com|funcaptcha\.com|challenges\.cloudflare\.com|hcaptcha\.com|recaptcha\.net|microsoft\.com|cloud\.microsoft|microsoft365\.com|live\.com|microsoftonline\.com|microsoftonline\.us|b2clogin\.com|ciamlogin\.com|office\.com|office365\.com|outlook\.com|sharepoint\.com|onenote\.com|msauth\.net|msftauth\.net|msidentity\.com|msftidentity\.com|sfx\.ms|windows\.net|azure\.com|xbox\.com|xboxlive\.com|bing\.com|msn\.com|okta\.com|oktacdn\.com|auth0\.com|duosecurity\.com|stripe\.com|paypal\.com)$/i.test(host);
+    const isAuthHost = /^(accounts|myaccount|ogs|studio|drive|docs|mail|classroom|calendar|meet|sites|keep|contacts|photos|play|clients[1-6])\.(google|youtube)\.com$/i.test(host) || host.endsWith('.accounts.google.com') || /^(appleid|idmsa|gsa)\.apple\.com$/i.test(host) || /(^|\.)(googleusercontent\.com|usercontent\.google\.com|gstatic\.com|x\.com|twitter\.com|twimg\.com|arkoselabs\.com|funcaptcha\.com|challenges\.cloudflare\.com|hcaptcha\.com|recaptcha\.net|microsoft\.com|cloud\.microsoft|microsoft365\.com|live\.com|microsoftonline\.com|microsoftonline\.us|microsoftonline\.de|microsoftonline\.cn|microsoftonline-p\.com|microsoftonline-p\.net|autologon\.microsoftazuread-sso\.com|b2clogin\.com|b2clogin\.cn|b2clogin\.us|ciamlogin\.com|office\.com|office365\.com|outlook\.com|sharepoint\.com|onenote\.com|msauth\.net|msftauth\.net|msauthimages\.net|msftauthimages\.net|msidentity\.com|msftidentity\.com|msocdn\.com|msocsp\.com|sfx\.ms|windows\.net|azure\.com|xbox\.com|xboxlive\.com|bing\.com|msn\.com|okta\.com|oktacdn\.com|oktapreview\.com|okta-emea\.com|auth0\.com|duosecurity\.com|onelogin\.com|pingidentity\.com|pingone\.com|awsapps\.com|appleid\.cdn-apple\.com|gds\.google\.com|stripe\.com|paypal\.com|paypalobjects\.com)$/i.test(host);
     if (isAuthHost) return;
 
     const isYouTube = /(^|\.)(youtube\.com|youtube-nocookie\.com|youtubekids\.com)$/i.test(host);
@@ -3579,7 +3579,7 @@ impl ShieldEngine {
             }
         } catch (_) {}
     }
-    const isAuthHost = /^(accounts|myaccount|ogs|studio|drive|docs|mail|classroom|calendar|meet|sites|keep|contacts|photos|play|clients[1-6])\.(google|youtube)\.com$/i.test(host) || host.endsWith('.accounts.google.com') || /^(appleid|idmsa|gsa)\.apple\.com$/i.test(host) || /(^|\.)(googleusercontent\.com|usercontent\.google\.com|gstatic\.com|x\.com|twitter\.com|twimg\.com|arkoselabs\.com|funcaptcha\.com|challenges\.cloudflare\.com|hcaptcha\.com|recaptcha\.net|microsoft\.com|cloud\.microsoft|microsoft365\.com|live\.com|microsoftonline\.com|microsoftonline\.us|b2clogin\.com|ciamlogin\.com|office\.com|office365\.com|outlook\.com|sharepoint\.com|onenote\.com|msauth\.net|msftauth\.net|msidentity\.com|msftidentity\.com|sfx\.ms|windows\.net|azure\.com|xbox\.com|xboxlive\.com|bing\.com|msn\.com|okta\.com|oktacdn\.com|auth0\.com|duosecurity\.com|stripe\.com|paypal\.com)$/i.test(host);
+    const isAuthHost = /^(accounts|studio)\.youtube\.com$/i.test(host);
     if (isAuthHost || !/(^|\.)(youtube\.com|youtu\.be)$/i.test(host)) return;
 
     const refreshLact = () => {

@@ -770,8 +770,6 @@ mod tests {
             },
             8,
         );
-        assert_eq!(unc[0].kind, OmniboxItemKind::Path);
-        assert_eq!(unc[0].subtitle, "Open network path");
-        assert!(!unc[0].is_dir);
+        assert_ne!(unc[0].kind, OmniboxItemKind::Path);
     }
 }

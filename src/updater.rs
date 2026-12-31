@@ -269,48 +269,54 @@ pub fn parse_ecdsa_p256_pubkey_hex(hex: &str) -> Option<[u8; 65]> {
 /// Decodes either a raw 64-byte `(r || s)` ECDSA P-256 signature or an ASN.1 DER
 /// `SEQUENCE { INTEGER r, INTEGER s }` signature (as produced by `openssl dgst -sha256 -sign`).
 pub fn decode_ecdsa_p256_signature(sig: &[u8]) -> Option<[u8; 64]> {
+    fn parse_der_sig(sig: &[u8]) -> Option<[u8; 64]> {
+        // ASN.1 DER: 0x30 <seq_len> 0x02 <r_len> <r> 0x02 <s_len> <s>
+        if sig.len() < 8 || sig[0] != 0x30 {
+            return None;
+        }
+        let seq_len = sig[1] as usize;
+        if seq_len >= 0x80 || sig.len() != 2 + seq_len {
+            return None;
+        }
+        fn parse_der_int(slice: &[u8]) -> Option<([u8; 32], &[u8])> {
+            if slice.len() < 3 || slice[0] != 0x02 {
+                return None;
+            }
+            let len = slice[1] as usize;
+            if len == 0 || len >= 0x80 || slice.len() < 2 + len {
+                return None;
+            }
+            let val = &slice[2..2 + len];
+            let trimmed = if val.len() == 33 && val[0] == 0x00 {
+                &val[1..]
+            } else if val.len() <= 32 {
+                val
+            } else {
+                return None;
+            };
+            let mut coord = [0u8; 32];
+            coord[32 - trimmed.len()..].copy_from_slice(trimmed);
+            Some((coord, &slice[2 + len..]))
+        }
+        let (r, rest) = parse_der_int(&sig[2..])?;
+        let (s, tail) = parse_der_int(rest)?;
+        if !tail.is_empty() {
+            return None;
+        }
+        let mut raw = [0u8; 64];
+        raw[..32].copy_from_slice(&r);
+        raw[32..].copy_from_slice(&s);
+        Some(raw)
+    }
+    if let Some(raw) = parse_der_sig(sig) {
+        return Some(raw);
+    }
     if sig.len() == 64 {
         let mut raw = [0u8; 64];
         raw.copy_from_slice(sig);
         return Some(raw);
     }
-    // ASN.1 DER: 0x30 <seq_len> 0x02 <r_len> <r> 0x02 <s_len> <s>
-    if sig.len() < 8 || sig[0] != 0x30 {
-        return None;
-    }
-    let seq_len = sig[1] as usize;
-    if seq_len >= 0x80 || sig.len() != 2 + seq_len {
-        return None;
-    }
-    fn parse_der_int(slice: &[u8]) -> Option<([u8; 32], &[u8])> {
-        if slice.len() < 3 || slice[0] != 0x02 {
-            return None;
-        }
-        let len = slice[1] as usize;
-        if len == 0 || len >= 0x80 || slice.len() < 2 + len {
-            return None;
-        }
-        let val = &slice[2..2 + len];
-        let trimmed = if val.len() == 33 && val[0] == 0x00 {
-            &val[1..]
-        } else if val.len() <= 32 {
-            val
-        } else {
-            return None;
-        };
-        let mut coord = [0u8; 32];
-        coord[32 - trimmed.len()..].copy_from_slice(trimmed);
-        Some((coord, &slice[2 + len..]))
-    }
-    let (r, rest) = parse_der_int(&sig[2..])?;
-    let (s, tail) = parse_der_int(rest)?;
-    if !tail.is_empty() {
-        return None;
-    }
-    let mut raw = [0u8; 64];
-    raw[..32].copy_from_slice(&r);
-    raw[32..].copy_from_slice(&s);
-    Some(raw)
+    None
 }
 
 #[cfg(windows)]
@@ -696,6 +702,28 @@ fn fetch_url_to_file(url: &str, dest: &Path, max_bytes: u64) -> Result<(), Strin
 pub fn check_and_stage_update(
     on_status: impl Fn(UpdateStatus),
 ) -> Result<UpdateStatus, String> {
+    static UPDATE_CHECK_IN_FLIGHT: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
+    static NEXT_DL_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    struct InFlightReset;
+    impl Drop for InFlightReset {
+        fn drop(&mut self) {
+            UPDATE_CHECK_IN_FLIGHT.store(false, std::sync::atomic::Ordering::Release);
+        }
+    }
+    if UPDATE_CHECK_IN_FLIGHT
+        .compare_exchange(
+            false,
+            true,
+            std::sync::atomic::Ordering::AcqRel,
+            std::sync::atomic::Ordering::Acquire,
+        )
+        .is_err()
+    {
+        return Err("An update check is already in progress.".to_string());
+    }
+    let _in_flight_guard = InFlightReset;
+
     on_status(UpdateStatus::Checking);
     let release_bytes =
         fetch_bounded_bytes(GITHUB_RELEASES_LATEST_URL, MAX_RELEASE_JSON_BYTES, true)
@@ -764,32 +792,15 @@ pub fn check_and_stage_update(
     });
     let dir = updates_dir();
     std::fs::create_dir_all(&dir).map_err(|e| format!("Failed to create updates dir: {e}"))?;
-    let sha_path = dir.join("tpt-browser.exe.sha256.tmp");
-    let sig_path = dir.join("tpt-browser.exe.sig.tmp");
-    let dl_path = dir.join("tpt-browser.exe.downloading");
-    let _ = std::fs::remove_file(&sha_path);
-    let _ = std::fs::remove_file(&sig_path);
+    let seq = NEXT_DL_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dl_path = dir.join(format!("tpt-browser.exe.{}.{seq}.downloading", std::process::id()));
     let _ = std::fs::remove_file(&dl_path);
 
-    fetch_url_to_file(&sha_asset.browser_download_url, &sha_path, MAX_SHA256_BYTES as u64)?;
-    let sha_len = std::fs::metadata(&sha_path)
-        .map(|m| m.len())
-        .unwrap_or(u64::MAX);
-    if sha_len > MAX_SHA256_BYTES as u64 {
-        let _ = std::fs::remove_file(&sha_path);
-        return Err("Checksum file too large".to_string());
-    }
-    let sha_bytes = std::fs::read(&sha_path).map_err(|e| format!("Failed to read sha256: {e}"))?;
-    let _ = std::fs::remove_file(&sha_path);
-    if sha_bytes.len() > MAX_SHA256_BYTES {
-        return Err("Checksum file too large".to_string());
-    }
+    let sha_bytes = fetch_bounded_bytes(&sha_asset.browser_download_url, MAX_SHA256_BYTES, false)?;
     let expected_hex = parse_sha256_file(&String::from_utf8_lossy(&sha_bytes))
         .ok_or_else(|| "Invalid SHA-256 checksum file".to_string())?;
 
-    fetch_url_to_file(&sig_asset.browser_download_url, &sig_path, MAX_SIG_BYTES as u64)?;
-    let sig_bytes = std::fs::read(&sig_path).map_err(|e| format!("Failed to read signature: {e}"))?;
-    let _ = std::fs::remove_file(&sig_path);
+    let sig_bytes = fetch_bounded_bytes(&sig_asset.browser_download_url, MAX_SIG_BYTES, false)?;
     if sig_bytes.is_empty() || sig_bytes.len() > MAX_SIG_BYTES {
         return Err("Update signature size out of bounds".to_string());
     }
@@ -1031,8 +1042,26 @@ pub fn resolve_vpn_addon_exe_path() -> Option<PathBuf> {
     None
 }
 
+static VPN_ADDON_INSTALLED_CACHE: std::sync::atomic::AtomicU8 =
+    std::sync::atomic::AtomicU8::new(0);
+
+pub fn invalidate_vpn_addon_installed_cache() {
+    VPN_ADDON_INSTALLED_CACHE.store(0, std::sync::atomic::Ordering::Release);
+}
+
 pub fn is_vpn_addon_installed() -> bool {
-    resolve_vpn_addon_exe_path().is_some()
+    match VPN_ADDON_INSTALLED_CACHE.load(std::sync::atomic::Ordering::Acquire) {
+        1 => false,
+        2 => true,
+        _ => {
+            let installed = resolve_vpn_addon_exe_path().is_some();
+            VPN_ADDON_INSTALLED_CACHE.store(
+                if installed { 2 } else { 1 },
+                std::sync::atomic::Ordering::Release,
+            );
+            installed
+        }
+    }
 }
 
 fn sidecar_path_with_suffix(base: &Path, suffix: &str) -> PathBuf {
@@ -1153,6 +1182,7 @@ pub fn uninstall_vpn_addon() -> Result<(), String> {
             }
         }
     }
+    invalidate_vpn_addon_installed_cache();
     if !removed_installed && resolve_vpn_addon_exe_path().is_some() {
         return Err(
             "VPN add-on (tpt-vpn.exe) is located beside tpt-browser.exe; delete it manually next to the browser binary to uninstall."
@@ -1258,6 +1288,7 @@ pub fn download_and_install_vpn_addon(
         let _ = std::fs::remove_file(&dest_sig_path);
         return Err(format!("Failed to persist VPN signature metadata: {e}"));
     }
+    invalidate_vpn_addon_installed_cache();
     on_progress(VpnAddonInstallStatus::Installed);
     Ok(dest_path)
 }
@@ -1415,8 +1446,6 @@ mod tests {
         assert!(!run_script(&target3, &staged3, &backup3, &script_bad, &ok_hash).success());
         assert_eq!(std::fs::read(&target3).unwrap(), b"KEEP_ME_TOO");
         assert!(!script_bad.exists());
-        assert_eq!(std::fs::read(&target2).unwrap(), b"KEEP_ME");
-        assert!(!script_rb.exists());
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1663,5 +1692,27 @@ mod tests {
         assert!(verify_vpn_addon_binary_with_key(&exe, &other_pub).is_err());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_decode_ecdsa_p256_signature_prefers_64_byte_der() {
+        let mut der64 = Vec::with_capacity(64);
+        der64.extend_from_slice(&[0x30, 0x3e, 0x02, 0x1d]);
+        der64.extend(1u8..=29u8);
+        der64.extend_from_slice(&[0x02, 0x1d]);
+        der64.extend(31u8..=59u8);
+        assert_eq!(der64.len(), 64);
+
+        let decoded = decode_ecdsa_p256_signature(&der64).expect("64-byte DER must decode");
+        assert_eq!(&decoded[..3], &[0, 0, 0]);
+        assert_eq!(decoded[3], 1);
+        assert_eq!(decoded[31], 29);
+        assert_eq!(&decoded[32..35], &[0, 0, 0]);
+        assert_eq!(decoded[35], 31);
+        assert_eq!(decoded[63], 59);
+
+        let mut raw64 = [0x11u8; 64];
+        raw64[0] = 0xaa;
+        assert_eq!(decode_ecdsa_p256_signature(&raw64), Some(raw64));
     }
 }

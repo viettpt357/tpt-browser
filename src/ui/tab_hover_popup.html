@@ -68,7 +68,7 @@
     margin: 0;
     padding: 0;
     user-select: none;
-    font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
+    font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
   }
   html, body {
     background: var(--bg);
@@ -284,6 +284,8 @@
   }
 
   let lastRenderedTabId = null;
+  let remeasureRaf = 0;
+  let remeasureTimer = 0;
 
   function triggerCardAnim(cls) {
     const card = document.getElementById('card');
@@ -295,6 +297,14 @@
 
   window.__veloSetTabHoverState = function(data) {
     if (!data) return;
+    if (remeasureRaf) {
+      cancelAnimationFrame(remeasureRaf);
+      remeasureRaf = 0;
+    }
+    if (remeasureTimer) {
+      clearTimeout(remeasureTimer);
+      remeasureTimer = 0;
+    }
     const isIncog = Boolean(data.is_incognito);
     if (!isIncog && data.theme) {
       document.documentElement.setAttribute('data-theme', data.theme);
@@ -413,12 +423,22 @@
 
     const h0 = Math.max(40, Math.ceil(card.offsetHeight));
     postIpc({ kind: 'resize_tab_hover_popup', width: cardW, height: h0 });
-    requestAnimationFrame(() => {
+    const remeasure = () => {
       const h1 = Math.max(40, Math.ceil(card.offsetHeight));
       if (Math.abs(h1 - h0) > 1) {
         postIpc({ kind: 'resize_tab_hover_popup', width: cardW, height: h1 });
       }
+    };
+    remeasureRaf = requestAnimationFrame(() => {
+      remeasureRaf = 0;
+      remeasure();
     });
+    if (window.__veloLang && window.__veloLang !== 'en-US') {
+      remeasureTimer = setTimeout(() => {
+        remeasureTimer = 0;
+        remeasure();
+      }, 45);
+    }
   };
 
   window.addEventListener('DOMContentLoaded', () => {

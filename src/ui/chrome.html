@@ -21,6 +21,9 @@
     --bg-input: var(--base-input);
     --border: var(--base-border);
     --divider: rgba(255, 255, 255, 0.12);
+    --scrollbar-track: rgba(0, 0, 0, 0.15);
+    --scrollbar-thumb: rgba(255, 255, 255, 0.25);
+    --scrollbar-thumb-hover: rgba(255, 255, 255, 0.4);
     --text: #ffffff;
     --text-dim: #9a9a9a;
     --accent: #e6e6e6;
@@ -70,6 +73,9 @@
     --base-input: #e9ecf1;
     --base-border: #cfd5df;
     --divider: rgba(15, 23, 42, 0.14);
+    --scrollbar-track: rgba(15, 23, 42, 0.06);
+    --scrollbar-thumb: rgba(15, 23, 42, 0.24);
+    --scrollbar-thumb-hover: rgba(15, 23, 42, 0.4);
     --text: #1a1d24;
     --text-dim: #525866;
     --sleep: #4f46e5;
@@ -388,14 +394,14 @@
     min-width: 0 !important;
     flex-shrink: 0;
     overflow: hidden;
-    animation: velo-tab-exit 0.17s cubic-bezier(0.2, 0, 0, 1) forwards;
+    animation: velo-tab-exit 0.14s cubic-bezier(0.4, 0, 1, 1) forwards;
     transform-origin: bottom center;
     pointer-events: none;
   }
   body.vertical-tabs .tab-wrap.tab-exit {
     width: 100%;
     max-width: none;
-    animation: velo-tab-exit-vert 0.16s cubic-bezier(0.2, 0, 0, 1) forwards;
+    animation: velo-tab-exit-vert 0.13s cubic-bezier(0.4, 0, 1, 1) forwards;
   }
   @media (prefers-reduced-motion: reduce) {
     .tab-wrap.drag-shift {
@@ -658,7 +664,7 @@
     overflow: hidden;
   }
   .toolbar.compact {
-    border-bottom: 1px solid #151619;
+    border-bottom: 1px solid var(--border);
   }
   .icon-btn {
     background: transparent;
@@ -1258,15 +1264,15 @@
     padding: 2px 10px;
     gap: 4px;
     background: var(--bg-bookmarks);
-    border-bottom: 1px solid #151619;
+    border-bottom: 1px solid var(--border);
     overflow-x: auto;
     overflow-y: hidden;
     overscroll-behavior-x: contain;
   }
   .bookmarks-bar::-webkit-scrollbar { height: 3px; display: block; }
-  .bookmarks-bar::-webkit-scrollbar-track { background: rgba(0, 0, 0, 0.15); }
-  .bookmarks-bar::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.25); border-radius: 3px; }
-  .bookmarks-bar::-webkit-scrollbar-thumb:hover { background: rgba(255, 255, 255, 0.4); }
+  .bookmarks-bar::-webkit-scrollbar-track { background: var(--scrollbar-track); }
+  .bookmarks-bar::-webkit-scrollbar-thumb { background: var(--scrollbar-thumb); border-radius: 3px; }
+  .bookmarks-bar::-webkit-scrollbar-thumb:hover { background: var(--scrollbar-thumb-hover); }
   .bookmarks-bar.hidden {
     display: none;
   }
@@ -1531,7 +1537,7 @@
     padding: 0 0 0 10px;
   }
   body.vertical-tabs .toolbar .window-controls,
-  body.vertical-tabs .toolbar .win-btn {
+  body.vertical-tabs .toolbar .win-btn:not(.tab-search-btn) {
     height: 44px;
   }
   .vert-collapse-btn {
@@ -1561,8 +1567,8 @@
     to { opacity: 1; transform: translateY(0) scale(1); }
   }
   @keyframes starPop {
-    0% { transform: scale(1); }
-    45% { transform: scale(1.26); }
+    0% { transform: scale(0.86); }
+    50% { transform: scale(1.24); }
     100% { transform: scale(1); }
   }
   @keyframes subtlePulse {
@@ -1649,14 +1655,14 @@
   </svg>
 
   <div class="title-tab-bar" id="title-tab-bar">
-    <button class="vert-collapse-btn" id="btn-vert-collapse" title="Collapse / expand vertical tabs" aria-label="Collapse vertical tabs">
+    <button type="button" class="vert-collapse-btn" id="btn-vert-collapse" title="Collapse / expand vertical tabs" aria-label="Collapse vertical tabs">
       <svg class="ui-svg" width="13" height="13" aria-hidden="true"><use href="#icon-sidebar"/></svg>
     </button>
-    <button class="tab-scroll-btn" id="btn-tab-scroll-left" title="Scroll tabs left" aria-label="Scroll tabs left">
+    <button type="button" class="tab-scroll-btn" id="btn-tab-scroll-left" title="Scroll tabs left" aria-label="Scroll tabs left">
       <svg class="ui-svg" width="13" height="13" aria-hidden="true"><use href="#icon-back"/></svg>
     </button>
     <div class="tab-strip" id="tab-strip"></div>
-    <button class="tab-scroll-btn" id="btn-tab-scroll-right" title="Scroll tabs right" aria-label="Scroll tabs right">
+    <button type="button" class="tab-scroll-btn" id="btn-tab-scroll-right" title="Scroll tabs right" aria-label="Scroll tabs right">
       <svg class="ui-svg" width="13" height="13" aria-hidden="true"><use href="#icon-forward"/></svg>
     </button>
     <div class="tab-drag-spacer" id="tab-drag-spacer"></div>
@@ -1665,10 +1671,10 @@
       <span>Incognito</span>
     </div>
     <div class="window-controls">
-      <button class="win-btn tab-search-btn" id="btn-tab-search" title="Search tabs (Ctrl+Shift+A)" aria-label="Search tabs"><svg class="ui-svg" width="13" height="13" aria-hidden="true"><use href="#icon-down"/></svg></button>
-      <button class="win-btn" id="btn-win-min" title="Minimize" aria-label="Minimize"><svg class="ui-svg" width="12" height="12" aria-hidden="true"><use href="#icon-min"/></svg></button>
-      <button class="win-btn" id="btn-win-max" title="Maximize / Restore" aria-label="Maximize or Restore"><svg class="ui-svg" width="12" height="12" aria-hidden="true"><use href="#icon-max"/></svg></button>
-      <button class="win-btn close" id="btn-win-close" title="Close" aria-label="Close window"><svg class="ui-svg" width="12" height="12" aria-hidden="true"><use href="#icon-close"/></svg></button>
+      <button type="button" class="win-btn tab-search-btn" id="btn-tab-search" title="Search tabs (Ctrl+Shift+A)" aria-label="Search tabs"><svg class="ui-svg" width="13" height="13" aria-hidden="true"><use href="#icon-down"/></svg></button>
+      <button type="button" class="win-btn" id="btn-win-min" title="Minimize" aria-label="Minimize"><svg class="ui-svg" width="12" height="12" aria-hidden="true"><use href="#icon-min"/></svg></button>
+      <button type="button" class="win-btn" id="btn-win-max" title="Maximize / Restore" aria-label="Maximize or Restore"><svg class="ui-svg" width="12" height="12" aria-hidden="true"><use href="#icon-max"/></svg></button>
+      <button type="button" class="win-btn close" id="btn-win-close" title="Close" aria-label="Close window"><svg class="ui-svg" width="12" height="12" aria-hidden="true"><use href="#icon-close"/></svg></button>
     </div>
   </div>
   <div class="tab-drop-arrow" id="tab-drop-arrow" aria-hidden="true">
@@ -1676,9 +1682,9 @@
   </div>
 
   <div class="toolbar">
-    <button class="icon-btn" id="btn-back" title="Back (Alt+Left)" aria-label="Back"><svg class="ui-svg" width="15" height="15" aria-hidden="true"><use href="#icon-back"/></svg></button>
-    <button class="icon-btn" id="btn-forward" title="Forward (Alt+Right)" aria-label="Forward"><svg class="ui-svg" width="15" height="15" aria-hidden="true"><use href="#icon-forward"/></svg></button>
-    <button class="icon-btn" id="btn-reload" title="Reload (Ctrl+R)" aria-label="Reload"><svg class="ui-svg" width="14" height="14" aria-hidden="true"><use href="#icon-reload"/></svg></button>
+    <button type="button" class="icon-btn" id="btn-back" title="Back (Alt+Left)" aria-label="Back"><svg class="ui-svg" width="15" height="15" aria-hidden="true"><use href="#icon-back"/></svg></button>
+    <button type="button" class="icon-btn" id="btn-forward" title="Forward (Alt+Right)" aria-label="Forward"><svg class="ui-svg" width="15" height="15" aria-hidden="true"><use href="#icon-forward"/></svg></button>
+    <button type="button" class="icon-btn" id="btn-reload" title="Reload (Ctrl+R)" aria-label="Reload"><svg class="ui-svg" width="14" height="14" aria-hidden="true"><use href="#icon-reload"/></svg></button>
 
     <div class="address-wrap">
       <span class="address-icon internal" id="addr-scheme-icon" title="Internal Browser Page"><svg class="ui-svg" width="13" height="13" aria-hidden="true"><use href="#icon-internal"/></svg></span>
@@ -1686,17 +1692,17 @@
       <input id="address-input" type="text" spellcheck="false" placeholder="Search Google or type a URL..." aria-label="Address and search bar" />
     </div>
 
-    <button class="icon-btn star-btn" id="btn-bookmark" title="Bookmark this site (Ctrl+D)" aria-label="Bookmark this site"><svg class="ui-svg" width="14" height="14" aria-hidden="true"><use href="#icon-star"/></svg></button>
+    <button type="button" class="icon-btn star-btn" id="btn-bookmark" title="Bookmark this site (Ctrl+D)" aria-label="Bookmark this site"><svg class="ui-svg" width="14" height="14" aria-hidden="true"><use href="#icon-star"/></svg></button>
 
     <div class="find-bar" id="find-bar">
       <input id="find-input" type="text" spellcheck="false" placeholder="Find in page..." aria-label="Find in page" />
       <span class="find-count" id="find-count" aria-live="polite"></span>
-      <button class="find-btn" id="btn-find-prev" title="Previous match (Shift+Enter)" aria-label="Previous match"><svg class="ui-svg" width="12" height="12" aria-hidden="true"><use href="#icon-up"/></svg></button>
-      <button class="find-btn" id="btn-find-next" title="Next match (Enter)" aria-label="Next match"><svg class="ui-svg" width="12" height="12" aria-hidden="true"><use href="#icon-down"/></svg></button>
-      <button class="find-btn" id="btn-find-close" title="Close find bar (Esc)" aria-label="Close find bar"><svg class="ui-svg" width="12" height="12" aria-hidden="true"><use href="#icon-close"/></svg></button>
+      <button type="button" class="find-btn" id="btn-find-prev" title="Previous match (Shift+Enter)" aria-label="Previous match"><svg class="ui-svg" width="12" height="12" aria-hidden="true"><use href="#icon-up"/></svg></button>
+      <button type="button" class="find-btn" id="btn-find-next" title="Next match (Enter)" aria-label="Next match"><svg class="ui-svg" width="12" height="12" aria-hidden="true"><use href="#icon-down"/></svg></button>
+      <button type="button" class="find-btn" id="btn-find-close" title="Close find bar (Esc)" aria-label="Close find bar"><svg class="ui-svg" width="12" height="12" aria-hidden="true"><use href="#icon-close"/></svg></button>
     </div>
 
-    <button class="icon-btn zoom-btn" id="btn-zoom" title="Reset zoom to 100% (Ctrl+0)">100%</button>
+    <button type="button" class="icon-btn zoom-btn" id="btn-zoom" title="Reset zoom to 100% (Ctrl+0)">100%</button>
 
     <div class="download-pill" id="download-pill">
       <span class="download-pill-text" id="download-pill-text"></span>
@@ -1704,28 +1710,28 @@
       <div class="download-progress-fill" id="download-progress-fill"></div>
     </div>
 
-    <button class="icon-btn default-browser-btn hidden" id="btn-default-browser" title="Make TPT your default browser" aria-label="Make TPT your default browser">
+    <button type="button" class="icon-btn default-browser-btn hidden" id="btn-default-browser" title="Make TPT your default browser" aria-label="Make TPT your default browser">
       <svg class="ui-svg" width="13" height="13" aria-hidden="true"><use href="#icon-globe"/></svg>
       <span id="default-browser-label">Set Default</span>
     </button>
 
-    <button class="icon-btn split-btn hidden" id="btn-split" title="Close Split View" aria-label="Close Split View">
+    <button type="button" class="icon-btn split-btn hidden" id="btn-split" title="Close Split View" aria-label="Close Split View">
       <svg class="ui-svg" width="14" height="14" aria-hidden="true"><use href="#icon-split"/></svg>
     </button>
-    <button class="icon-btn extensions-btn" id="btn-extensions" title="Extensions" aria-label="Extensions">
+    <button type="button" class="icon-btn extensions-btn" id="btn-extensions" title="Extensions" aria-label="Extensions">
       <svg class="ui-svg" width="14" height="14" aria-hidden="true"><use href="#icon-puzzle"/></svg>
     </button>
-    <button class="icon-btn volume-btn" id="btn-volume" title="Tab Volume Manager" aria-label="Tab Volume Manager">
+    <button type="button" class="icon-btn volume-btn" id="btn-volume" title="Tab Volume Manager" aria-label="Tab Volume Manager">
       <svg class="ui-svg" width="14" height="14" aria-hidden="true"><use href="#icon-volume"/></svg>
       <span class="volume-dot" aria-hidden="true"></span>
     </button>
-    <button class="icon-btn vpn-btn" id="btn-vpn" title="Built-in VPN (Disconnected)" aria-label="Built-in VPN">
+    <button type="button" class="icon-btn vpn-btn" id="btn-vpn" title="Built-in VPN (Disconnected)" aria-label="Built-in VPN">
       <svg class="ui-svg" width="12" height="12" aria-hidden="true"><use href="#icon-lock"/></svg>
       <span class="vpn-dot" id="vpn-dot" aria-hidden="true"></span>
       <span class="vpn-label" id="vpn-label">VPN</span>
     </button>
-    <button class="icon-btn profile-btn" id="btn-profile" title="Profile" aria-label="Profile">P</button>
-    <button class="icon-btn app-menu-btn" id="btn-app-menu" title="Settings and more" aria-label="Settings and more"><svg class="ui-svg" width="15" height="15" aria-hidden="true"><use href="#icon-more-horiz"/></svg></button>
+    <button type="button" class="icon-btn profile-btn" id="btn-profile" title="Profile" aria-label="Profile">P</button>
+    <button type="button" class="icon-btn app-menu-btn" id="btn-app-menu" title="Settings and more" aria-label="Settings and more"><svg class="ui-svg" width="15" height="15" aria-hidden="true"><use href="#icon-more-horiz"/></svg></button>
   </div>
 
   <div class="bookmarks-bar" id="bookmarks-bar"></div>
@@ -3055,7 +3061,7 @@
         schemeIcon.title = 'Not Encrypted (HTTP) — Click to manage cookies & permissions';
       } else if (activeUrl.startsWith('file://')) {
         schemeIcon.classList.add('internal');
-        schemeIcon.title = 'Local File';
+        schemeIcon.title = 'Local file';
       } else {
         schemeIcon.classList.add('internal');
         schemeIcon.title = 'Internal Browser Page';
@@ -3782,7 +3788,7 @@
     // 6. Render Bookmarks
     if (state.bookmarks_unchanged && Array.isArray(window.__tptLastBookmarks)) {
       state.bookmarks = window.__tptLastBookmarks;
-    } else if (Array.isArray(state.bookmarks)) {
+    } else if (!state.bookmarks_unchanged && Array.isArray(state.bookmarks)) {
       window.__tptLastBookmarks = state.bookmarks;
     }
     const toolbar = document.querySelector('.toolbar');

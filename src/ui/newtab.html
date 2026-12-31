@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob: https://tpt-bg.local https://www.google.com https://*.gstatic.com; media-src data: blob: https://tpt-bg.local; font-src data:;">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob: https://tpt-bg.local; media-src data: blob: https://tpt-bg.local; font-src data:;">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>New Tab</title>
 <style>
@@ -1049,7 +1049,7 @@
     height: 12px;
     border-radius: 999px;
     background: #9aa0a6;
-    transition: transform 140ms ease, background 140ms ease;
+    transition: transform 180ms cubic-bezier(0.34, 1.4, 0.64, 1), background-color 140ms ease;
   }
   :root[data-theme="light"] .switch-track::after { background: #ffffff; }
   .switch input:checked + .switch-track {
@@ -1441,8 +1441,16 @@
   };
   let saveTimer = null;
   let notesDirty = false;
+  let greetingDirty = false;
   let saveTimerPending = false;
+  let localEditGraceUntil = 0;
+  let activeInteractionCount = 0;
+  let lastServerBgFile = null;
+  let lastServerBgGallerySig = null;
   let draggingBlockId = null;
+
+  function beginInteraction() { activeInteractionCount++; }
+  function endInteraction() { activeInteractionCount = Math.max(0, activeInteractionCount - 1); }
 
   function postIpc(payload) {
     if (window.ipc && typeof window.ipc.postMessage === 'function') {
@@ -1452,8 +1460,10 @@
 
   function scheduleSave(immediate) {
     clearTimeout(saveTimer);
+    localEditGraceUntil = Date.now() + 650;
     const send = () => {
       saveTimerPending = false;
+      localEditGraceUntil = Date.now() + 650;
       if (latestState && latestState.is_incognito) return;
       postIpc({ kind: 'update_newtab_config', config: cfg });
     };
@@ -1495,6 +1505,9 @@
     return typeof url === 'string' && /^data:image\/(png|jpeg|jpg|gif|webp|bmp|x-icon|vnd\.microsoft\.icon);base64,/i.test(url);
   }
 
+  let lastClockTime = '';
+  let lastClockDate = '';
+  let lastClockGreet = '';
   function updateClock() {
     if (document.hidden) return;
     if (Array.isArray(cfg.blocks) && !cfg.blocks.some((b) => b.id === 'clock' && b.visible)) return;
@@ -1503,24 +1516,36 @@
     const dateEl = document.getElementById('nt-clock-date');
     const greetEl = document.getElementById('nt-clock-greeting');
     if (timeEl) {
-      timeEl.textContent = now.toLocaleTimeString(undefined, {
+      const nextTime = now.toLocaleTimeString(undefined, {
         hour: '2-digit',
         minute: '2-digit',
         hour12: !cfg.clock_24h,
       });
+      if (nextTime !== lastClockTime) {
+        lastClockTime = nextTime;
+        timeEl.textContent = nextTime;
+      }
     }
     if (dateEl) {
-      dateEl.textContent = now.toLocaleDateString(undefined, {
+      const nextDate = now.toLocaleDateString(undefined, {
         weekday: 'long',
         month: 'long',
         day: 'numeric',
       });
+      if (nextDate !== lastClockDate) {
+        lastClockDate = nextDate;
+        dateEl.textContent = nextDate;
+      }
     }
     if (greetEl) {
       const h = now.getHours();
       const base = h < 12 ? 'Good morning' : (h < 18 ? 'Good afternoon' : 'Good evening');
       const name = (cfg.greeting_name || '').trim();
-      greetEl.textContent = name ? `${base}, ${name}` : base;
+      const nextGreet = name ? `${base}, ${name}` : base;
+      if (nextGreet !== lastClockGreet) {
+        lastClockGreet = nextGreet;
+        greetEl.textContent = nextGreet;
+      }
     }
   }
   setInterval(updateClock, 1000);
@@ -1742,6 +1767,7 @@
 
       let freeDrag = null;
       el.addEventListener('pointerdown', (e) => {
+        if (freeDrag) return;
         if (!document.body.classList.contains('editing-layout')) return;
         if (e.button !== 0) return;
         if (e.target.closest('.nt-block-bar button')) return;
@@ -1759,6 +1785,7 @@
           x_pct: null,
           y_pct: null,
         };
+        beginInteraction();
         try { el.setPointerCapture(e.pointerId); } catch (_) {}
       });
       el.addEventListener('pointermove', (e) => {
@@ -1798,6 +1825,7 @@
         if (!freeDrag || e.pointerId !== freeDrag.pointerId) return;
         const drag = freeDrag;
         freeDrag = null;
+        endInteraction();
         try { el.releasePointerCapture(e.pointerId); } catch (_) {}
         el.classList.remove('dragging');
         if (snapX) snapX.classList.remove('visible');
@@ -1813,6 +1841,7 @@
       };
       el.addEventListener('pointerup', finishFreeDrag);
       el.addEventListener('pointercancel', finishFreeDrag);
+      el.addEventListener('lostpointercapture', finishFreeDrag);
     });
   }
 
@@ -2003,13 +2032,9 @@
     badge.setAttribute('aria-hidden', 'true');
     const fallbackLetter = (hostText.trim().charAt(0) || 'T').toUpperCase();
     const dataFav = isSafeDataImage(item.favicon_data_url) ? item.favicon_data_url : '';
-    const remoteFav = (!dataFav && !isIncognito && typeof item.host === 'string' && item.host)
-      ? `https://www.google.com/s2/favicons?sz=64&domain=${encodeURIComponent(item.host)}`
-      : '';
-    const favSrc = dataFav || remoteFav;
-    if (favSrc) {
+    if (dataFav) {
       const img = document.createElement('img');
-      img.src = favSrc;
+      img.src = dataFav;
       img.alt = '';
       img.decoding = 'async';
       img.referrerPolicy = 'no-referrer';
@@ -2217,6 +2242,7 @@
   if (cropStage) {
     let panState = null;
     cropStage.addEventListener('pointerdown', (e) => {
+      if (panState) return;
       if (e.button !== 0) return;
       e.preventDefault();
       panState = {
@@ -2226,6 +2252,7 @@
         baseX: Number(cfg.bg_pos_x ?? 50),
         baseY: Number(cfg.bg_pos_y ?? 50),
       };
+      beginInteraction();
       cropStage.classList.add('panning');
       try { cropStage.setPointerCapture(e.pointerId); } catch (_) {}
     });
@@ -2241,12 +2268,14 @@
     const endPan = (e) => {
       if (!panState || e.pointerId !== panState.pointerId) return;
       panState = null;
+      endInteraction();
       cropStage.classList.remove('panning');
       try { cropStage.releasePointerCapture(e.pointerId); } catch (_) {}
       scheduleSave(true);
     };
     cropStage.addEventListener('pointerup', endPan);
     cropStage.addEventListener('pointercancel', endPan);
+    cropStage.addEventListener('lostpointercapture', endPan);
     cropStage.addEventListener('wheel', (e) => {
       e.preventDefault();
       const delta = e.deltaY < 0 ? 10 : -10;
@@ -2267,10 +2296,42 @@
     updateClock();
     scheduleSave(true);
   });
-  document.getElementById('inp-greeting-name').addEventListener('input', (e) => {
+  const greetInpEl = document.getElementById('inp-greeting-name');
+  greetInpEl.addEventListener('input', (e) => {
+    greetingDirty = true;
     cfg.greeting_name = e.target.value;
     updateClock();
     scheduleSave(false);
+  });
+  greetInpEl.addEventListener('blur', () => {
+    if (greetingDirty) {
+      greetingDirty = false;
+      scheduleSave(true);
+    }
+  });
+  document.querySelectorAll('#nt-customize-drawer input[type="range"]').forEach((rng) => {
+    let sliderActive = false;
+    const stopSlider = () => {
+      if (sliderActive) {
+        sliderActive = false;
+        window.removeEventListener('pointerup', stopSlider);
+        window.removeEventListener('pointercancel', stopSlider);
+        endInteraction();
+        scheduleSave(true);
+      }
+    };
+    rng.addEventListener('pointerdown', (e) => {
+      try { rng.setPointerCapture(e.pointerId); } catch (_) {}
+      if (!sliderActive) {
+        sliderActive = true;
+        window.addEventListener('pointerup', stopSlider);
+        window.addEventListener('pointercancel', stopSlider);
+        beginInteraction();
+      }
+    });
+    rng.addEventListener('pointerup', stopSlider);
+    rng.addEventListener('pointercancel', stopSlider);
+    rng.addEventListener('change', stopSlider);
   });
   document.getElementById('btn-reset-layout').addEventListener('click', () => {
     cfg.bg_preset = 'none';
@@ -2394,26 +2455,46 @@
       delete document.documentElement.dataset.tinted;
       document.documentElement.style.removeProperty('--accent-tint');
     }
-    if (state.newtab && !isIncog && !saveTimerPending && !notesDirty) {
+    if (state.newtab && !isIncog) {
       const nt = state.newtab;
-      cfg = {
-        bg_preset: nt.bg_preset || 'none',
-        bg_image_file: nt.bg_image_file || null,
-        bg_gallery: Array.isArray(nt.bg_gallery) ? nt.bg_gallery : [],
-        bg_dim: typeof nt.bg_dim === 'number' ? nt.bg_dim : 35,
-        bg_blur: typeof nt.bg_blur === 'number' ? nt.bg_blur : 0,
-        bg_pos_x: typeof nt.bg_pos_x === 'number' ? nt.bg_pos_x : 50,
-        bg_pos_y: typeof nt.bg_pos_y === 'number' ? nt.bg_pos_y : 50,
-        bg_zoom: typeof nt.bg_zoom === 'number' ? nt.bg_zoom : 100,
-        bg_sound: Boolean(nt.bg_sound),
-        bg_volume: typeof nt.bg_volume === 'number' ? nt.bg_volume : 50,
-        recent_tabs_count: typeof nt.recent_tabs_count === 'number' ? nt.recent_tabs_count : 8,
-        clock_24h: Boolean(nt.clock_24h),
-        greeting_name: nt.greeting_name || '',
-        blocks: normalizeBlocks(nt.blocks),
-        notes_text: nt.notes_text || '',
-        todos: Array.isArray(nt.todos) ? nt.todos.map((t) => ({ id: t.id, text: t.text, done: Boolean(t.done) })) : [],
-      };
+      const nextGallery = Array.isArray(nt.bg_gallery) ? nt.bg_gallery : [];
+      const nextGallerySig = nextGallery.join('\n');
+      const nextBgFile = nt.bg_image_file || null;
+      const serverBgChanged = nextBgFile !== lastServerBgFile || nextGallerySig !== lastServerBgGallerySig;
+      lastServerBgFile = nextBgFile;
+      lastServerBgGallerySig = nextGallerySig;
+      const locked = saveTimerPending || notesDirty || greetingDirty || activeInteractionCount > 0 || Date.now() < localEditGraceUntil;
+      if (!locked) {
+        cfg = {
+          bg_preset: nt.bg_preset || 'none',
+          bg_image_file: nextBgFile,
+          bg_gallery: nextGallery,
+          bg_dim: typeof nt.bg_dim === 'number' ? nt.bg_dim : 35,
+          bg_blur: typeof nt.bg_blur === 'number' ? nt.bg_blur : 0,
+          bg_pos_x: typeof nt.bg_pos_x === 'number' ? nt.bg_pos_x : 50,
+          bg_pos_y: typeof nt.bg_pos_y === 'number' ? nt.bg_pos_y : 50,
+          bg_zoom: typeof nt.bg_zoom === 'number' ? nt.bg_zoom : 100,
+          bg_sound: Boolean(nt.bg_sound),
+          bg_volume: typeof nt.bg_volume === 'number' ? nt.bg_volume : 50,
+          recent_tabs_count: typeof nt.recent_tabs_count === 'number' ? nt.recent_tabs_count : 8,
+          clock_24h: Boolean(nt.clock_24h),
+          greeting_name: nt.greeting_name || '',
+          blocks: normalizeBlocks(nt.blocks),
+          notes_text: nt.notes_text || '',
+          todos: Array.isArray(nt.todos) ? nt.todos.map((t) => ({ id: t.id, text: t.text, done: Boolean(t.done) })) : [],
+        };
+      } else if (serverBgChanged) {
+        cfg.bg_image_file = nextBgFile;
+        cfg.bg_gallery = nextGallery;
+        if (nt.bg_preset === 'custom' && nextBgFile) {
+          cfg.bg_preset = 'custom';
+          cfg.bg_pos_x = typeof nt.bg_pos_x === 'number' ? nt.bg_pos_x : 50;
+          cfg.bg_pos_y = typeof nt.bg_pos_y === 'number' ? nt.bg_pos_y : 50;
+          cfg.bg_zoom = typeof nt.bg_zoom === 'number' ? nt.bg_zoom : 100;
+        } else if (!nextBgFile && cfg.bg_preset === 'custom') {
+          cfg.bg_preset = nt.bg_preset || 'none';
+        }
+      }
     }
 
     const label = state.search_engine_label ? String(state.search_engine_label) : 'Google';
@@ -2483,9 +2564,13 @@
 
   attachBlockBars();
   updateClock();
-  window.addEventListener('DOMContentLoaded', () => {
+  if (document.readyState === 'loading') {
+    window.addEventListener('DOMContentLoaded', () => {
+      postIpc({ kind: 'newtab_ready' });
+    });
+  } else {
     postIpc({ kind: 'newtab_ready' });
-  });
+  }
   window.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
       if (drawer.classList.contains('open')) {

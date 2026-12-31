@@ -605,6 +605,7 @@ pub fn build_chrome_sync_payload(
     downloads: &[DownloadEntry],
     dismissed_download_id: Option<u64>,
     session_download_ids: Option<&HashSet<u64>>,
+    include_bookmarks: bool,
 ) -> UiSyncPayload {
     build_sync_payload_inner(
         tabs,
@@ -613,6 +614,7 @@ pub fn build_chrome_sync_payload(
         downloads,
         dismissed_download_id,
         session_download_ids,
+        include_bookmarks,
         false,
         false,
         false,
@@ -753,6 +755,7 @@ pub fn build_ui_sync_payload_cached(
         downloads,
         dismissed_download_id,
         session_download_ids,
+        true,
         !is_incognito && is_history_active,
         is_downloads_active,
         is_history_active || is_settings_active,
@@ -785,6 +788,7 @@ pub fn build_ui_sync_payload_for_urls(
         downloads,
         dismissed_download_id,
         session_download_ids,
+        true,
         !is_incognito && is_history_active,
         is_downloads_active,
         is_history_active || is_settings_active,
@@ -802,6 +806,7 @@ fn build_sync_payload_inner(
     downloads: &[DownloadEntry],
     dismissed_download_id: Option<u64>,
     session_download_ids: Option<&HashSet<u64>>,
+    include_bookmarks: bool,
     include_history: bool,
     include_downloads: bool,
     include_settings: bool,
@@ -876,8 +881,12 @@ fn build_sync_payload_inner(
         hibernated_tabs_count,
         estimated_ram_saved_mb: hibernated_tabs_count * ESTIMATED_MB_PER_HIBERNATED_TAB,
         tabs: tab_items,
-        bookmarks: state.bookmarks.clone(),
-        bookmarks_unchanged: false,
+        bookmarks: if include_bookmarks {
+            state.bookmarks.clone()
+        } else {
+            Vec::new()
+        },
+        bookmarks_unchanged: !include_bookmarks,
         history: if include_history {
             state.history.clone()
         } else {
@@ -1264,7 +1273,7 @@ mod tests {
         sm.set_audio_state(tab_id, Some(true), Some(true));
         let state = BrowserState::default();
 
-        let payload = build_chrome_sync_payload(&sm, &state, false, &[], None, None);
+        let payload = build_chrome_sync_payload(&sm, &state, false, &[], None, None, true);
         assert_eq!(payload.tabs.len(), 1);
         assert!(payload.tabs[0].audible);
         assert!(payload.tabs[0].muted);
@@ -1277,7 +1286,7 @@ mod tests {
         let unpinned_id = sm.new_restored_tab("https://docs.rs/", "Docs", false, false);
         let state = BrowserState::default();
 
-        let payload = build_chrome_sync_payload(&sm, &state, false, &[], None, None);
+        let payload = build_chrome_sync_payload(&sm, &state, false, &[], None, None, true);
         let pinned = payload.tabs.iter().find(|t| t.id == pinned_id).unwrap();
         let unpinned = payload.tabs.iter().find(|t| t.id == unpinned_id).unwrap();
         assert!(!pinned.hibernated);
@@ -1302,19 +1311,25 @@ mod tests {
         let tab_id = sm.active_tab_id();
         let state = BrowserState::default();
 
-        let initial = build_chrome_sync_payload(&sm, &state, false, &[], None, None);
+        let initial = build_chrome_sync_payload(&sm, &state, false, &[], None, None, true);
         assert!(!initial.active_can_go_back);
         assert!(!initial.active_can_go_forward);
 
         sm.navigate_to_url(tab_id, "https://example.com/");
-        let after_nav = build_chrome_sync_payload(&sm, &state, false, &[], None, None);
+        let after_nav = build_chrome_sync_payload(&sm, &state, false, &[], None, None, true);
         assert!(after_nav.active_can_go_back);
         assert!(!after_nav.active_can_go_forward);
 
         sm.pop_back_fallback(tab_id);
-        let after_back = build_chrome_sync_payload(&sm, &state, false, &[], None, None);
+        let after_back = build_chrome_sync_payload(&sm, &state, false, &[], None, None, true);
         assert!(!after_back.active_can_go_back);
         assert!(after_back.active_can_go_forward);
+
+        let mut bm_state = BrowserState::default();
+        bm_state.add_bookmark_in_folder("Example", "https://example.com/", None, None);
+        let unchanged = build_chrome_sync_payload(&sm, &bm_state, false, &[], None, None, false);
+        assert!(unchanged.bookmarks.is_empty());
+        assert!(unchanged.bookmarks_unchanged);
     }
 
     #[test]
@@ -1370,6 +1385,19 @@ mod tests {
         assert!(SETTINGS_HTML.contains("set_collapse_tabs"));
         assert!(SETTINGS_HTML.contains("set_preferred_language"));
         assert!(WELCOME_HTML.contains("set_preferred_language"));
+        assert!(WELCOME_HTML.contains("import_from_browser"));
+        assert!(WELCOME_HTML.contains("set_search_engine"));
+        assert!(WELCOME_HTML.contains("set_theme"));
+        assert!(WELCOME_HTML.contains("set_default_browser"));
+        assert!(!WELCOME_HTML.contains("type=\"checkbox\""));
+        assert!(!BOOKMARKS_HTML.contains("window.prompt("));
+        assert!(!SETTINGS_HTML.contains("window.prompt("));
+        let app_rc = include_str!("app.rc");
+        let pkg_ver = env!("CARGO_PKG_VERSION");
+        assert!(
+            app_rc.contains(&format!("\"{pkg_ver}.0\\0\"")),
+            "src/ui/app.rc version must match Cargo.toml ({pkg_ver})"
+        );
         assert!(UI_I18N_JS.contains("__veloApplyLang"));
         assert!(UI_I18N_JS.contains("'vi-VN'"));
         assert!(UI_I18N_JS.contains("'ja-JP'"));
@@ -1381,19 +1409,35 @@ mod tests {
     fn test_i18n_js_syntax_parity_and_roundtrip_in_node() {
         let payload = serde_json::json!({
             "i18n": UI_I18N_JS,
-            "settings": SETTINGS_HTML,
+            "templates": [
+                ["chrome.html", CHROME_HTML],
+                ["newtab.html", NEWTAB_HTML],
+                ["history.html", HISTORY_HTML],
+                ["downloads.html", DOWNLOADS_HTML],
+                ["settings.html", SETTINGS_HTML],
+                ["bookmarks.html", BOOKMARKS_HTML],
+                ["welcome.html", WELCOME_HTML],
+                ["settings_popup.html", SETTINGS_POPUP_HTML],
+                ["bookmark_popup.html", BOOKMARK_POPUP_HTML],
+                ["tab_hover_popup.html", TAB_HOVER_POPUP_HTML],
+                ["omnibox_popup.html", OMNIBOX_POPUP_HTML],
+            ],
         });
         let script = format!(
             r#"
 const assert = require('assert');
 const vm = require('vm');
-const {{ i18n, settings }} = {payload};
+const {{ i18n, templates }} = {payload};
 
-// 1) Syntax check both UI_I18N_JS and SETTINGS_HTML inline <script>
+// 1) Syntax check UI_I18N_JS and all 11 embedded HTML templates' inline <script> blocks
 new vm.Script(i18n, {{ filename: 'i18n.js' }});
-const sm = settings.match(/<script>([\s\S]*?)<\/script>/);
-assert.ok(sm, 'settings.html inline script missing');
-new vm.Script(sm[1], {{ filename: 'settings.html' }});
+for (const [name, html] of templates) {{
+  const matches = Array.from(html.matchAll(/<script>([\s\S]*?)<\/script>/g));
+  assert.ok(matches.length >= 1, `${{name}} inline script missing`);
+  matches.forEach((m, idx) => {{
+    new vm.Script(m[1], {{ filename: `${{name}}#${{idx}}` }});
+  }});
+}}
 
 // 2) Locale key parity, no empty values, no duplicate keys in source
 const match = i18n.match(/const DICTS = (\{{[\s\S]*?\n  \}});/);
@@ -1544,7 +1588,7 @@ assert.strictEqual(titleNode.nodeValue, DICTS['vi-VN']['Downloads']);
     fn test_ui_sync_payload_is_maximized_and_template_invariants() {
         let sm = TabStateMachine::new();
         let state = BrowserState::default();
-        let payload = build_chrome_sync_payload(&sm, &state, false, &[], None, None);
+        let payload = build_chrome_sync_payload(&sm, &state, false, &[], None, None, true);
         assert!(!payload.is_maximized);
         assert!(payload.settings_section.is_none());
         assert_eq!(payload.settings_section_seq, 0);

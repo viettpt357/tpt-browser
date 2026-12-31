@@ -12,10 +12,10 @@ doctest = false
 e2e-loopback-doh = []
 
 [dependencies]
-serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0.157"
-url = "2.5.9"
-windows = { version = "0.62", features = [
+serde = { workspace = true }
+serde_json = { workspace = true }
+url = { workspace = true }
+windows = { workspace = true, features = [
   "Win32_Foundation",
   "Win32_Networking_WinHttp",
   "Win32_Networking_WinSock",

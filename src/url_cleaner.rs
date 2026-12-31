@@ -467,9 +467,7 @@ fn looks_like_windows_path(s: &str) -> bool {
         let mut parts = unc.split(['\\', '/']);
         let server = parts.next().unwrap_or("");
         let share = parts.next().unwrap_or("");
-        return !server.is_empty()
-            && !matches!(server, "." | "?")
-            && !share.is_empty();
+        return server.eq_ignore_ascii_case("localhost") && !share.is_empty();
     }
     false
 }
@@ -1479,9 +1477,10 @@ mod tests {
         assert_eq!(expand_windows_path(r"\\"), None);
         assert_eq!(expand_windows_path(r"\\serveronly"), None);
         assert_eq!(expand_windows_path("C:\\foo\0bar"), None);
+        assert_eq!(expand_windows_path(r"\\fileserver\public\report.pdf"), None);
         assert_eq!(
-            expand_windows_path(r"\\fileserver\public\report.pdf"),
-            Some(r"\\fileserver\public\report.pdf".to_string())
+            expand_windows_path(r"\\localhost\public\report.pdf"),
+            Some(r"\\localhost\public\report.pdf".to_string())
         );
         assert!(!resolve_input(r"\\.\PhysicalDrive0").starts_with("file://"));
         assert!(!resolve_input(r"\\.\pipe\foo").starts_with("file://"));
@@ -1612,5 +1611,13 @@ mod tests {
             },
         ));
         assert_eq!(calls.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn test_looks_like_windows_path_rejects_remote_unc() {
+        assert!(looks_like_windows_path(r"C:\Users\test\file.txt"));
+        assert!(looks_like_windows_path(r"\\localhost\share\file.txt"));
+        assert!(!looks_like_windows_path(r"\\127.0.0.1\share\file.txt"));
+        assert!(!looks_like_windows_path(r"\\evil-server\share\file.txt"));
     }
 }

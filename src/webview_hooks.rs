@@ -334,24 +334,42 @@ fn is_local_proxy_auth_challenge(
     proxy_port: u16,
     expected_realm: &str,
 ) -> bool {
-    if !expected_realm.is_empty() && challenge.contains(expected_realm) {
-        return true;
-    }
-    if proxy_port == 0 {
+    if proxy_port == 0 || expected_realm.is_empty() {
         return false;
     }
     let trimmed = uri.trim();
-    if let Ok(parsed) = url::Url::parse(trimmed) {
-        let is_loopback = matches!(parsed.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"));
-        if is_loopback && parsed.port() == Some(proxy_port) {
-            return true;
+    let lower = trimmed.to_ascii_lowercase();
+    // Check bare "<host>:<port>" BEFORE url::Url::parse (Url::parse treats "localhost:PORT" as scheme "localhost").
+    let is_bare_loopback_port = lower == format!("127.0.0.1:{proxy_port}")
+        || lower == format!("localhost:{proxy_port}")
+        || lower == format!("[::1]:{proxy_port}");
+    let is_loopback_port = is_bare_loopback_port
+        || url::Url::parse(trimmed).is_ok_and(|parsed| {
+            let is_loopback = matches!(parsed.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"));
+            is_loopback && parsed.port() == Some(proxy_port)
+        });
+    if !is_loopback_port {
+        return false;
+    }
+    let ch = challenge.trim();
+    if !ch
+        .as_bytes()
+        .get(..6)
+        .is_some_and(|b| b.eq_ignore_ascii_case(b"basic "))
+    {
+        return false;
+    }
+    let params = ch[6..].trim();
+    let needle = format!("\"{expected_realm}\"");
+    for part in params.split(',') {
+        let p = part.trim();
+        if let Some((k, v)) = p.split_once('=') {
+            if k.trim().eq_ignore_ascii_case("realm") && v.trim() == needle {
+                return true;
+            }
         }
     }
-    // WebView2 may report bare "127.0.0.1:<port>" without a scheme for CONNECT proxy challenges.
-    let expected_hp = format!("127.0.0.1:{proxy_port}");
-    trimmed.eq_ignore_ascii_case(&expected_hp)
-        || trimmed.eq_ignore_ascii_case(&format!("http://{expected_hp}"))
-        || trimmed.eq_ignore_ascii_case(&format!("http://{expected_hp}/"))
+    false
 }
 
 #[derive(Default)]
@@ -1649,6 +1667,10 @@ pub fn install_permission_listener(
         };
 
         if decision != PermissionDecision::Ask {
+            use windows_core::Interface;
+            if let Ok(args3) = args.cast::<webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2PermissionRequestedEventArgs3>() {
+                let _ = unsafe { args3.SetSavesInProfile(false) };
+            }
             let _ = unsafe { args.SetState(permission_decision_to_w2(decision)) };
             let _ = proxy.send_event(UserEvent::Window {
                 window_id: route.window_id(),
@@ -3582,66 +3604,167 @@ const DL_CTRL_PAUSE: u8 = 1;
 const DL_CTRL_CANCEL: u8 = 2;
 const DL_CTRL_CLOSE_FOR_RESUME: u8 = 3;
 
-struct CancellableWinHttpReq {
-    handle: Mutex<Option<usize>>,
-    aborted: AtomicBool,
-}
+struct CancelEvent(windows::Win32::Foundation::HANDLE);
 
-impl CancellableWinHttpReq {
-    fn new() -> Self {
-        Self {
-            handle: Mutex::new(None),
-            aborted: AtomicBool::new(false),
-        }
+// Safety: Win32 Event HANDLEs are kernel objects safe to signal/wait across threads.
+unsafe impl Send for CancelEvent {}
+unsafe impl Sync for CancelEvent {}
+
+impl CancelEvent {
+    fn new() -> Option<Self> {
+        use windows::core::PCWSTR;
+        use windows::Win32::System::Threading::CreateEventW;
+        let h = unsafe { CreateEventW(None, true, false, PCWSTR::null()) }.ok()?;
+        Some(Self(h))
     }
 
-    fn set(&self, handle: *mut core::ffi::c_void) {
-        self.aborted.store(false, Ordering::Release);
-        if let Ok(mut g) = self.handle.lock() {
-            *g = (!handle.is_null()).then_some(handle as usize);
-        }
-    }
-
-    fn is_aborted(&self) -> bool {
-        self.aborted.load(Ordering::Acquire)
-    }
-
-    fn abort(&self) {
-        self.aborted.store(true, Ordering::Release);
-        let h = self
-            .handle
-            .lock()
-            .ok()
-            .and_then(|mut g| g.take())
-            .map(|v| v as *mut core::ffi::c_void);
-        if let Some(raw) = h {
-            let _ = unsafe { windows::Win32::Networking::WinHttp::WinHttpCloseHandle(raw) };
-        }
+    fn signal(&self) {
+        use windows::Win32::System::Threading::SetEvent;
+        let _ = unsafe { SetEvent(self.0) };
     }
 }
 
-struct ManagedWinHttpReq {
-    raw: *mut core::ffi::c_void,
-    slot: Arc<CancellableWinHttpReq>,
-}
-
-impl ManagedWinHttpReq {
-    fn new(raw: *mut core::ffi::c_void, slot: Arc<CancellableWinHttpReq>) -> Self {
-        slot.set(raw);
-        Self { raw, slot }
-    }
-}
-
-impl Drop for ManagedWinHttpReq {
+impl Drop for CancelEvent {
     fn drop(&mut self) {
-        self.slot.abort();
+        let _ = unsafe { windows::Win32::Foundation::CloseHandle(self.0) };
+    }
+}
+
+struct AsyncWinHttpState {
+    io_event: windows::Win32::Foundation::HANDLE,
+    closing_event: windows::Win32::Foundation::HANDLE,
+    status: std::sync::atomic::AtomicU32,
+    bytes_read: std::sync::atomic::AtomicU32,
+}
+
+unsafe extern "system" fn winhttp_async_callback(
+    _handle: *mut core::ffi::c_void,
+    context: usize,
+    status: u32,
+    _info: *mut core::ffi::c_void,
+    info_len: u32,
+) {
+    use windows::Win32::Networking::WinHttp::{
+        WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING, WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE,
+        WINHTTP_CALLBACK_STATUS_READ_COMPLETE, WINHTTP_CALLBACK_STATUS_REQUEST_ERROR,
+        WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE,
+    };
+    use windows::Win32::System::Threading::SetEvent;
+
+    if context == 0 {
+        return;
+    }
+    let state = unsafe { &*(context as *const AsyncWinHttpState) };
+    if status == WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING {
+        let _ = unsafe { SetEvent(state.closing_event) };
+        return;
+    }
+    if matches!(
+        status,
+        WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE
+            | WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE
+            | WINHTTP_CALLBACK_STATUS_READ_COMPLETE
+            | WINHTTP_CALLBACK_STATUS_REQUEST_ERROR
+    ) {
+        if status == WINHTTP_CALLBACK_STATUS_READ_COMPLETE {
+            state.bytes_read.store(info_len, Ordering::Release);
+        }
+        state.status.store(status, Ordering::Release);
+        let _ = unsafe { SetEvent(state.io_event) };
+    }
+}
+
+struct AsyncWinHttpReq {
+    raw: *mut core::ffi::c_void,
+    state: *mut AsyncWinHttpState,
+}
+
+impl AsyncWinHttpReq {
+    fn new(raw: *mut core::ffi::c_void) -> Option<Self> {
+        use windows::core::PCWSTR;
+        use windows::Win32::Networking::WinHttp::{
+            WinHttpSetStatusCallback, WINHTTP_CALLBACK_FLAG_ALL_NOTIFICATIONS,
+        };
+        use windows::Win32::System::Threading::CreateEventW;
+
+        let io_event = unsafe { CreateEventW(None, true, false, PCWSTR::null()) }.ok()?;
+        let closing_event = match unsafe { CreateEventW(None, true, false, PCWSTR::null()) } {
+            Ok(h) => h,
+            Err(_) => {
+                let _ = unsafe { windows::Win32::Foundation::CloseHandle(io_event) };
+                return None;
+            }
+        };
+        let state = Box::into_raw(Box::new(AsyncWinHttpState {
+            io_event,
+            closing_event,
+            status: std::sync::atomic::AtomicU32::new(0),
+            bytes_read: std::sync::atomic::AtomicU32::new(0),
+        }));
+        let prev = unsafe {
+            WinHttpSetStatusCallback(
+                raw,
+                Some(winhttp_async_callback),
+                WINHTTP_CALLBACK_FLAG_ALL_NOTIFICATIONS,
+                0,
+            )
+        };
+        if prev.is_some_and(|f| f as usize == usize::MAX) {
+            let s = unsafe { Box::from_raw(state) };
+            let _ = unsafe { windows::Win32::Foundation::CloseHandle(s.io_event) };
+            let _ = unsafe { windows::Win32::Foundation::CloseHandle(s.closing_event) };
+            return None;
+        }
+        Some(Self { raw, state })
+    }
+
+    fn reset_io(&self) {
+        use windows::Win32::System::Threading::ResetEvent;
+        let state = unsafe { &*self.state };
+        state.status.store(0, Ordering::Release);
+        state.bytes_read.store(0, Ordering::Release);
+        let _ = unsafe { ResetEvent(state.io_event) };
+    }
+
+    fn wait_io(&self, cancel: &CancelEvent, timeout_ms: u32) -> Result<(u32, u32), bool> {
+        use windows::Win32::Foundation::{WAIT_EVENT, WAIT_OBJECT_0};
+        use windows::Win32::System::Threading::WaitForMultipleObjects;
+
+        let state = unsafe { &*self.state };
+        let handles = [state.io_event, cancel.0];
+        let res = unsafe { WaitForMultipleObjects(&handles, false, timeout_ms) };
+        if res == WAIT_OBJECT_0 {
+            Ok((
+                state.status.load(Ordering::Acquire),
+                state.bytes_read.load(Ordering::Acquire),
+            ))
+        } else if res == WAIT_EVENT(WAIT_OBJECT_0.0 + 1) {
+            Err(true) // canceled/paused
+        } else {
+            Err(false) // timed out / error
+        }
+    }
+}
+
+impl Drop for AsyncWinHttpReq {
+    fn drop(&mut self) {
+        use windows::Win32::Networking::WinHttp::WinHttpCloseHandle;
+        use windows::Win32::System::Threading::WaitForSingleObject;
+
+        let _ = unsafe { WinHttpCloseHandle(self.raw) };
+        let state_ref = unsafe { &*self.state };
+        // Wait for WinHTTP to emit HANDLE_CLOSING before freeing state memory.
+        let _ = unsafe { WaitForSingleObject(state_ref.closing_event, 5_000) };
+        let state = unsafe { Box::from_raw(self.state) };
+        let _ = unsafe { windows::Win32::Foundation::CloseHandle(state.io_event) };
+        let _ = unsafe { windows::Win32::Foundation::CloseHandle(state.closing_event) };
     }
 }
 
 struct NativeDownloadHandle {
     window_id: WindowId,
     control: Arc<AtomicU8>,
-    active_req: Arc<CancellableWinHttpReq>,
+    cancel_event: Arc<CancelEvent>,
 }
 
 fn native_download_ops() -> &'static Mutex<HashMap<u64, NativeDownloadHandle>> {
@@ -3809,14 +3932,14 @@ fn run_resumed_http_download(
     proxy_server: Option<String>,
     block_local_network: bool,
     control: Arc<AtomicU8>,
-    active_req: Arc<CancellableWinHttpReq>,
+    cancel_event: Arc<CancelEvent>,
 ) {
     run_resumed_http_download_with_sink(
         entry,
         proxy_server,
         block_local_network,
         control,
-        active_req,
+        cancel_event,
         |e| {
             emit_download_update(&proxy, window_id, e);
         },
@@ -3828,7 +3951,7 @@ fn run_resumed_http_download_with_sink<F: FnMut(DownloadEntry)>(
     proxy_server: Option<String>,
     block_local_network: bool,
     control: Arc<AtomicU8>,
-    active_req: Arc<CancellableWinHttpReq>,
+    cancel_event: Arc<CancelEvent>,
     mut on_update: F,
 ) {
     use std::io::Write;
@@ -3838,7 +3961,9 @@ fn run_resumed_http_download_with_sink<F: FnMut(DownloadEntry)>(
         WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest,
         WinHttpSetOption, WinHttpSetTimeouts, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
         WINHTTP_ACCESS_TYPE_NAMED_PROXY, WINHTTP_ADDREQ_FLAG_ADD, WINHTTP_ADDREQ_FLAG_REPLACE,
-        WINHTTP_FLAG_SECURE, WINHTTP_OPEN_REQUEST_FLAGS, WINHTTP_OPTION_REDIRECT_POLICY,
+        WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE, WINHTTP_CALLBACK_STATUS_READ_COMPLETE,
+        WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE, WINHTTP_FLAG_ASYNC, WINHTTP_FLAG_SECURE,
+        WINHTTP_OPEN_REQUEST_FLAGS, WINHTTP_OPTION_REDIRECT_POLICY,
         WINHTTP_OPTION_REDIRECT_POLICY_NEVER, WINHTTP_QUERY_CONTENT_LENGTH,
         WINHTTP_QUERY_CONTENT_RANGE, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_LOCATION,
         WINHTTP_QUERY_STATUS_CODE,
@@ -3899,7 +4024,15 @@ fn run_resumed_http_download_with_sink<F: FnMut(DownloadEntry)>(
     } else {
         (WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, PCWSTR::null())
     };
-    let session_raw = unsafe { WinHttpOpen(PCWSTR(ua_w.as_ptr()), access_type, proxy_ptr, PCWSTR::null(), 0) };
+    let session_raw = unsafe {
+        WinHttpOpen(
+            PCWSTR(ua_w.as_ptr()),
+            access_type,
+            proxy_ptr,
+            PCWSTR::null(),
+            WINHTTP_FLAG_ASYNC,
+        )
+    };
     if session_raw.is_null() {
         entry.state = DownloadState::Interrupted;
         entry.can_resume = true;
@@ -3997,7 +4130,15 @@ fn run_resumed_http_download_with_sink<F: FnMut(DownloadEntry)>(
             emit(entry);
             return;
         }
-        let req = ManagedWinHttpReq::new(req_raw, Arc::clone(&active_req));
+        let Some(req) = AsyncWinHttpReq::new(req_raw) else {
+            let _ = unsafe { windows::Win32::Networking::WinHttp::WinHttpCloseHandle(req_raw) };
+            entry.state = DownloadState::Interrupted;
+            entry.can_resume = true;
+            entry.speed_bytes_per_sec = 0;
+            entry.error = Some("Async request init failed".to_string());
+            emit(entry);
+            return;
+        };
         let redirect_policy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER.to_ne_bytes();
         let _ = unsafe {
             WinHttpSetOption(
@@ -4022,8 +4163,7 @@ fn run_resumed_http_download_with_sink<F: FnMut(DownloadEntry)>(
             };
         }
         let ctrl_before_send = control.load(Ordering::Acquire);
-        if ctrl_before_send != DL_CTRL_RUNNING || req.slot.is_aborted() {
-            req.slot.abort();
+        if ctrl_before_send != DL_CTRL_RUNNING {
             match ctrl_before_send {
                 DL_CTRL_PAUSE => {
                     entry.state = DownloadState::Paused;
@@ -4032,6 +4172,7 @@ fn run_resumed_http_download_with_sink<F: FnMut(DownloadEntry)>(
                     emit(entry);
                 }
                 DL_CTRL_CANCEL => {
+                    let _ = std::fs::remove_file(&part_path);
                     entry.state = DownloadState::Canceled;
                     entry.speed_bytes_per_sec = 0;
                     entry.can_resume = false;
@@ -4047,7 +4188,7 @@ fn run_resumed_http_download_with_sink<F: FnMut(DownloadEntry)>(
             }
             return;
         }
-        if offset > 0 && !req.slot.is_aborted() {
+        if offset > 0 {
             let range_hdr = to_wide_null(&format!("Range: bytes={offset}-\r\n"));
             let _ = unsafe {
                 WinHttpAddRequestHeaders(
@@ -4057,11 +4198,26 @@ fn run_resumed_http_download_with_sink<F: FnMut(DownloadEntry)>(
                 )
             };
         }
-        if req.slot.is_aborted()
-            || unsafe { WinHttpSendRequest(req.raw, None, None, 0, 0, 0) }.is_err()
-            || req.slot.is_aborted()
-            || unsafe { WinHttpReceiveResponse(req.raw, std::ptr::null_mut()) }.is_err()
-        {
+        req.reset_io();
+        let send_ok = unsafe {
+            WinHttpSendRequest(req.raw, None, None, 0, 0, req.state as usize)
+        }
+        .is_ok()
+            && matches!(
+                req.wait_io(&cancel_event, 30_000),
+                Ok((WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE, _))
+            );
+        let recv_ok = if send_ok {
+            req.reset_io();
+            unsafe { WinHttpReceiveResponse(req.raw, std::ptr::null_mut()) }.is_ok()
+                && matches!(
+                    req.wait_io(&cancel_event, 30_000),
+                    Ok((WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE, _))
+                )
+        } else {
+            false
+        };
+        if !recv_ok {
             match control.load(Ordering::Acquire) {
                 DL_CTRL_PAUSE => {
                     entry.state = DownloadState::Paused;
@@ -4302,43 +4458,52 @@ fn run_resumed_http_download_with_sink<F: FnMut(DownloadEntry)>(
             _ => {}
         }
 
-        let mut read: u32 = 0;
-        if unsafe { WinHttpReadData(req.raw, buf.as_mut_ptr().cast(), buf.len() as u32, &mut read) }
-            .is_err()
-        {
-            match control.load(Ordering::Acquire) {
-                DL_CTRL_PAUSE => {
-                    let _ = file.flush();
-                    entry.state = DownloadState::Paused;
-                    entry.speed_bytes_per_sec = 0;
-                    entry.can_resume = true;
-                    emit(entry);
-                    return;
-                }
-                DL_CTRL_CANCEL => {
-                    drop(file);
-                    let _ = std::fs::remove_file(&part_path);
-                    entry.state = DownloadState::Canceled;
-                    entry.speed_bytes_per_sec = 0;
-                    entry.can_resume = false;
-                    emit(entry);
-                    return;
-                }
-                DL_CTRL_CLOSE_FOR_RESUME => {
-                    let _ = file.flush();
-                    return;
-                }
-                _ => {
-                    let _ = file.flush();
-                    entry.state = DownloadState::Interrupted;
-                    entry.speed_bytes_per_sec = 0;
-                    entry.can_resume = true;
-                    entry.error = Some("Connection lost — click Resume".to_string());
-                    emit(entry);
-                    return;
+        req.reset_io();
+        let read_res = unsafe {
+            WinHttpReadData(req.raw, buf.as_mut_ptr().cast(), buf.len() as u32, std::ptr::null_mut())
+        };
+        let wait_res = if read_res.is_ok() {
+            req.wait_io(&cancel_event, 30_000)
+        } else {
+            Err(false)
+        };
+        let read = match wait_res {
+            Ok((WINHTTP_CALLBACK_STATUS_READ_COMPLETE, n)) => n,
+            _ => {
+                match control.load(Ordering::Acquire) {
+                    DL_CTRL_PAUSE => {
+                        let _ = file.flush();
+                        entry.state = DownloadState::Paused;
+                        entry.speed_bytes_per_sec = 0;
+                        entry.can_resume = true;
+                        emit(entry);
+                        return;
+                    }
+                    DL_CTRL_CANCEL => {
+                        drop(file);
+                        let _ = std::fs::remove_file(&part_path);
+                        entry.state = DownloadState::Canceled;
+                        entry.speed_bytes_per_sec = 0;
+                        entry.can_resume = false;
+                        emit(entry);
+                        return;
+                    }
+                    DL_CTRL_CLOSE_FOR_RESUME => {
+                        let _ = file.flush();
+                        return;
+                    }
+                    _ => {
+                        let _ = file.flush();
+                        entry.state = DownloadState::Interrupted;
+                        entry.speed_bytes_per_sec = 0;
+                        entry.can_resume = true;
+                        entry.error = Some("Connection lost — click Resume".to_string());
+                        emit(entry);
+                        return;
+                    }
                 }
             }
-        }
+        };
         if read == 0 {
             break;
         }
@@ -4442,7 +4607,9 @@ pub fn start_resumed_http_download(
     }
     let id = entry.id;
     let control = Arc::new(AtomicU8::new(DL_CTRL_RUNNING));
-    let active_req = Arc::new(CancellableWinHttpReq::new());
+    let Some(cancel_event) = CancelEvent::new().map(Arc::new) else {
+        return false;
+    };
     {
         let Ok(mut map) = native_download_ops().lock() else {
             return false;
@@ -4455,7 +4622,7 @@ pub fn start_resumed_http_download(
             NativeDownloadHandle {
                 window_id,
                 control: Arc::clone(&control),
-                active_req: Arc::clone(&active_req),
+                cancel_event: Arc::clone(&cancel_event),
             },
         );
     }
@@ -4470,7 +4637,7 @@ pub fn start_resumed_http_download(
                 proxy_server,
                 block_local_network,
                 control,
-                active_req,
+                cancel_event,
             );
         });
     if spawned.is_err() {
@@ -4490,7 +4657,7 @@ pub fn pause_download_op(id: u64) -> bool {
     if let Ok(map) = native_download_ops().lock() {
         if let Some(handle) = map.get(&id) {
             handle.control.store(DL_CTRL_PAUSE, Ordering::Release);
-            handle.active_req.abort();
+            handle.cancel_event.signal();
             return true;
         }
     }
@@ -4510,7 +4677,7 @@ pub fn cancel_download_op(id: u64) -> bool {
     if let Ok(map) = native_download_ops().lock() {
         if let Some(handle) = map.get(&id) {
             handle.control.store(DL_CTRL_CANCEL, Ordering::Release);
-            handle.active_req.abort();
+            handle.cancel_event.signal();
             return true;
         }
     }
@@ -4524,7 +4691,7 @@ pub fn remove_download_op(id: u64) {
     if let Ok(map) = native_download_ops().lock() {
         if let Some(handle) = map.get(&id) {
             handle.control.store(DL_CTRL_CANCEL, Ordering::Release);
-            handle.active_req.abort();
+            handle.cancel_event.signal();
         }
     }
 }
@@ -4575,7 +4742,7 @@ pub fn cleanup_window_download_ops(window_id: WindowId, preserve_for_resume: boo
         for (&id, h) in map.iter() {
             if h.window_id == window_id {
                 h.control.store(ctrl_val, Ordering::Release);
-                h.active_req.abort();
+                h.cancel_event.signal();
                 interrupted.push(id);
             }
         }
@@ -6217,20 +6384,50 @@ mod tests {
 
         assert!(is_local_proxy_auth_challenge(
             "http://127.0.0.1:55331/",
-            "Basic",
+            "Basic realm=\"TPT-Local-Proxy-abc\"",
             55331,
             "TPT-Local-Proxy-abc"
         ));
         assert!(is_local_proxy_auth_challenge(
             "127.0.0.1:55331",
-            "",
+            "basic realm=\"TPT-Local-Proxy-abc\"",
             55331,
             "TPT-Local-Proxy-abc"
         ));
         assert!(is_local_proxy_auth_challenge(
+            "localhost:55331",
+            "Basic realm=\"TPT-Local-Proxy-abc\"",
+            55331,
+            "TPT-Local-Proxy-abc"
+        ));
+        assert!(!is_local_proxy_auth_challenge(
+            "http://127.0.0.1:55331/",
+            "éééé",
+            55331,
+            "TPT-Local-Proxy-abc"
+        ));
+        assert!(!is_local_proxy_auth_challenge(
             "https://example.com/",
             "Basic realm=\"TPT-Local-Proxy-abc\"",
             55331,
+            "TPT-Local-Proxy-abc"
+        ));
+        assert!(!is_local_proxy_auth_challenge(
+            "http://127.0.0.1:55331/",
+            "Basic",
+            55331,
+            "TPT-Local-Proxy-abc"
+        ));
+        assert!(!is_local_proxy_auth_challenge(
+            "127.0.0.1:55331",
+            "",
+            55331,
+            "TPT-Local-Proxy-abc"
+        ));
+        assert!(!is_local_proxy_auth_challenge(
+            "http://127.0.0.1:55331/",
+            "Basic realm=\"TPT-Local-Proxy-abc\"",
+            0,
             "TPT-Local-Proxy-abc"
         ));
         assert!(!is_local_proxy_auth_challenge(
@@ -6241,7 +6438,7 @@ mod tests {
         ));
         assert!(!is_local_proxy_auth_challenge(
             "http://127.0.0.1:9999/",
-            "Basic",
+            "Basic realm=\"TPT-Local-Proxy-abc\"",
             55331,
             "TPT-Local-Proxy-abc"
         ));
@@ -6985,7 +7182,7 @@ mod tests {
             None,
             false,
             Arc::new(AtomicU8::new(DL_CTRL_RUNNING)),
-            Arc::new(CancellableWinHttpReq::new()),
+            Arc::new(CancelEvent::new().unwrap()),
             |e| updates1.push(e),
         );
         let req1 = h1.join().unwrap();
@@ -7005,7 +7202,7 @@ mod tests {
             None,
             false,
             Arc::new(AtomicU8::new(DL_CTRL_RUNNING)),
-            Arc::new(CancellableWinHttpReq::new()),
+            Arc::new(CancelEvent::new().unwrap()),
             |e| updates2.push(e),
         );
         let _ = h2.join().unwrap();
@@ -7027,7 +7224,7 @@ mod tests {
             None,
             false,
             Arc::new(AtomicU8::new(DL_CTRL_RUNNING)),
-            Arc::new(CancellableWinHttpReq::new()),
+            Arc::new(CancelEvent::new().unwrap()),
             |e| updates3.push(e),
         );
         let _ = h3.join().unwrap();
@@ -7048,7 +7245,7 @@ mod tests {
             None,
             false,
             Arc::new(AtomicU8::new(DL_CTRL_RUNNING)),
-            Arc::new(CancellableWinHttpReq::new()),
+            Arc::new(CancelEvent::new().unwrap()),
             |e| updates4.push(e),
         );
         let _ = h4.join().unwrap();
@@ -7060,7 +7257,9 @@ mod tests {
         let t5 = dir.join("cancel.bin");
         std::fs::write(download_part_path(&t5), b"old").unwrap();
         let ctrl5 = Arc::new(AtomicU8::new(DL_CTRL_RUNNING));
+        let cancel5 = Arc::new(CancelEvent::new().unwrap());
         let ctrl5_srv = Arc::clone(&ctrl5);
+        let cancel5_srv = Arc::clone(&cancel5);
         let listener5 = TcpListener::bind("127.0.0.1:0").expect("bind cancel");
         let port5 = listener5.local_addr().unwrap().port();
         let h5 = std::thread::spawn(move || {
@@ -7073,6 +7272,7 @@ mod tests {
             let _ = stream.flush();
             std::thread::sleep(Duration::from_millis(80));
             ctrl5_srv.store(DL_CTRL_CANCEL, Ordering::Release);
+            cancel5_srv.signal();
             let _ = stream.write_all(b"5678");
             let _ = stream.flush();
         });
@@ -7082,7 +7282,7 @@ mod tests {
             None,
             false,
             ctrl5,
-            Arc::new(CancellableWinHttpReq::new()),
+            cancel5,
             |e| updates5.push(e),
         );
         let _ = h5.join();
@@ -7117,7 +7317,7 @@ mod tests {
             None,
             false,
             Arc::new(AtomicU8::new(DL_CTRL_RUNNING)),
-            Arc::new(CancellableWinHttpReq::new()),
+            Arc::new(CancelEvent::new().unwrap()),
             |e| updates6.push(e),
         );
         let _ = h6.join();
@@ -7134,18 +7334,18 @@ mod tests {
             None,
             false,
             Arc::new(AtomicU8::new(DL_CTRL_CANCEL)),
-            Arc::new(CancellableWinHttpReq::new()),
+            Arc::new(CancelEvent::new().unwrap()),
             |e| updates7.push(e),
         );
         assert_eq!(updates7.last().unwrap().state, DownloadState::Canceled);
         assert!(!download_part_path(&t7).exists());
 
-        // 8) Stalled server aborts promptly on pause_req.abort() instead of waiting 30s timeout
+        // 8) Stalled server pauses promptly via async CancelEvent without cross-thread close
         let t8 = dir.join("stalled.bin");
         let ctrl8 = Arc::new(AtomicU8::new(DL_CTRL_RUNNING));
-        let req8 = Arc::new(CancellableWinHttpReq::new());
+        let cancel8 = Arc::new(CancelEvent::new().unwrap());
         let ctrl8_bg = Arc::clone(&ctrl8);
-        let req8_bg = Arc::clone(&req8);
+        let cancel8_bg = Arc::clone(&cancel8);
         let listener8 = TcpListener::bind("127.0.0.1:0").expect("bind stall");
         let port8 = listener8.local_addr().unwrap().port();
         let h8 = std::thread::spawn(move || {
@@ -7158,8 +7358,8 @@ mod tests {
             let _ = stream.flush();
             std::thread::sleep(Duration::from_millis(120));
             ctrl8_bg.store(DL_CTRL_PAUSE, Ordering::Release);
-            req8_bg.abort();
-            std::thread::sleep(Duration::from_millis(300));
+            cancel8_bg.signal();
+            std::thread::sleep(Duration::from_millis(200));
         });
         let started8 = Instant::now();
         let mut updates8 = Vec::new();
@@ -7168,13 +7368,13 @@ mod tests {
             None,
             false,
             ctrl8,
-            req8,
+            cancel8,
             |e| updates8.push(e),
         );
         let elapsed8 = started8.elapsed();
         let _ = h8.join();
         assert_eq!(updates8.last().unwrap().state, DownloadState::Paused);
-        assert!(elapsed8 < Duration::from_secs(3), "expected prompt pause abort, took {elapsed8:?}");
+        assert!(elapsed8 < Duration::from_secs(2), "expected prompt async pause, took {elapsed8:?}");
 
         // 9) Non-http scheme fails immediately (Interrupted, can_resume == false)
         let t9 = dir.join("ftp.bin");
@@ -7184,7 +7384,7 @@ mod tests {
             None,
             false,
             Arc::new(AtomicU8::new(DL_CTRL_RUNNING)),
-            Arc::new(CancellableWinHttpReq::new()),
+            Arc::new(CancelEvent::new().unwrap()),
             |e| updates9.push(e),
         );
         assert_eq!(updates9.last().unwrap().state, DownloadState::Interrupted);
@@ -7201,7 +7401,7 @@ mod tests {
             None,
             false,
             Arc::new(AtomicU8::new(DL_CTRL_RUNNING)),
-            Arc::new(CancellableWinHttpReq::new()),
+            Arc::new(CancelEvent::new().unwrap()),
             |e| updates10.push(e),
         );
         let _ = h10.join().unwrap();
@@ -7216,7 +7416,7 @@ mod tests {
             None,
             true,
             Arc::new(AtomicU8::new(DL_CTRL_RUNNING)),
-            Arc::new(CancellableWinHttpReq::new()),
+            Arc::new(CancelEvent::new().unwrap()),
             |e| updates11.push(e),
         );
         assert_eq!(updates11.last().unwrap().state, DownloadState::Interrupted);
@@ -7249,7 +7449,7 @@ mod tests {
             None,
             false,
             Arc::new(AtomicU8::new(DL_CTRL_RUNNING)),
-            Arc::new(CancellableWinHttpReq::new()),
+            Arc::new(CancelEvent::new().unwrap()),
             |e| updates12.push(e),
         );
         let _ = h12.join();
@@ -7283,12 +7483,41 @@ mod tests {
             None,
             false,
             Arc::new(AtomicU8::new(DL_CTRL_RUNNING)),
-            Arc::new(CancellableWinHttpReq::new()),
+            Arc::new(CancelEvent::new().unwrap()),
             |e| updates13.push(e),
         );
         let _ = h13.join();
         assert_eq!(std::fs::read(&t13).unwrap(), b"fresh");
         assert_eq!(updates13.last().unwrap().state, DownloadState::Completed);
+
+        // 14) Server pausing >2s mid-body still completes cleanly under async 30s timeout
+        let t14 = dir.join("slow.bin");
+        let listener14 = TcpListener::bind("127.0.0.1:0").expect("bind slow");
+        let port14 = listener14.local_addr().unwrap().port();
+        let h14 = std::thread::spawn(move || {
+            let (mut s, _) = listener14.accept().expect("accept slow");
+            let mut b = [0u8; 1024];
+            let _ = s.read(&mut b);
+            let _ = s.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\nhello",
+            );
+            let _ = s.flush();
+            std::thread::sleep(Duration::from_millis(2500));
+            let _ = s.write_all(b"world");
+            let _ = s.flush();
+        });
+        let mut updates14 = Vec::new();
+        run_resumed_http_download_with_sink(
+            make_entry(14, format!("http://127.0.0.1:{port14}/slow.bin"), &t14, 10),
+            None,
+            false,
+            Arc::new(AtomicU8::new(DL_CTRL_RUNNING)),
+            Arc::new(CancelEvent::new().unwrap()),
+            |e| updates14.push(e),
+        );
+        let _ = h14.join();
+        assert_eq!(std::fs::read(&t14).unwrap(), b"helloworld");
+        assert_eq!(updates14.last().unwrap().state, DownloadState::Completed);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

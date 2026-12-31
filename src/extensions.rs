@@ -134,7 +134,11 @@ pub fn find_profile_extension_manifest_meta(
                 }
             })
             .collect();
-        subdirs.sort_by(|a, b| b.0.cmp(&a.0));
+        subdirs.sort_by(|a, b| {
+            let ka: Vec<u64> = a.0.split(['.', '_']).map(|s| s.parse::<u64>().unwrap_or(0)).collect();
+            let kb: Vec<u64> = b.0.split(['.', '_']).map(|s| s.parse::<u64>().unwrap_or(0)).collect();
+            kb.cmp(&ka).then_with(|| b.0.cmp(&a.0))
+        });
         for (_, sub) in subdirs {
             if let Some(meta) = read_manifest_meta(&sub) {
                 return Some(meta);
@@ -619,19 +623,14 @@ fn stream_extract_zip_via_tar(temp_zip_path: &Path, dest_dir: &Path) -> Result<(
         let _ = child.wait();
         return Err(err);
     }
-    let output = child
-        .wait_with_output()
+    let status = child
+        .wait()
         .map_err(|e| format!("Failed waiting for tar.exe: {e}"))?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        return Err(if stderr.is_empty() {
-            format!(
-                "Archive extraction failed (exit {})",
-                output.status.code().unwrap_or(-1)
-            )
-        } else {
-            format!("Archive extraction failed: {stderr}")
-        });
+    if !status.success() {
+        return Err(format!(
+            "Archive extraction failed (exit {})",
+            status.code().unwrap_or(-1)
+        ));
     }
     if entry_count == 0 {
         return Err("Archive is empty or invalid".to_string());
@@ -969,6 +968,28 @@ mod tests {
         assert_eq!(meta.version.as_deref(), Some("2.0.0"));
         assert_eq!(meta.default_popup.as_deref(), Some("new.html"));
         assert!(find_profile_extension_manifest_meta(&base, "../bad").is_none());
+
+        let v9 = base.join("EBWebView").join("Default").join("Extensions").join(id).join("1.9.0");
+        let v10 = base.join("EBWebView").join("Default").join("Extensions").join(id).join("1.10.0");
+        let _ = std::fs::remove_dir_all(&v1);
+        let _ = std::fs::remove_dir_all(&v2);
+        std::fs::create_dir_all(&v9).unwrap();
+        std::fs::create_dir_all(&v10).unwrap();
+        std::fs::write(v9.join("manifest.json"), r#"{"name":"V9","version":"1.9.0"}"#).unwrap();
+        std::fs::write(v10.join("manifest.json"), r#"{"name":"V10","version":"1.10.0"}"#).unwrap();
+        let meta_num = find_profile_extension_manifest_meta(&base, id).unwrap();
+        assert_eq!(meta_num.version.as_deref(), Some("1.10.0"));
+
+        let v9_0 = base.join("EBWebView").join("Default").join("Extensions").join(id).join("1.0.9_0");
+        let v10_0 = base.join("EBWebView").join("Default").join("Extensions").join(id).join("1.0.10_0");
+        let _ = std::fs::remove_dir_all(&v9);
+        let _ = std::fs::remove_dir_all(&v10);
+        std::fs::create_dir_all(&v9_0).unwrap();
+        std::fs::create_dir_all(&v10_0).unwrap();
+        std::fs::write(v9_0.join("manifest.json"), r#"{"name":"V9_0","version":"1.0.9"}"#).unwrap();
+        std::fs::write(v10_0.join("manifest.json"), r#"{"name":"V10_0","version":"1.0.10"}"#).unwrap();
+        let meta_cr = find_profile_extension_manifest_meta(&base, id).unwrap();
+        assert_eq!(meta_cr.version.as_deref(), Some("1.0.10"));
 
         let _ = std::fs::remove_dir_all(&base);
     }

@@ -305,6 +305,46 @@ const BASE_INIT_SCRIPT: &str = r#"(function() {
         };
     }
 
+    const shadowRefs = [];
+    const onShadowPlay = (e) => {
+        if (e && e.target) syncMediaEl(e.target);
+    };
+    try {
+        if (document && typeof document.addEventListener === 'function') {
+            document.addEventListener('play', onShadowPlay, true);
+        }
+        const elProto = typeof Element === 'function' ? Element.prototype : null;
+        const nativeAttachShadow = elProto && typeof elProto.attachShadow === 'function' ? elProto.attachShadow : null;
+        if (elProto && nativeAttachShadow) {
+            elProto.attachShadow = function() {
+                const root = nativeAttachShadow.apply(this, arguments);
+                try {
+                    if (root && typeof root.addEventListener === 'function') {
+                        root.addEventListener('play', onShadowPlay, true);
+                    }
+                } catch (_) {}
+                return root;
+            };
+        }
+    } catch (_) {}
+    try {
+        if (typeof Element === 'function' && Element.prototype && typeof Element.prototype.attachShadow === 'function') {
+            const nativeAttachShadow = Element.prototype.attachShadow;
+            Element.prototype.attachShadow = function() {
+                const sr = nativeAttachShadow.apply(this, arguments);
+                try {
+                    if (sr && typeof sr.addEventListener === 'function') {
+                        sr.addEventListener('play', (e) => {
+                            if (e && e.target) syncMediaEl(e.target);
+                        }, true);
+                        trackRef(shadowRefs, null, sr);
+                    }
+                } catch (_) {}
+                return sr;
+            };
+        }
+    } catch (_) {}
+
     const audioNodeProto = typeof AudioNode === 'function' ? AudioNode.prototype : null;
     const nativeConnect = audioNodeProto && typeof audioNodeProto.connect === 'function' ? audioNodeProto.connect : null;
     const nativeDisconnect = audioNodeProto && typeof audioNodeProto.disconnect === 'function' ? audioNodeProto.disconnect : null;
@@ -366,10 +406,6 @@ const BASE_INIT_SCRIPT: &str = r#"(function() {
         try {
             const media = root.querySelectorAll('audio,video');
             for (let i = 0; i < media.length; i++) syncMediaEl(media[i]);
-            const all = root.querySelectorAll('*');
-            for (let i = 0; i < all.length; i++) {
-                if (all[i].shadowRoot) walkMediaRoots(all[i].shadowRoot);
-            }
         } catch (_) {}
     }
 
@@ -378,6 +414,7 @@ const BASE_INIT_SCRIPT: &str = r#"(function() {
         if (!Number.isFinite(clamped)) return;
         tabVol = clamped / 100;
         walkMediaRoots(document);
+        forEachLive(shadowRefs, (sr) => walkMediaRoots(sr));
         forEachLive(mediaRefs, (el) => syncMediaEl(el));
         forEachLive(gainRefs, (g) => {
             try { g.gain.value = tabVol; } catch (_) {}
@@ -551,11 +588,13 @@ const BASE_INIT_SCRIPT: &str = r#"(function() {
             try { win.WebSocket = WebSocket; } catch (_) {}
         }
         if (win.HTMLIFrameElement && win.HTMLIFrameElement.prototype) {
+            let origCwGet = null;
             for (const prop of ['contentWindow', 'contentDocument']) {
                 try {
                     const desc = Object.getOwnPropertyDescriptor(win.HTMLIFrameElement.prototype, prop);
                     const origGet = desc && desc.get;
                     if (typeof origGet !== 'function') continue;
+                    if (prop === 'contentWindow') origCwGet = origGet;
                     const wrappedGet = Object.getOwnPropertyDescriptor({
                         get [prop]() {
                             const val = origGet.call(this);
@@ -566,12 +605,87 @@ const BASE_INIT_SCRIPT: &str = r#"(function() {
                             return val;
                         }
                     }, prop).get;
+                    try {
+                        Object.defineProperty(wrappedGet, 'name', { value: origGet.name, configurable: true });
+                        Object.defineProperty(wrappedGet, 'length', { value: 0, configurable: true });
+                    } catch (_) {}
                     Object.defineProperty(win.HTMLIFrameElement.prototype, prop, {
                         get: wrappedGet,
                         enumerable: desc.enumerable,
                         configurable: desc.configurable,
                     });
                 } catch (_) {}
+            }
+            if (origCwGet) {
+                const collectFragIframes = (args, count) => {
+                    const out = [];
+                    for (let i = 0; i < count; i++) {
+                        const node = args[i];
+                        if (node && node.nodeType === 11 && typeof node.querySelectorAll === 'function') {
+                            try {
+                                const list = node.querySelectorAll('iframe');
+                                for (let j = 0; j < list.length; j++) out.push(list[j]);
+                            } catch (_) {}
+                        }
+                    }
+                    return out;
+                };
+                const patchInserted = (node) => {
+                    if (!node || typeof node !== 'object') return;
+                    try {
+                        if (node.tagName === 'IFRAME') {
+                            const cw = origCwGet.call(node);
+                            if (cw) patchLocalWs(cw);
+                        } else if (node.firstElementChild && typeof node.getElementsByTagName === 'function') {
+                            const frames = node.getElementsByTagName('iframe');
+                            for (let i = 0; i < frames.length; i++) {
+                                try {
+                                    const cw = origCwGet.call(frames[i]);
+                                    if (cw) patchLocalWs(cw);
+                                } catch (_) {}
+                            }
+                        }
+                    } catch (_) {}
+                };
+                const wrapInsertWs = (protoObj, name, allArgs) => {
+                    try {
+                        const desc = Object.getOwnPropertyDescriptor(protoObj, name);
+                        const orig = desc && desc.value;
+                        if (typeof orig !== 'function') return;
+                        const wrapped = ({
+                            [name]() {
+                                const fragFrames = collectFragIframes(arguments, allArgs ? arguments.length : 1);
+                                const res = orig.apply(this, arguments);
+                                for (let i = 0; i < fragFrames.length; i++) patchInserted(fragFrames[i]);
+                                if (allArgs) {
+                                    for (let i = 0; i < arguments.length; i++) patchInserted(arguments[i]);
+                                } else {
+                                    patchInserted(arguments[0]);
+                                }
+                                return res;
+                            }
+                        })[name];
+                        try {
+                            Object.defineProperty(wrapped, 'name', { value: orig.name, configurable: true });
+                            Object.defineProperty(wrapped, 'length', { value: orig.length, configurable: true });
+                        } catch (_) {}
+                        Object.defineProperty(protoObj, name, {
+                            value: wrapped,
+                            writable: desc.writable,
+                            enumerable: desc.enumerable,
+                            configurable: desc.configurable,
+                        });
+                    } catch (_) {}
+                };
+                if (win.Node && win.Node.prototype) {
+                    wrapInsertWs(win.Node.prototype, 'appendChild', false);
+                    wrapInsertWs(win.Node.prototype, 'insertBefore', false);
+                    wrapInsertWs(win.Node.prototype, 'replaceChild', false);
+                }
+                if (win.Element && win.Element.prototype) {
+                    wrapInsertWs(win.Element.prototype, 'append', true);
+                    wrapInsertWs(win.Element.prototype, 'prepend', true);
+                }
             }
         }
     }
@@ -1286,11 +1400,13 @@ const FP_PROTECTION_BODY: &str = r#"
         }
 
         if (win.HTMLIFrameElement && win.HTMLIFrameElement.prototype) {
+            let origCwGet = null;
             for (const prop of ['contentWindow', 'contentDocument']) {
                 try {
                     const desc = Object.getOwnPropertyDescriptor(win.HTMLIFrameElement.prototype, prop);
                     const origGet = desc && desc.get;
                     if (typeof origGet !== 'function') continue;
+                    if (prop === 'contentWindow') origCwGet = origGet;
                     const wrappedGet = Object.getOwnPropertyDescriptor({
                         get [prop]() {
                             const val = origGet.call(this);
@@ -1302,13 +1418,90 @@ const FP_PROTECTION_BODY: &str = r#"
                         }
                     }, prop).get;
                     setMeta(wrappedGet, origGet.name, 0);
-                    nativeToStringMap.set(wrappedGet, origToString.call(origGet));
+                    const origGetStr = origToString.call(origGet);
+                    nativeToStringMap.set(
+                        wrappedGet,
+                        origGetStr.includes('[native code]') ? origGetStr : `function get ${prop}() { [native code] }`
+                    );
                     Object.defineProperty(win.HTMLIFrameElement.prototype, prop, {
                         get: wrappedGet,
                         enumerable: desc.enumerable,
                         configurable: desc.configurable,
                     });
                 } catch (_) {}
+            }
+            if (origCwGet) {
+                const collectFragIframes = (args, count) => {
+                    const out = [];
+                    for (let i = 0; i < count; i++) {
+                        const node = args[i];
+                        if (node && node.nodeType === 11 && typeof node.querySelectorAll === 'function') {
+                            try {
+                                const list = node.querySelectorAll('iframe');
+                                for (let j = 0; j < list.length; j++) out.push(list[j]);
+                            } catch (_) {}
+                        }
+                    }
+                    return out;
+                };
+                const patchInserted = (node) => {
+                    if (!node || typeof node !== 'object') return;
+                    try {
+                        if (node.tagName === 'IFRAME') {
+                            const cw = origCwGet.call(node);
+                            if (cw && cw.document) patchWindow(cw);
+                        } else if (node.firstElementChild && typeof node.getElementsByTagName === 'function') {
+                            const frames = node.getElementsByTagName('iframe');
+                            for (let i = 0; i < frames.length; i++) {
+                                try {
+                                    const cw = origCwGet.call(frames[i]);
+                                    if (cw && cw.document) patchWindow(cw);
+                                } catch (_) {}
+                            }
+                        }
+                    } catch (_) {}
+                };
+                const wrapInsertMethod = (protoObj, name, allArgs) => {
+                    try {
+                        const desc = Object.getOwnPropertyDescriptor(protoObj, name);
+                        const orig = desc && desc.value;
+                        if (typeof orig !== 'function') return;
+                        const wrapped = ({
+                            [name]() {
+                                const fragFrames = collectFragIframes(arguments, allArgs ? arguments.length : 1);
+                                const res = orig.apply(this, arguments);
+                                for (let i = 0; i < fragFrames.length; i++) patchInserted(fragFrames[i]);
+                                if (allArgs) {
+                                    for (let i = 0; i < arguments.length; i++) patchInserted(arguments[i]);
+                                } else {
+                                    patchInserted(arguments[0]);
+                                }
+                                return res;
+                            }
+                        })[name];
+                        setMeta(wrapped, orig.name || name, orig.length);
+                        const origStr = origToString.call(orig);
+                        nativeToStringMap.set(
+                            wrapped,
+                            origStr.includes('[native code]') ? origStr : `function ${name}() { [native code] }`
+                        );
+                        Object.defineProperty(protoObj, name, {
+                            value: wrapped,
+                            writable: desc.writable,
+                            enumerable: desc.enumerable,
+                            configurable: desc.configurable,
+                        });
+                    } catch (_) {}
+                };
+                if (win.Node && win.Node.prototype) {
+                    wrapInsertMethod(win.Node.prototype, 'appendChild', false);
+                    wrapInsertMethod(win.Node.prototype, 'insertBefore', false);
+                    wrapInsertMethod(win.Node.prototype, 'replaceChild', false);
+                }
+                if (win.Element && win.Element.prototype) {
+                    wrapInsertMethod(win.Element.prototype, 'append', true);
+                    wrapInsertMethod(win.Element.prototype, 'prepend', true);
+                }
             }
         }
     }
@@ -1638,6 +1831,22 @@ OffscreenCanvas.prototype.getContext = function(t) {{
   return null;
 }};
 OffscreenCanvas.prototype.convertToBlob = function() {{ return Promise.resolve(Array.from(this._pixels).join(',')); }};
+function Node() {{}}
+Node.prototype.appendChild = function(child) {{
+  if (child && child.nodeType === 11 && Array.isArray(child._children)) {{
+    const moved = child._children.splice(0);
+    moved.forEach((n) => {{ if (n && n.tagName === 'IFRAME' && n._win) windowObj.frames.push(n._win); }});
+    return child;
+  }}
+  if (child && child.tagName === 'IFRAME' && child._win) windowObj.frames.push(child._win);
+  return child;
+}};
+function HTMLIFrameElement() {{ this.tagName = 'IFRAME'; this._win = null; }}
+Object.defineProperty(HTMLIFrameElement.prototype, 'contentWindow', {{
+  get() {{ return this._win; }},
+  enumerable: true,
+  configurable: true,
+}});
 const documentObj = {{
   title: 'Test',
   addEventListener: (ev, fn) => {{ (docListeners[ev] = docListeners[ev] || []).push(fn); }},
@@ -1650,6 +1859,8 @@ const windowObj = {{
   addEventListener: (ev, fn) => {{ (winListeners[ev] = winListeners[ev] || []).push(fn); }},
   document: documentObj,
   frames: [],
+  Node,
+  HTMLIFrameElement,
   Function,
   Uint8Array,
   HTMLCanvasElement,
@@ -1793,6 +2004,38 @@ const allowedWs = new windowObj.WebSocket('ws://localhost:8001');
 assert.strictEqual(allowedWs.url, 'ws://localhost:8001');
 (wvListeners.message || []).forEach((fn) => fn({{ data: {{ __tptBlockLocalWs: true }} }}));
 assert.throws(() => new windowObj.WebSocket('ws://localhost:8001'));
+
+// 8) Appended iframe accessed via window.frames[0] without touching contentWindow is patched
+const iframeEl = new HTMLIFrameElement();
+iframeEl._win = {{
+  location: {{ href: 'about:blank' }},
+  document: {{}},
+  Function,
+  WebSocket: class ChildWS {{ constructor(u) {{ this.url = u; }} }},
+}};
+Node.prototype.appendChild.call(documentObj, iframeEl);
+assert.strictEqual(windowObj.frames.length, 1);
+assert.throws(() => new windowObj.frames[0].WebSocket('ws://127.0.0.1:8001'), 'frames[0].WebSocket must be blocked');
+assert.strictEqual(Node.prototype.appendChild.name, 'appendChild');
+assert.ok(Function.prototype.toString.call(Node.prototype.appendChild).includes('[native code]'), 'appendChild toString must remain native');
+
+// 9) DocumentFragment insertion moving children out during appendChild still patches iframe
+const fragIframe = new HTMLIFrameElement();
+fragIframe._win = {{
+  location: {{ href: 'about:blank' }},
+  document: {{}},
+  Function,
+  WebSocket: class FragWS {{ constructor(u) {{ this.url = u; }} }},
+}};
+const frag = {{
+  nodeType: 11,
+  _children: [fragIframe],
+  querySelectorAll(sel) {{ return sel === 'iframe' ? this._children.slice() : []; }},
+}};
+Node.prototype.appendChild.call(documentObj, frag);
+assert.strictEqual(frag._children.length, 0, 'fragment must be emptied by appendChild');
+assert.strictEqual(windowObj.frames.length, 2);
+assert.throws(() => new windowObj.frames[1].WebSocket('ws://127.0.0.1:8001'), 'frames[1].WebSocket from DocumentFragment must be blocked');
 "#
                 );
                 let harness_path = tmp_dir.join("harness.js");
@@ -1811,5 +2054,11 @@ assert.throws(() => new windowObj.WebSocket('ws://localhost:8001'));
         }
         assert!(!base.contains("__tptToken"));
         assert!(!base.contains("000000000000002a"));
+    }
+
+    #[test]
+    fn test_newtab_has_no_remote_google_favicon_leak() {
+        let html = include_str!("ui/newtab.html");
+        assert!(!html.contains("google.com/s2/favicons"));
     }
 }

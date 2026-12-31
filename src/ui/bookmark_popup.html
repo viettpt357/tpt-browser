@@ -14,6 +14,7 @@
     --border: rgba(255, 255, 255, 0.08);
     --hover-bg: rgba(255, 255, 255, 0.09);
     --accent: #e6e6e6;
+    --scrollbar-thumb: rgba(255, 255, 255, 0.22);
   }
   :root[data-theme="light"] {
     --bg: #f8fafc;
@@ -24,6 +25,7 @@
     --border: rgba(15, 23, 42, 0.12);
     --hover-bg: rgba(15, 23, 42, 0.07);
     --accent: #1f1f1f;
+    --scrollbar-thumb: rgba(15, 23, 42, 0.24);
   }
   :root[data-tinted="true"] {
     --bg: color-mix(in srgb, var(--accent-tint) 9%, #1f1f1f);
@@ -60,15 +62,101 @@
     --border: #45475a;
     --hover-bg: rgba(205, 214, 244, 0.09);
   }
-  :root[data-theme="light"] .card:not(.vpn-menu-card) .menu-item {
+  :root[data-theme="light"] .card .menu-item {
     color: var(--text-item);
   }
-  :root[data-theme="light"] .card:not(.vpn-menu-card) .menu-item:hover:not(:disabled),
+  :root[data-theme="light"] .card .menu-item:hover:not(:disabled),
   :root[data-theme="light"] .folder-row:hover {
     background: var(--hover-bg);
   }
-  :root[data-theme="light"] .card:not(.vpn-menu-card) .menu-sep {
+  :root[data-theme="light"] .card .menu-sep {
     background: var(--border);
+  }
+  :root[data-theme="light"] .card.vpn-menu-card {
+    background: var(--bg);
+    color: var(--text);
+    --border: rgba(15, 23, 42, 0.12);
+    --surface: #ffffff;
+  }
+  :root[data-theme="light"] .vpn-hero {
+    border-bottom-color: var(--border);
+  }
+  :root[data-theme="light"] .vpn-hero:not(.is-connected):not(.is-doh):not(.is-error) {
+    background: linear-gradient(180deg, rgba(15, 23, 42, 0.03) 0%, transparent 100%);
+  }
+  :root[data-theme="light"] .vpn-hero-title,
+  :root[data-theme="light"] .vpn-country-name,
+  :root[data-theme="light"] .vpn-metric-val,
+  :root[data-theme="light"] .vpn-server-name,
+  :root[data-theme="light"] .vpn-fastest-row,
+  :root[data-theme="light"] .vpn-control-row,
+  :root[data-theme="light"] .vpn-tab-btn.is-active {
+    color: var(--text);
+  }
+  :root[data-theme="light"] .vpn-country-row.is-active .vpn-country-name,
+  :root[data-theme="light"] .vpn-server-item.is-active .vpn-server-name {
+    color: #0f766e;
+  }
+  :root[data-theme="light"] .vpn-hero-sub,
+  :root[data-theme="light"] .vpn-session-timer,
+  :root[data-theme="light"] .vpn-metric-lbl,
+  :root[data-theme="light"] .vpn-server-sub,
+  :root[data-theme="light"] .vpn-tab-btn,
+  :root[data-theme="light"] .vpn-country-chev-btn {
+    color: var(--text-muted);
+  }
+  :root[data-theme="light"] .vpn-hero-badge,
+  :root[data-theme="light"] .vpn-load-card {
+    background: rgba(15, 23, 42, 0.05);
+    border-color: var(--border);
+    color: var(--text-muted);
+  }
+  :root[data-theme="light"] .vpn-load-bar {
+    background: rgba(15, 23, 42, 0.14);
+  }
+  :root[data-theme="light"] #vpn-menu-more-btn {
+    border-top-color: var(--border);
+    background: rgba(15, 23, 42, 0.03);
+    color: var(--text-item);
+  }
+  :root[data-theme="light"] #vpn-menu-more-btn:hover,
+  :root[data-theme="light"] .vpn-fastest-row:hover,
+  :root[data-theme="light"] .vpn-server-item:hover:not(:disabled),
+  :root[data-theme="light"] .vpn-menu-card .menu-item:hover:not(:disabled),
+  :root[data-theme="light"] .vpn-tab-btn:hover {
+    background: var(--hover-bg);
+    color: var(--text);
+  }
+  :root[data-theme="light"] .vpn-country-chev-btn:hover,
+  :root[data-theme="light"] .vpn-country-chev-btn[aria-expanded="true"] {
+    background: var(--hover-bg);
+    color: var(--text);
+  }
+  :root[data-theme="light"] .vpn-country-connect-pill {
+    color: var(--text);
+  }
+  :root[data-theme="light"] .vpn-spark-box,
+  :root[data-theme="light"] .vpn-note,
+  :root[data-theme="light"] .vpn-meta-line {
+    background: var(--surface);
+    border-color: var(--border);
+    color: var(--text-muted);
+  }
+  :root[data-theme="light"] .vpn-spark-hdr {
+    color: var(--text-muted);
+  }
+  :root[data-theme="light"] .vpn-select,
+  :root[data-theme="light"] .vpn-port-input,
+  :root[data-theme="light"] .vpn-search-input {
+    background: var(--surface);
+    border-color: var(--border);
+    color: var(--text);
+  }
+  :root[data-theme="light"] .vpn-select:hover,
+  :root[data-theme="light"] .vpn-port-input:hover,
+  :root[data-theme="light"] .vpn-search-input:focus {
+    border-color: rgba(15, 23, 42, 0.28);
+    background: var(--surface);
   }
   :root[data-theme="light"] .btn:not(.btn-primary),
   :root[data-theme="light"] .pw-btn-ghost,
@@ -113,7 +201,7 @@
     max-height: min(670px, 100vh);
     overflow-y: auto;
     scrollbar-width: thin;
-    scrollbar-color: rgba(255, 255, 255, 0.22) transparent;
+    scrollbar-color: var(--scrollbar-thumb) transparent;
   }
   .card.app-menu-card {
     min-width: 306px;
@@ -170,7 +258,7 @@
     border: 1px solid var(--border);
     background: rgba(255, 255, 255, 0.08);
     color: var(--text);
-    font-size: 10.5px;
+    font-size: 11px;
     font-weight: 500;
     line-height: 1.3;
     cursor: pointer;
@@ -324,7 +412,7 @@
     min-width: 0;
   }
   .vpn-metric-lbl {
-    font-size: 10.5px;
+    font-size: 11px;
     color: #9ca3af;
     line-height: 1.2;
   }
@@ -378,7 +466,7 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    font-size: 10.5px;
+    font-size: 11px;
     color: #9ca3af;
     font-variant-numeric: tabular-nums;
   }
@@ -599,7 +687,7 @@
   }
   .vpn-country-connect-pill {
     opacity: 0;
-    font-size: 10.5px;
+    font-size: 11px;
     font-weight: 600;
     padding: 2px 7px;
     border-radius: 5px;
@@ -742,7 +830,7 @@
     border: 1px solid rgba(34, 229, 159, 0.35);
     background: rgba(30, 168, 133, 0.14);
     color: #6ee7c4;
-    font-size: 10.5px;
+    font-size: 11px;
     font-weight: 600;
     cursor: pointer;
     white-space: nowrap;
@@ -822,7 +910,7 @@
     font-weight: 600;
   }
   .vpn-server-sub {
-    font-size: 10.5px;
+    font-size: 11px;
     color: #9ca3af;
     white-space: nowrap;
     overflow: hidden;
@@ -859,7 +947,7 @@
     margin: 1px 4px;
   }
   .vpn-pill {
-    font-size: 10px;
+    font-size: 11px;
     font-weight: 700;
     letter-spacing: 0.04em;
     padding: 2px 8px 2px 6px;
@@ -947,7 +1035,7 @@
     border-radius: 7px;
     background: rgba(0, 0, 0, 0.22);
     border: 1px solid rgba(255, 255, 255, 0.06);
-    font-size: 10.5px;
+    font-size: 11px;
     color: #9ca3af;
     line-height: 1.4;
     word-break: break-word;
@@ -1179,7 +1267,7 @@
   }
   .menu-arrow {
     color: #9ca3af;
-    font-size: 10px;
+    font-size: 11px;
     margin-left: 4px;
     flex: none;
   }
@@ -1203,7 +1291,7 @@
     max-height: 360px;
     overflow-y: auto;
     scrollbar-width: thin;
-    scrollbar-color: rgba(255, 255, 255, 0.22) transparent;
+    scrollbar-color: var(--scrollbar-thumb) transparent;
   }
   .folder-row {
     width: 100%;
@@ -1358,7 +1446,7 @@
     color: var(--text);
   }
   .ext-count-pill {
-    font-size: 10.5px;
+    font-size: 11px;
     font-weight: 600;
     padding: 1px 6px;
     border-radius: 999px;
@@ -1383,7 +1471,7 @@
     flex-direction: column;
     gap: 5px;
     scrollbar-width: thin;
-    scrollbar-color: rgba(255, 255, 255, 0.22) transparent;
+    scrollbar-color: var(--scrollbar-thumb) transparent;
   }
   .ext-row {
     display: flex;
@@ -1501,7 +1589,7 @@
     height: 13px;
     border-radius: 50%;
     background: #ffffff;
-    transition: transform 0.14s ease;
+    transition: transform 180ms cubic-bezier(0.34, 1.4, 0.64, 1), background-color 140ms ease;
   }
   .ext-switch input:checked + .ext-switch-track {
     background: var(--accent);
@@ -1619,7 +1707,7 @@
     text-decoration: underline;
   }
   .vol-badge {
-    font-size: 10px;
+    font-size: 11px;
     font-weight: 700;
     padding: 1px 5px;
     border-radius: 999px;
@@ -1765,7 +1853,21 @@
   }
   .card {
     animation: popupIn 150ms cubic-bezier(0.22, 1, 0.36, 1) both;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
   }
+  :root[data-theme="light"] .card {
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.85);
+  }
+  .ext-row, .vol-row {
+    animation: popupIn 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+  .ext-row:nth-child(2), .vol-row:nth-child(2) { animation-delay: 24ms; }
+  .ext-row:nth-child(3), .vol-row:nth-child(3) { animation-delay: 48ms; }
+  .ext-row:nth-child(4), .vol-row:nth-child(4) { animation-delay: 72ms; }
+  .ext-row:nth-child(5), .vol-row:nth-child(5) { animation-delay: 96ms; }
+  .ext-row:nth-child(6), .vol-row:nth-child(6) { animation-delay: 120ms; }
+  .ext-row:nth-child(7), .vol-row:nth-child(7) { animation-delay: 144ms; }
+  .ext-row:nth-child(8), .vol-row:nth-child(8) { animation-delay: 168ms; }
   button, .menu-row, .ctx-item, .vpn-country-row, .vpn-server-row, .row {
     transition: background-color 130ms ease, border-color 130ms ease, color 130ms ease, transform 100ms cubic-bezier(0.22, 1, 0.36, 1), opacity 130ms ease;
   }
